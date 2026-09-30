@@ -52,3 +52,38 @@ def test_failed_setup_bundle_has_run_identity_without_fabricated_stack(tmp_path)
     assert "junit.xml" in saved["missing_files"]
     assert receipt["artifact_name"] == saved["artifact_name"]
     assert json.loads((tmp_path / "outcomes.json").read_text()) == outcomes
+
+
+def test_vcs_subdirectory_changes_identity_and_rejects_installed_mismatch(tmp_path, monkeypatch):
+    import importlib.metadata
+    import json
+    import sys
+    from pathlib import Path
+
+    import pytest
+
+    from scripts.verification.evidence import capture_environment, select_artifacts
+
+    metadata = tmp_path / "probe-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.3\nName: probe\nVersion: 1.0\n")
+    monkeypatch.setattr(importlib.metadata, "distributions", lambda: [importlib.metadata.Distribution.at(metadata)])
+    manifests = []
+    receipts = []
+    for subdirectory in ("projects/first", "projects/second"):
+        lock = tmp_path / "pylock.probe.toml"
+        lock.write_text(
+            'lock-version = "1.0"\ncreated-by = "test"\n[[packages]]\nname = "probe"\nversion = "1.0"\n'
+            '[packages.vcs]\ntype = "git"\nurl = "https://example.com/repo.git"\n'
+            f'commit-id = "{"a" * 40}"\nsubdirectory = "{subdirectory}"\n'
+        )
+        selected = select_artifacts(lock, Path(sys.executable), tmp_path / subdirectory)
+        (metadata / "direct_url.json").write_text(json.dumps({
+            "url": "https://example.com/repo.git", "subdirectory": subdirectory,
+            "vcs_info": {"vcs": "git", "commit_id": "a" * 40},
+        }))
+        receipts.append(selected)
+        manifests.append(capture_environment(selected, []))
+    assert stack_hash(manifests[0]) != stack_hash(manifests[1])
+    with pytest.raises(ValueError, match="VCS origin"):
+        capture_environment(receipts[0], [])

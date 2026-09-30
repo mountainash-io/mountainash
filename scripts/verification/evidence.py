@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import urlopen
 
 
@@ -75,7 +75,12 @@ def capture_environment(selected: dict, coordinates: list[dict]) -> dict:
             direct_text = distribution.read_text("direct_url.json")
             direct = json.loads(direct_text) if direct_text else None
             if source and source.get("commit"):
-                if not direct or direct.get("url") != source["url"] or direct.get("vcs_info", {}).get("commit_id") != source["commit"]:
+                if (
+                    not direct
+                    or direct.get("url") != source["url"]
+                    or direct.get("vcs_info", {}).get("commit_id") != source["commit"]
+                    or direct.get("subdirectory") != source.get("subdirectory")
+                ):
                     raise ValueError(f"installed VCS origin disagrees with lock: {name}")
             elif direct and source and source.get("sha256"):
                 actual = direct.get("archive_info", {}).get("hashes", {}).get("sha256")
@@ -196,9 +201,12 @@ def select_artifacts(lock: Path, python: Path, output: Path, *, handoff: Path | 
             parsed = urlsplit(vcs.get("url", ""))
             if vcs.get("type") != "git" or parsed.scheme != "https" or parsed.username or parsed.password or not re.fullmatch(r"[0-9a-f]{40,64}", vcs["commit-id"]):
                 raise ValueError(f"noncanonical VCS identity: {name}")
+            source = {"url": vcs["url"], "commit": vcs["commit-id"]}
+            if "subdirectory" in vcs:
+                source["subdirectory"] = vcs["subdirectory"]
             receipt["packages"].append({
                 "name": name, "version": row.get("version"),
-                "source": {"url": vcs["url"], "commit": vcs["commit-id"]},
+                "source": source,
                 "artifact": None,
             })
             receipt["replay_limits"].append(f"{name}: source build environment not captured; exact commit retained")
@@ -238,8 +246,10 @@ def select_artifacts(lock: Path, python: Path, output: Path, *, handoff: Path | 
         for key in ("wheels", "sdist", "archive"):
             row.pop(key, None)
         narrowed = dict(artifact)
-        # Keep canonical URLs in the effective lock; retained paths live only in
-        # the replay receipt and do not change captured source identity.
+        # Frozen sync relocates the lock again; use the retained absolute file
+        # URL and preserve its original source identity separately in the receipt.
+        narrowed.pop("path", None)
+        narrowed["url"] = retained.resolve().as_uri()
         row[kind] = [narrowed] if kind == "wheels" else narrowed
         receipt["packages"].append({
             "name": name, "version": installs[0]["metadata"]["version"],
@@ -257,6 +267,7 @@ def select_artifacts(lock: Path, python: Path, output: Path, *, handoff: Path | 
     _save(output / "selected-artifacts.json", receipt)
     (output / "requirements.txt").write_text("\n".join(
         f"{row['name']} @ git+{row['source']['url']}@{row['source']['commit']}"
+        + (f"#subdirectory={quote(row['source']['subdirectory'], safe='/')}" if row["source"].get("subdirectory") else "")
         if row["source"].get("commit") else f"{row['name']}=={row['version']}"
         for row in receipt["packages"]
     ) + "\n")
