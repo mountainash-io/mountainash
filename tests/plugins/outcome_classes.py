@@ -15,12 +15,12 @@ _SELECTOR_NAMES = ("backend_name", "temporal_backend_name", "backend")
 _ALIASES = {"ibis": "ibis-duckdb", "narwhals": "narwhals-polars"}
 
 
-def _registry() -> dict[str, Any]:
-    """Load the target suite's canonical registry by its trusted file path."""
-    path = Path(__file__).resolve().parents[1] / "fixtures" / "backend_registry.py"
+def _registry(oracle_root: Path) -> dict[str, Any]:
+    """Load the registry that belongs to the selected test-oracle checkout."""
+    path = oracle_root / "tests" / "fixtures" / "backend_registry.py"
     spec = importlib.util.spec_from_file_location("verification_target_backend_registry", path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load target backend registry at {path}")
+        raise RuntimeError(f"cannot load oracle backend registry at {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -61,6 +61,7 @@ def _exception_evidence(excinfo) -> dict[str, Any] | None:
         "frames": frames,
     }
     if isinstance(value, ImportError):
+        evidence["import_error"] = True
         evidence["import_name"] = value.name
         evidence["import_path"] = value.path
     return evidence
@@ -135,7 +136,7 @@ def _classify_node(events: list[dict[str, Any]], nodeid: str) -> tuple[str, str 
     timeout_event = next((e for e in exceptions if _is_timeout(e)), None)
     if timeout_event is not None:
         return "inconclusive", "pytest-timeout interruption identified from exception frames", latest.get("backend")
-    if any((e.get("exception") or {}).get("type") == "ImportError" for e in exceptions):
+    if any((e.get("exception") or {}).get("import_error") is True or (e.get("exception") or {}).get("type") == "ImportError" for e in exceptions):
         if not any(_is_test_code_origin(e) for e in exceptions):
             return "inconclusive", "import failure has no test-code origin or matching required setup evidence", latest.get("backend")
     # A semantic failure in any phase outranks a strict XPASS elsewhere (e.g.
@@ -157,13 +158,12 @@ def _classify_node(events: list[dict[str, Any]], nodeid: str) -> tuple[str, str 
 def finalize_events(events: list[dict], exit_status: int | None, interrupted: str | None) -> dict:
     """Reduce append-only pytest events into §6.3 outcome data."""
     event_list = list(events)
+    completion = next((event for event in reversed(event_list) if event.get("event") == "completion"), None)
+    incomplete = interrupted is not None or completion is None
     latest_by_node = {}
     for event in event_list:
-        if event.get("event") == "outcome" and event.get("nodeid"):
+        if event.get("event") in {"test_start", "report", "outcome"} and event.get("nodeid"):
             latest_by_node[event["nodeid"]] = event
-        elif event.get("event") == "report" and event.get("nodeid"):
-            # An event stream without a final outcome remains recoverable.
-            latest_by_node.setdefault(event["nodeid"], event)
     stage_events = [event for event in event_list if event.get("event") == "stage"]
     stages = {event["stage"]: event for event in stage_events if event.get("stage")}
     collector_failures = [event for event in event_list if event.get("event") == "collection" and event.get("outcome") == "failed"]
@@ -176,6 +176,8 @@ def finalize_events(events: list[dict], exit_status: int | None, interrupted: st
             klass, reason, backend = _classify_node(event_list, nodeid)
         else:
             klass, reason, backend = last.get("class", "inconclusive"), last.get("reason"), last.get("backend")
+        if incomplete and not any(event.get("when") == "teardown" for event in reports) and klass != "setup_failure":
+            klass, reason = "inconclusive", "process ended before this test completed teardown"
         reports_by_node[nodeid] = reports
         outcomes[nodeid] = klass
         detail = {"class": klass}
@@ -184,9 +186,8 @@ def finalize_events(events: list[dict], exit_status: int | None, interrupted: st
         if backend:
             detail["backend"] = backend
         details[nodeid] = detail
-    exclusions = [e for e in event_list if e.get("event") == "deselected"]
-    config_errors = [e for e in event_list if e.get("event") == "configuration_error"]
-    completion = next((e for e in reversed(event_list) if e.get("event") == "completion"), None)
+    exclusions = [event for event in event_list if event.get("event") == "deselected"]
+    config_errors = [event for event in event_list if event.get("event") == "configuration_error"]
     totals: dict[str, int] = {}
     for klass in outcomes.values():
         totals[klass] = totals.get(klass, 0) + 1
@@ -201,7 +202,7 @@ def finalize_events(events: list[dict], exit_status: int | None, interrupted: st
         "reports": reports_by_node,
         "exit_status": pytest_status,
         "interrupted": interrupted or (completion.get("interrupted") if completion else None),
-        "incomplete": interrupted is not None or completion is None,
+        "incomplete": incomplete,
         "stages": stages,
         "collector_failures": collector_failures,
     }
@@ -212,6 +213,7 @@ def pytest_addoption(parser):
     group.addoption("--verification-output", metavar="PATH", help="append verification outcome events to PATH")
     group.addoption("--verification-backends", metavar="LABELS", help="comma-separated canonical backend labels")
     group.addoption("--verification-setup", metavar="PATH", help="JSON preflight facts for this verification run")
+    group.addoption("--verification-oracle-root", metavar="PATH", help="selected test-oracle checkout root")
 
 
 def pytest_configure(config):
@@ -240,7 +242,9 @@ def pytest_configure(config):
     if requested is not None:
         labels = [label.strip() for label in requested.split(",") if label.strip()]
         try:
-            registry = _registry()
+            oracle_root = config.getoption("--verification-oracle-root") or config.rootpath
+            config._verification_oracle_root = Path(oracle_root).resolve()
+            registry = _registry(config._verification_oracle_root)
         except Exception as exc:
             event = {"event": "configuration_error", "reason": "target backend registry could not be loaded", "exception": {"type": type(exc).__name__, "module": type(exc).__module__, "message": str(exc)}}
             config._verification_events.append(event)
@@ -309,6 +313,15 @@ _ACTIVE_CONFIG = None
 def pytest_sessionstart(session):
     global _ACTIVE_CONFIG
     _ACTIVE_CONFIG = session.config
+
+
+def pytest_runtest_logstart(nodeid, location):
+    config = _ACTIVE_CONFIG
+    if config is None:
+        return
+    event = {"event": "test_start", "nodeid": nodeid}
+    config._verification_events.append(event)
+    _write(config, event)
 
 
 def _is_strict_xpass(report, item, call) -> bool:

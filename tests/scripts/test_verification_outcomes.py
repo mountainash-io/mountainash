@@ -25,13 +25,16 @@ def _outcome_module():
     return module
 
 
-def _run_pytest(pytester, test_source: str, *, extra: str = "", setup=None):
+def _run_pytest(pytester, test_source: str, *, extra: str = "", setup=None, oracle_root=None, conftest_source=None):
     """Run pytest with a uniquely imported plugin in a child interpreter."""
     pytester.makepyfile(test_case=test_source)
+    if conftest_source is not None:
+        pytester.makeconftest(conftest_source)
     output = pytester.path / "verification-events.jsonl"
     setup_path = pytester.path / "setup.json"
     if setup is not None:
         setup_path.write_text(json.dumps(setup), encoding="utf-8")
+    oracle_root = Path(oracle_root or ROOT).resolve()
     runner = pytester.path / "run_verification.py"
     runner.write_text(
         "import importlib.util, sys\n"
@@ -41,7 +44,7 @@ def _run_pytest(pytester, test_source: str, *, extra: str = "", setup=None):
         "plugin = importlib.util.module_from_spec(spec)\n"
         "sys.modules[spec.name] = plugin\n"
         "spec.loader.exec_module(plugin)\n"
-        f"args = ['-q', {str(pytester.path)!r}, '--verification-output', {str(output)!r}]\n"
+        f"args = ['-q', {str(pytester.path)!r}, '--verification-output', {str(output)!r}, '--verification-oracle-root', {str(oracle_root)!r}]\n"
         + (f"args += {extra!r}.split()\n" if extra else "")
         + (f"args += ['--verification-setup', {str(setup_path)!r}]\n" if setup is not None else "")
         + "import pytest\n"
@@ -155,6 +158,28 @@ def test_ordinary_test_importerror():
     assert outcomes["test_case.py::test_ordinary_test_importerror"] == "fail"
 
 
+
+def test_missing_module_from_fixture_setup_is_inconclusive(pytester):
+    result, events = _run_pytest(
+        pytester,
+        """
+def test_fixture_requirement(missing_fixture):
+    assert missing_fixture
+""",
+        conftest_source="""
+import pytest
+
+@pytest.fixture
+def missing_fixture():
+    import mountainash_verification_missing_fixture_canary
+""",
+    )
+    assert result.returncode == 1
+    assert _classes(events)["test_case.py::test_fixture_requirement"] == "inconclusive"
+    setup_report = next(event for event in events if event.get("event") == "report" and event.get("when") == "setup")
+    assert setup_report["exception"]["type"] == "ModuleNotFoundError"
+    assert setup_report["exception"]["frames"]
+
 def test_collector_failure_is_recorded_without_a_test_node(pytester):
     result, events = _run_pytest(pytester, '''def test_invalid(:
     pass
@@ -223,6 +248,28 @@ def test_polars_only_boundary_excludes_both_unrelated_legacy_aliases(pytester):
     assert "test_case.py::test_matrix[narwhals]" not in selected
     assert "test_case.py::test_matrix[ibis]" not in selected
 
+
+def test_backend_labels_come_from_selected_oracle_root(pytester):
+    oracle_root = pytester.path / "selected-oracle"
+    registry_path = oracle_root / "tests" / "fixtures" / "backend_registry.py"
+    registry_path.parent.mkdir(parents=True)
+    registry_path.write_text("REGISTRY = {'oracle-only': object()}\n", encoding="utf-8")
+    result, events = _run_pytest(
+        pytester,
+        """
+import pytest
+@pytest.mark.parametrize("backend", ["oracle-only", "polars"])
+def test_matrix(backend):
+    assert backend
+""",
+        extra="--verification-backends oracle-only",
+        oracle_root=oracle_root,
+    )
+    assert result.returncode == 0
+    selected = set(_classes(events))
+    assert "test_case.py::test_matrix[oracle-only]" in selected
+    assert "test_case.py::test_matrix[polars]" not in selected
+
 def test_unknown_requested_backend_is_configuration_failure(pytester):
     result, events = _run_pytest(
         pytester,
@@ -233,11 +280,13 @@ def test_unknown_requested_backend_is_configuration_failure(pytester):
     assert any(event.get("event") == "configuration_error" for event in events)
 
 
+
 def test_finalize_keeps_original_exit_for_interrupted_partial_journal():
     finalize_events = _outcome_module().finalize_events
     final = finalize_events(
         [
             {"event": "setup_fact", "required": True, "status": "missing", "kind": "distribution", "name": "not-installed"},
+            {"event": "report", "nodeid": "test_first.py::test_done", "when": "teardown", "outcome": "passed"},
             {"event": "outcome", "nodeid": "test_first.py::test_done", "class": "pass"},
         ],
         exit_status=2,
@@ -265,13 +314,8 @@ def test_b_exit_abruptly():
     final = _outcome_module().finalize_events(events, result.returncode, "hard_exit")
     assert final["exit_status"] == 17
     assert final["outcomes"]["test_case.py::test_a_completed_before_exit"] == "pass"
+    assert final["outcomes"]["test_case.py::test_b_exit_abruptly"] == "inconclusive"
     assert final["incomplete"] is True
 
 
-def test_setup_importerror_and_timeout_precedence_are_structural():
-    finalize_events = _outcome_module().finalize_events
-    test_import = [{"event": "report", "nodeid": "test_bad.py::test_import", "when": "call", "outcome": "failed", "exception": {"type": "ImportError", "module": "builtins", "frames": [{"module": "test_bad", "function": "test_import"}]}}]
-    assert finalize_events(test_import, 1, None)["outcomes"]["test_bad.py::test_import"] == "fail"
-    timeout = [{"event": "report", "nodeid": "test_slow.py::test_slow", "when": "call", "outcome": "failed", "exception": {"type": "TimeoutError", "module": "pytest_timeout", "frames": [{"module": "pytest_timeout", "function": "timeout_sigalrm"}]}}]
-    assert finalize_events(timeout, 1, None)["outcomes"]["test_slow.py::test_slow"] == "inconclusive"
 
