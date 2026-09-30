@@ -217,6 +217,50 @@ def test_no_releases_has_explicit_per_coordinate_disposition():
     assert any(item.get("reason") == "no_eligible_releases" for item in manifest["dispositions"])
 
 
+def test_eligible_release_transition_produces_complete_pair_and_retains_exclusions():
+    record = {
+        "identity_id": "c" * 64,
+        "identity": {"namespace": "information"},
+        "namespace": "information",
+        "scope": {"backend": "polars", "applicability": {"kind": "family", "name": None}},
+        "local": {"operation": {"module": "x", "qualname": "Op", "name": "OP"},
+                  "subject": "value", "selector": {"kind": "unconditioned", "value": None},
+                  "variant": None},
+        "layer": "native",
+        "applicability": {"regions": [{"id": "region-a", "constraints": [
+            {"kind": "package", "name": "example", "specifier": ">=2"},
+        ]}]},
+        "source_revision": "a" * 40,
+    }
+    environment = Environment((EnvironmentCoordinate("package", "example", "2", "Example-PKG"),))
+    releases = {"coordinates": {"package:example": {
+        "status": "ok", "releases": ["1", "2"],
+        "excluded": [{"release": "2rc1", "reason": "prerelease"}],
+    }}}
+
+    manifest = boundaries.plan_boundaries([record], environment, releases, "a" * 40)
+
+    assert len(manifest["pairs"]) == 1
+    pair = manifest["pairs"][0]
+    assert pair["releases"] == ["1", "2"]
+    assert (pair["inside_release"], pair["outside_release"]) == ("2", "1")
+    assert pair["contributing_region_ids"] == ["region-a"]
+    assert pair["reference_environment"] == {"coordinates": [
+        {"kind": "package", "name": "example", "version": "2", "original_label": "Example-PKG"}
+    ]}
+    assert manifest["release_discovery"]["package:example"]["excluded"] == [
+        {"release": "2rc1", "reason": "prerelease"}
+    ]
+
+    unavailable = boundaries.plan_boundaries(
+        [record], None, releases, "a" * 40, "reference_environment_not_captured"
+    )
+    assert unavailable["status"] == "inconclusive"
+    assert unavailable["pairs"] == []
+    assert any(item["reason"] == "reference_environment_unavailable"
+               for item in unavailable["dispositions"])
+
+
 def test_eligible_releases_excludes_prerelease_dev_empty_and_fully_yanked_files():
     payload = {
         "releases": {
@@ -296,6 +340,25 @@ def test_engine_provider_reads_raw_duckdb_engine_version_not_distribution_versio
     assert boundaries.ENGINE_PROVIDERS["duckdb"].observer is not None
 
 
+def test_engine_acquisition_requires_and_retains_sql_observed_versions():
+    observed = {
+        "1.0": "v2.0.0",
+        "1.1": "v2.1.0",
+    }
+    acquired = boundaries.acquire_engine_releases(
+        "duckdb", ["1.0", "1.1"],
+        lambda distribution, version: observed[version] if distribution == "duckdb" else "",
+    )
+
+    assert acquired["releases"] == [
+        {"engine_version": "v2.0.0", "distribution_version": "1.0"},
+        {"engine_version": "v2.1.0", "distribution_version": "1.1"},
+    ]
+    assert acquired["status"] == "provider_acquisition_required"
+    assert acquired["acquisition_complete"] is True
+    assert acquired["not_acquired"] == []
+
+
 def test_reconcile_rejects_post_resolution_witness_invalidation():
     pair = {
         "reference_environment": {"coordinates": [
@@ -304,6 +367,8 @@ def test_reconcile_rejects_post_resolution_witness_invalidation():
         ]},
         "required_observations": [{"kind": "package", "name": "guard", "version": "2"}],
         "coordinate": {"kind": "package", "name": "example"},
+        "inside_release": "2",
+        "outside_release": "1",
         "applicability": {"regions": [{"constraints": [
             {"kind": "package", "name": "example", "specifier": ">=2"}
         ]}]},
@@ -327,6 +392,9 @@ def test_reconcile_rejects_post_resolution_witness_invalidation():
 def test_reconcile_witness_requires_definite_opposite_full_matcher_results():
     pair = {
         "reference_environment": {"coordinates": []},
+        "coordinate": {"kind": "package", "name": "example"},
+        "inside_release": "2",
+        "outside_release": "1",
         "applicability": {"regions": [{"constraints": [
             {"kind": "package", "name": "example", "specifier": ">=2"}
         ]}]},
@@ -336,6 +404,11 @@ def test_reconcile_witness_requires_definite_opposite_full_matcher_results():
 
     result = boundaries.reconcile_pair(pair, inside, outside)
     assert result["status"] == "witnessed"
+
+    wrong_inside = {"coordinates": [{"kind": "package", "name": "example", "version": "3"}]}
+    mismatch = boundaries.reconcile_pair(pair, wrong_inside, outside)
+    assert mismatch["status"] == "invalidated"
+    assert mismatch["reason"] == "selected_coordinate_version_mismatch"
     assert result["actual_match"] == {"inside": "applicable", "outside": "not_applicable"}
 
     masked = {
@@ -345,4 +418,4 @@ def test_reconcile_witness_requires_definite_opposite_full_matcher_results():
             {"kind": "package", "name": "guard", "specifier": ">=5"},
         ]}]},
     }
-    assert boundaries.reconcile_pair(masked, inside, outside)["status"] == "invalidated"
+    assert boundaries.reconcile_pair(masked, inside, outside)["status"] == "setup_failure"

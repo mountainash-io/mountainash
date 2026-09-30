@@ -399,6 +399,13 @@ def environment_from_dict(payload: dict) -> Environment:
 def _environment_from_dict(payload: dict) -> Environment:
     return Environment(tuple(EnvironmentCoordinate(**row) for row in payload.get("coordinates", [])))
 
+def _environment_payload(environment: Environment) -> dict:
+    return {"coordinates": [
+        {"kind": item.kind, "name": item.name, "version": item.version,
+         "original_label": item.original_label}
+        for item in environment.coordinates
+    ]}
+
 
 def prepare_serialized_environment(payload: dict):
     """Prepare an externally captured environment through the public matcher API."""
@@ -503,7 +510,13 @@ def _unsupported_reason(kind: str, name: str) -> str:
     return "unsupported_coordinate_variation"
 
 
-def plan_boundaries(records: list[dict], environment: Environment, releases: dict, source_revision: str) -> dict:
+def plan_boundaries(
+    records: list[dict],
+    environment: Environment | None,
+    releases: dict,
+    source_revision: str,
+    unavailable_reason: str | None = None,
+) -> dict:
     """Account for every declaration/coordinate and propose only definite flips."""
     if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", source_revision) is None:
         raise ValueError("source_revision must be a full immutable commit SHA")
@@ -540,9 +553,27 @@ def plan_boundaries(records: list[dict], environment: Environment, releases: dic
             if mapping is None:
                 dispositions.append({**row, "reason": "unsupported_scope_mapping"})
                 continue
-            if discovery_status == "provider_acquisition_required":
-                dispositions.append({**row, "reason": "engine_provider_requires_acquired_observation",
-                                     "detail": discovery_reason})
+            release_entry = releases.get("coordinates", releases).get(_coordinate_key(kind, name), {})
+            release_values = release_entry.get("releases", []) if isinstance(release_entry, dict) else []
+            engine_rows = [
+                item for item in release_values
+                if isinstance(item, dict) and item.get("engine_version") and item.get("distribution_version")
+            ] if kind == "engine" else []
+            has_engine_observations = (
+                bool(engine_rows)
+                and {item["engine_version"] for item in engine_rows} == set(labels)
+                and len(engine_rows) == len(release_values)
+                and isinstance(release_entry, dict)
+                and release_entry.get("acquisition_complete") is True
+                and not release_entry.get("not_acquired")
+                and not release_entry.get("acquisition_failures")
+            )
+            if discovery_status == "provider_acquisition_required" and not has_engine_observations:
+                dispositions.append({**row, "reason": "engine_provider_acquisition_incomplete",
+                                     "detail": {
+                                         "not_acquired": release_entry.get("not_acquired", []),
+                                         "acquisition_failures": release_entry.get("acquisition_failures", []),
+                                     }})
                 continue
             if discovery_status == "inconclusive":
                 dispositions.append({**row, "reason": "release_discovery_inconclusive",
@@ -554,13 +585,12 @@ def plan_boundaries(records: list[dict], environment: Environment, releases: dic
             if not labels:
                 dispositions.append({**row, "reason": "no_eligible_releases"})
                 continue
+            if environment is None:
+                dispositions.append({**row, "reason": "reference_environment_unavailable",
+                                     "detail": unavailable_reason})
+                continue
             claim = _claim(applicability)
-            release_entry = releases.get("coordinates", releases).get(coordinate_key, {})
-            release_values = release_entry.get("releases", []) if isinstance(release_entry, dict) else []
-            if kind == "engine" and any(
-                not isinstance(item, dict) or not item.get("distribution_version")
-                for item in release_values
-            ):
+            if kind == "engine" and not has_engine_observations:
                 dispositions.append({**row, "reason": "engine_provider_mapping_missing"})
                 continue
             transitions = adjacent_transitions(claim, environment, coordinate, labels)
@@ -592,18 +622,26 @@ def plan_boundaries(records: list[dict], environment: Environment, releases: dic
                     pair["inside_release"], pair["outside_release"] = left, right
                 else:
                     pair["inside_release"], pair["outside_release"] = right, left
+                inside_env = _with_coordinate(environment, coordinate, pair["inside_release"])
+                outside_env = _with_coordinate(environment, coordinate, pair["outside_release"])
+                pair["contributing_region_ids"] = [
+                    region["id"] for region in _regions_for_record(record)
+                    if _match(_claim({"regions": [region]}), inside_env) is ApplicabilityResult.APPLICABLE
+                    and _match(_claim({"regions": [region]}), outside_env) is ApplicabilityResult.NOT_APPLICABLE
+                ]
                 if kind == "engine":
                     provider = ENGINE_PROVIDERS.get(name)
                     if provider is None:
                         dispositions.append({**row, "reason": _unsupported_reason(kind, name)})
                         continue
-                    by_engine = {item["engine_version"]: item["distribution_version"] for item in release_values}
+                    by_engine = {item["engine_version"]: item["distribution_version"] for item in engine_rows}
                     pair["provider"] = {"distribution": provider.distribution, "engine": name}
                     pair["distribution_overrides"] = {
-                        "inside": by_engine[pair["inside_release"]],
-                        "outside": by_engine[pair["outside_release"]],
+                        "inside": {provider.distribution: by_engine[pair["inside_release"]]},
+                        "outside": {provider.distribution: by_engine[pair["outside_release"]]},
                     }
                 elif kind == "package" and name in _SIBLING_REPOSITORIES:
+                    pair["provider"] = {"url": _SIBLING_REPOSITORIES[name]}
                     pair["source"] = "exact-tagged-commit"
                     pair["tagged_releases"] = [entry for entry in release_values
                                                 if isinstance(entry, dict) and entry.get("version") in {left, right}]
@@ -612,9 +650,12 @@ def plan_boundaries(records: list[dict], environment: Environment, releases: dic
                 pairs.append(pair)
     return {
         "schema_version": 1,
+        "status": "inconclusive" if environment is None else "ready",
         "source_revision": source_revision,
+        "reference_environment_unavailable_reason": unavailable_reason if environment is None else None,
         "declarations": declarations,
         "discovered_coordinates": sorted(releases.get("coordinates", releases)),
+        "release_discovery": releases.get("coordinates", releases),
         "candidates_considered": considered,
         "dispositions": dispositions,
         "pairs": pairs,
@@ -646,9 +687,24 @@ def _actual_required_match(pair: dict, payload: dict) -> tuple[bool, str | None]
             return False, "required_observation_changed"
     return True, None
 
+
+def _selected_coordinate_matches(pair: dict, side: str, payload: dict) -> bool:
+    coordinate = pair["coordinate"]
+    expected = pair[f"{side}_release"]
+    actual = next((row.get("version") for row in payload.get("coordinates", [])
+                   if (row.get("kind"), row.get("name")) == (coordinate["kind"], coordinate["name"])), None)
+    if not isinstance(actual, str) or not isinstance(expected, str):
+        return False
+    try:
+        return Version(actual.removeprefix("v")) == Version(expected.removeprefix("v"))
+    except InvalidVersion:
+        return actual == expected
+
 def _with_coordinate(environment: Environment, coordinate: tuple[str, str], version: str) -> Environment:
     values = {(item.kind, item.name): item for item in environment.coordinates}
-    values[coordinate] = EnvironmentCoordinate(coordinate[0], coordinate[1], version)
+    original = values.get(coordinate)
+    original_label = original.original_label if original else coordinate[1]
+    values[coordinate] = EnvironmentCoordinate(coordinate[0], coordinate[1], version, original_label)
     return Environment(tuple(values.values()))
 
 
@@ -671,17 +727,21 @@ def reconcile_pair(pair: dict, inside: dict, outside: dict) -> dict:
     """Re-check exact observations and full public applicability after resolving both sides."""
     result = dict(pair)
     result["solver_diff"] = _solver_diff(pair, inside, outside)
-    for payload in (inside, outside):
+    for side, payload in (("inside", inside), ("outside", outside)):
         ok, reason = _actual_required_match(pair, payload)
         if not ok:
-            result.update({"status": "invalidated", "reason": reason})
+            status = "setup_failure" if reason == "required_observation_missing_or_invalid" else "invalidated"
+            result.update({"status": status, "reason": reason})
+            return result
+        if not _selected_coordinate_matches(pair, side, payload):
+            result.update({"status": "invalidated", "reason": "selected_coordinate_version_mismatch"})
             return result
     try:
         claim = _claim(pair["applicability"])
         actual_inside = _match(claim, _environment_from_dict(inside))
         actual_outside = _match(claim, _environment_from_dict(outside))
     except (KeyError, TypeError, ValueError) as exc:
-        result.update({"status": "invalidated", "reason": f"actual_environment_invalid:{type(exc).__name__}"})
+        result.update({"status": "setup_failure", "reason": f"actual_environment_invalid:{type(exc).__name__}"})
         return result
     result["actual_match"] = {"inside": actual_inside.value, "outside": actual_outside.value}
     if actual_inside is ApplicabilityResult.APPLICABLE and actual_outside is ApplicabilityResult.NOT_APPLICABLE:
@@ -712,6 +772,53 @@ def observe_engine(name: str, acquire: Callable[[], object] | None = None) -> En
     return EnvironmentCoordinate("engine", name, raw)
 
 
+def acquire_engine_releases(
+    name: str,
+    distribution_candidates: list[str | dict],
+    acquire_candidate: Callable[[str, str], str],
+) -> dict:
+    """Map isolated distribution acquisitions to observed engine versions.
+
+    The callback must install the exact distribution candidate in an isolated
+    environment and return that engine's `SELECT version()` result.
+    """
+    provider = ENGINE_PROVIDERS.get(name)
+    if provider is None:
+        raise KeyError(f"no engine provider for {name!r}")
+    releases, failures = [], []
+    for candidate in distribution_candidates:
+        version = candidate.get("version") if isinstance(candidate, dict) else candidate
+        if not isinstance(version, str):
+            failures.append({"distribution_version": version, "reason": "invalid_distribution_candidate"})
+            continue
+        try:
+            observed = observe_engine(name, lambda: acquire_candidate(provider.distribution, version))
+        except Exception as exc:
+            failures.append({
+                "distribution_version": version,
+                "reason": f"provider_acquisition_failed:{type(exc).__name__}",
+            })
+            continue
+        releases.append({
+            "engine_version": observed.version,
+            "distribution_version": version,
+        })
+    releases.sort(key=lambda item: (Version(item["engine_version"]), item["distribution_version"]))
+    not_acquired = [
+        {"distribution_version": item["distribution_version"], "reason": item["reason"]}
+        for item in failures
+    ]
+    return {
+        "status": "provider_acquisition_required",
+        "distribution": provider.distribution,
+        "engine": name,
+        "releases": releases,
+        "not_acquired": not_acquired,
+        "acquisition_failures": failures,
+        "acquisition_complete": len(releases) == len(distribution_candidates) and not failures,
+    }
+
+
 def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(_canonical_bytes(value) + b"\n")
@@ -727,10 +834,11 @@ def main(argv: list[str] | None = None) -> int:
     inventory_parser.add_argument("--output", type=Path, required=True)
     inventory_parser.add_argument("--source-revision")
     manifest_parser = subparsers.add_parser("manifest")
-    manifest_parser.add_argument("--environment", type=Path, required=True)
+    manifest_parser.add_argument("--environment", type=Path)
     manifest_parser.add_argument("--output", type=Path, required=True)
     manifest_parser.add_argument("--source-revision")
     manifest_parser.add_argument("--releases", type=Path)
+    manifest_parser.add_argument("--unavailable-reason")
     args = parser.parse_args(argv)
     if args.source_revision:
         if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.source_revision) is None:
@@ -740,10 +848,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "inventory":
         _write_json(args.output, records)
         return 0
-    environment_payload = json.loads(args.environment.read_text())
-    environment = _environment_from_dict(environment_payload)
+    if bool(args.environment) == bool(args.unavailable_reason):
+        parser.error("provide exactly one of --environment or --unavailable-reason")
+    environment = (
+        _environment_from_dict(json.loads(args.environment.read_text()))
+        if args.environment else None
+    )
     release_data = json.loads(args.releases.read_text()) if args.releases else discover_releases(records)
-    manifest = plan_boundaries(records, environment, release_data, args.source_revision or _revision())
+    manifest = plan_boundaries(
+        records, environment, release_data, args.source_revision or _revision(), args.unavailable_reason
+    )
     _write_json(args.output, manifest)
     return 0
 
