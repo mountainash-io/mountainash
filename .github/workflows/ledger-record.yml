@@ -1,0 +1,200 @@
+name: Record verification decision
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [verification]
+  workflow_dispatch:
+    inputs:
+      decision:
+        description: Explicit reviewed finding or boundary disposition
+        required: true
+        type: choice
+        options: [finding_dispositioned, boundary_moved]
+      issue_number:
+        description: Existing verification-finding issue number
+        required: true
+        type: string
+      review_comment_id:
+        description: Owner-authored disposition comment ID
+        required: true
+        type: string
+      evidence_run_id:
+        description: Verification workflow run containing exact evidence
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  actions: read
+
+concurrency:
+  group: verification-ledger-bot-verification-ledger
+  cancel-in-progress: false
+
+jobs:
+  validate-metadata:
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.merged == false && startsWith(github.event.pull_request.head.ref, 'bot/dependency-candidate'))
+    runs-on: ubuntu-24.04
+    outputs:
+      allowed: ${{ steps.validate.outputs.allowed }}
+      expected_base: ${{ steps.validate.outputs.expected_base }}
+      expected_head: ${{ steps.validate.outputs.expected_head }}
+      evidence_run_id: ${{ steps.validate.outputs.evidence_run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch || 'main' }}
+          persist-credentials: false
+      - name: Validate actor, repository, decision purpose and immutable heads
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          EVENT: ${{ github.event_name }}
+          ALLOWED_ACTORS: ${{ vars.VERIFICATION_ALLOWED_ACTORS }}
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+          BASE_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          DISPATCH_RUN: ${{ inputs.evidence_run_id }}
+        run: |
+          set -euo pipefail
+          test "$REPOSITORY" = 'mountainash-io/mountainash'
+          test -n "$ALLOWED_ACTORS"
+          case ",$ALLOWED_ACTORS," in *",$ACTOR,"*) ;; *) echo 'actor not authorized for ledger disposition' >&2; exit 1 ;; esac
+          if [ "$EVENT" = pull_request_target ]; then
+            test "$BASE_BRANCH" = verification
+            test "$BASE_REPOSITORY" = "$REPOSITORY"
+            test "$HEAD_REPOSITORY" = "$REPOSITORY"
+            git fetch --no-tags origin verification
+            BASE_SHA="$(git rev-parse 'origin/verification^{commit}')"
+            test -n "$PR_HEAD"
+            echo "evidence_run_id=$(gh run list --repo "$REPOSITORY" --commit "$PR_HEAD" --workflow dependency-verification.yml --json databaseId --jq '.[0].databaseId')" >> "$GITHUB_OUTPUT"
+          else
+            test -n "$DISPATCH_RUN"
+            git fetch --no-tags origin verification
+            BASE_SHA="$(git rev-parse 'origin/verification^{commit}')"
+            echo "evidence_run_id=$DISPATCH_RUN" >> "$GITHUB_OUTPUT"
+          fi
+          test -n "$BASE_SHA"
+          echo "expected_base=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "expected_head=$PR_HEAD" >> "$GITHUB_OUTPUT"
+          echo 'allowed=true' >> "$GITHUB_OUTPUT"
+      - name: Fetch run artifacts as data only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.validate.outputs.evidence_run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test -n "$RUN_ID"
+          mkdir -p evidence
+          gh run download "$RUN_ID" --repo "$REPOSITORY" --dir evidence
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          paths = sorted(Path('evidence').rglob('outcomes.json'))
+          if not paths:
+              raise SystemExit('verification run has no retained outcomes evidence')
+          outcomes = json.loads(paths[0].read_text())
+          descriptor_path = paths[0].with_name('lane.json')
+          if not descriptor_path.is_file():
+              raise SystemExit('outcomes evidence is missing its immutable lane descriptor')
+          descriptor = json.loads(descriptor_path.read_text())
+          if descriptor.get('repository') != '${{ github.repository }}' or str(descriptor.get('run_id')) != '${{ steps.validate.outputs.evidence_run_id }}':
+              raise SystemExit('evidence workflow/repository/run binding mismatch')
+          Path('evidence.json').write_text(json.dumps({**descriptor, **outcomes}, sort_keys=True) + '\n')
+          PY
+      - name: Require owner rejection reason for closed candidate
+        if: github.event_name == 'pull_request_target'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${{ github.repository }}/issues/$PR_NUMBER/labels" --jq '.[].name' > labels.txt
+          gh api "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" --paginate --jq '.[].body' > comments.txt
+          python - <<'PY'
+          from scripts.verification.lifecycle import rejection_reason
+          labels = open('labels.txt').read().splitlines()
+          comments = [{'body': text} for text in open('comments.txt').read().splitlines()]
+          print(rejection_reason(labels, comments))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-decision-evidence
+          path: evidence.json
+          if-no-files-found: error
+          retention-days: 1
+
+  record-decision:
+    needs: validate-metadata
+    if: always() && needs.validate-metadata.result == 'success' && needs.validate-metadata.outputs.allowed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch || 'main' }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-decision-evidence
+          path: evidence-input
+      - name: Recheck verification branch and ledger metadata before mutation token
+        env:
+          ALLOWED_ACTORS: ${{ vars.VERIFICATION_ALLOWED_ACTORS }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          case ",$ALLOWED_ACTORS," in *",$ACTOR,"*) ;; *) exit 1 ;; esac
+          git fetch --no-tags origin verification
+          BASE_SHA='${{ needs.validate-metadata.outputs.expected_base }}'
+          test "$(git rev-parse 'origin/verification^{commit}')" = "$BASE_SHA"
+          mkdir -p evidence
+          cp evidence-input/evidence.json evidence/evidence.json
+          test -s evidence/evidence.json
+      - name: Request limited ledger mutation token only after metadata checks
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: mountainash-io
+          repositories: mountainash
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Append a validated disposition using the rolling ledger branch
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          if [ '${{ github.event_name }}' = pull_request_target ]; then
+            python -m scripts.verification.lifecycle record \
+              --repository "$GITHUB_WORKSPACE" --base-branch verification \
+              --remote-repository mountainash-io/mountainash --branch bot/verification-ledger \
+              --expected-head '${{ needs.validate-metadata.outputs.expected_base }}' \
+              --expected-base '${{ needs.validate-metadata.outputs.expected_base }}' \
+              --closed-pr-number '${{ github.event.pull_request.number }}' \
+              --evidence evidence/evidence.json \
+              --allowed-actor '${{ vars.VERIFICATION_BOT_ACTOR }}' \
+              --required-reviewer '${{ vars.VERIFICATION_REQUIRED_REVIEWER }}' \
+              --evidence-output proposed-ledger-entry.jsonl
+          else
+            python -m scripts.verification.lifecycle record \
+              --repository "$GITHUB_WORKSPACE" --base-branch verification \
+              --remote-repository mountainash-io/mountainash --branch bot/verification-ledger \
+              --expected-head '${{ needs.validate-metadata.outputs.expected_base }}' \
+              --expected-base '${{ needs.validate-metadata.outputs.expected_base }}' \
+              --decision '${{ inputs.decision }}' --issue-number '${{ inputs.issue_number }}' \
+              --review-comment-id '${{ inputs.review_comment_id }}' --evidence evidence/evidence.json \
+              --required-reviewer '${{ vars.VERIFICATION_REQUIRED_REVIEWER }}' \
+              --evidence-output proposed-ledger-entry.jsonl
+          fi

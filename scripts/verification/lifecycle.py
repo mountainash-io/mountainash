@@ -135,6 +135,19 @@ def _github_request(repository: str, path: str, *, method: str = "GET", payload:
     except json.JSONDecodeError as exc:
         raise LifecycleError(f"GitHub API {method} {path} returned invalid JSON") from exc
 
+def _github_paginated(repository: str, path: str) -> list[dict]:
+    separator = "&" if "?" in path else "?"
+    results = []
+    page = 1
+    while True:
+        batch = _github_request(repository, f"{path}{separator}per_page=100&page={page}")
+        if not isinstance(batch, list):
+            raise LifecycleError(f"GitHub API {path} did not return a list")
+        results.extend(batch)
+        if len(batch) < 100:
+            return results
+        page += 1
+
 
 def _remote_pr(repository: str, number: int, *, purpose: str, base_branch: str, actors: set[str]) -> dict:
     pr = _github_request(repository, f"pulls/{number}")
@@ -153,8 +166,8 @@ def _remote_pr(repository: str, number: int, *, purpose: str, base_branch: str, 
     return pr
 
 
-def _remote_closed_candidates(repository: str, base_branch: str, actors: set[str]) -> list[dict]:
-    pulls = _github_request(repository, f"pulls?state=closed&base={urllib.parse.quote(base_branch)}&per_page=100")
+def _remote_closed_candidates(repository: str, base_branch: str, actors: set[str], reviewers: set[str]) -> list[dict]:
+    pulls = _github_paginated(repository, f"pulls?state=closed&base={urllib.parse.quote(base_branch)}")
     summaries = []
     for pr in pulls:
         labels = {label.get("name") for label in pr.get("labels", [])}
@@ -164,8 +177,18 @@ def _remote_closed_candidates(repository: str, base_branch: str, actors: set[str
             continue
         if pr.get("base", {}).get("ref") != base_branch or pr.get("user", {}).get("login") not in actors:
             continue
-        comments = _github_request(repository, f"issues/{pr['number']}/comments?per_page=100")
-        reason = rejection_reason(list(labels), comments)
+        comments = _github_paginated(repository, f"issues/{pr['number']}/comments")
+        comments = [comment for comment in comments if comment.get("user", {}).get("login") in reviewers]
+        timeline = _github_paginated(repository, f"issues/{pr['number']}/timeline")
+        trusted_labels = [
+            label for label in labels if label and label.lower().startswith("rejected:")
+            and any(event.get("event") == "labeled" and event.get("label", {}).get("name") == label
+                    and event.get("actor", {}).get("login") in reviewers for event in timeline)
+        ]
+        try:
+            reason = rejection_reason(trusted_labels, comments)
+        except LifecycleError:
+            continue
         body = pr.get("body") or ""
         match = re.search(r"(?im)^proposal_id:\s*([0-9a-f]{64})\s*$", body)
         inputs_match = re.search(r"(?im)^verification_inputs_json:\s*(\{.*\})\s*$", body)
@@ -175,7 +198,6 @@ def _remote_closed_candidates(repository: str, base_branch: str, actors: set[str
                 raise LifecycleError("closed candidate PR captured inputs do not match its proposal ID")
             summaries.append({"state": "closed", "purpose": "candidate", "proposal_id": match.group(1),
                               "merged": False, "labels": [f"rejected: {reason}"], "comments": comments})
-    return summaries
 
 
 def _remote_ref(repository: str, branch: str) -> str:
@@ -244,7 +266,7 @@ def validate_diff(purpose: str, base: str, head: str, source_revision: str, *, r
     if LEDGER_PATH in changed_from_expected:
         before, after = _ledger_at(repo, base_sha), _ledger_at(repo, head_sha)
         initial_absent = before is None and not any(_path_at(repo, base_sha, path) for path in INITIAL_LOCKS)
-        bootstrap_ledger = initial_absent and after == b"" and _tree_entry(repo, head_sha, LEDGER_PATH) == b""
+        bootstrap_ledger = initial_absent and after == b""
         if not bootstrap_ledger:
             raise LifecycleError("sync may create only an empty ledger before initial verification locks exist")
     extra = set(changed_from_expected) - set(INITIAL_LOCKS) - ({LEDGER_PATH} if bootstrap_ledger else set())
@@ -269,7 +291,6 @@ def _remote_candidate_upsert(args: argparse.Namespace, result: dict) -> dict:
         raise LifecycleError("candidate branch already exists; supply PR number and exact expected head")
     if pr and pr.get("head", {}).get("ref") != branch:
         raise LifecycleError("candidate PR head ref is not the configured bot branch")
-    _push_head(Path(args.repository).resolve(), args.git_remote, branch, remote_head or None)
     head = _git(args.repository, "rev-parse", "HEAD")
     captured = result.get("proposal_inputs")
     if not isinstance(captured, dict) or proposal_id(captured) != result.get("proposal_id"):
@@ -277,6 +298,7 @@ def _remote_candidate_upsert(args: argparse.Namespace, result: dict) -> dict:
     if re.search(r"(?i)(https?://[^/@\s:]+:[^/@\s]+@|\"(?:token|secret|password|private_key)\"\s*:)", json.dumps(captured)):
         raise LifecycleError("candidate proposal inputs contain credentials")
     body = f"proposal_id: {result['proposal_id']}\nverification_inputs_json: {json.dumps(captured, sort_keys=True, separators=(',', ':'))}\n"
+    _push_head(Path(args.repository).resolve(), args.git_remote, branch, remote_head or None)
     if pr:
         updated = _github_request(remote, f"pulls/{args.pr_number}", method="PATCH", payload={"body": body})
     else:
@@ -368,25 +390,50 @@ def _remote_ledger_pr_upsert(args: argparse.Namespace, result: dict) -> dict:
     remote, branch = args.remote_repository, args.branch
     actors = set(args.allowed_actor or [])
     if not actors:
-        raise LifecycleError("remote ledger mutation requires an approved bot actor allowlist")
+        raise LifecycleError("remote ledger mutation requires an approved verification bot actor allowlist")
     owner = remote.split("/", 1)[0]
-    pulls = _github_request(remote, f"pulls?state=open&base={urllib.parse.quote(args.base_branch)}&head={urllib.parse.quote(owner + ':' + branch)}&per_page=100")
-    pr = None
-    for item in pulls:
-        number = item.get("number")
-        if number:
-            pr = _remote_pr(remote, number, purpose="ledger", base_branch=args.base_branch, actors=actors)
-            break
+    query = f"pulls?state=open&base={urllib.parse.quote(args.base_branch)}&head={urllib.parse.quote(owner + ':' + branch)}&per_page=100"
+
+    def find_pr() -> dict | None:
+        for item in _github_request(remote, query):
+            number = item.get("number")
+            if not number:
+                continue
+            labels = {label.get("name") for label in item.get("labels", [])}
+            if (item.get("base", {}).get("repo", {}).get("full_name") != remote
+                    or item.get("head", {}).get("repo", {}).get("full_name") != remote
+                    or item.get("base", {}).get("ref") != args.base_branch
+                    or item.get("head", {}).get("ref") != branch
+                    or item.get("user", {}).get("login") not in actors):
+                raise LifecycleError("existing ledger PR does not match the trusted branch/base/actor")
+            if "verification-ledger" not in labels:
+                _github_request(remote, f"issues/{number}/labels", method="POST",
+                                payload={"labels": sorted(labels | {"verification-ledger"})})
+            return _remote_pr(remote, number, purpose="ledger", base_branch=args.base_branch, actors=actors)
+        return None
+
+    pr = find_pr()
     head = result["head_sha"]
     body = f"Append-only verification decisions; expected ledger head: {head}\n"
     if pr:
         updated = _github_request(remote, f"pulls/{pr['number']}", method="PATCH", payload={"body": body})
     else:
-        updated = _github_request(remote, "pulls", method="POST", payload={
-            "title": "Record dependency verification decisions", "head": branch, "base": args.base_branch,
-            "body": body, "draft": False,
-        })
-        _github_request(remote, f"issues/{updated['number']}/labels", method="POST", payload={"labels": ["verification-ledger"]})
+        try:
+            updated = _github_request(remote, "pulls", method="POST", payload={
+                "title": "Record dependency verification decisions", "head": branch, "base": args.base_branch,
+                "body": body, "draft": False,
+            })
+        except LifecycleError as exc:
+            if "HTTP 422" not in str(exc):
+                raise
+            # Another append writer created the unique branch/base PR after our
+            # lookup; re-read and update that trusted PR rather than lose handoff.
+            pr = find_pr()
+            if not pr:
+                raise LifecycleError("ledger PR creation raced but no trusted matching open PR exists") from exc
+            updated = _github_request(remote, f"pulls/{pr['number']}", method="PATCH", payload={"body": body})
+        else:
+            _github_request(remote, f"issues/{updated['number']}/labels", method="POST", payload={"labels": ["verification-ledger"]})
     result["pull_request"] = {"number": updated["number"], "head_sha": head, "url": updated.get("html_url")}
     return result
 
@@ -653,7 +700,7 @@ def finalize_candidate(
     _git(repo, "add", "--", LEDGER_PATH)
     _git(repo, "commit", "-m", "Record reviewed candidate promotion")
     final_head = _git(repo, "rev-parse", "HEAD")
-    validate_diff("candidate", base, final_head, source_revision)
+    validate_diff("candidate", base, final_head, source_revision, repository=repo)
     return {
         "final_head": final_head,
         "provisional": True,
@@ -729,6 +776,66 @@ def rejection_reason(labels: Sequence[str], comments: Sequence[Any]) -> str:
             return match.group(1).strip()
     raise LifecycleError("closed candidate has no owner rejection reason (`rejected:` label or structured reason comment)")
 
+def _latest_approved_review(
+    reviews: Sequence[dict],
+    allowed_reviewers: set[str],
+    commits: set[str],
+    reason: str | None = None,
+) -> bool:
+    latest = {}
+    decision_states = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
+    for review in reviews:
+        user = review.get("user", {}).get("login")
+        if user not in allowed_reviewers or review.get("state") not in decision_states:
+            continue
+        key = (review.get("submitted_at", ""), int(review.get("id") or 0))
+        if user not in latest or key > latest[user][0]:
+            latest[user] = (key, review)
+    return any(review.get("state") == "APPROVED" and review.get("commit_id") in commits
+               and (reason is None or reason in (review.get("body") or ""))
+               for _key, review in latest.values())
+
+
+def _successful_aggregate_check(remote: str, purpose: str, head: str, run: dict, workflow_id: str) -> bool:
+    if (run.get("repository", {}).get("full_name") != remote or run.get("head_sha") != head
+            or str(run.get("workflow_id")) != str(workflow_id) or run.get("conclusion") != "success"
+            or not run.get("check_suite_id")):
+        return False
+    external_id = f"{purpose}:{run.get('id')}:{run.get('run_attempt')}:{head}"
+    checks = _github_request(remote, f"commits/{head}/check-runs?per_page=100").get("check_runs", [])
+    matching = [
+        check for check in checks
+        if check.get("name") == "verification-purpose"
+        and check.get("external_id") == external_id
+        and check.get("head_sha") == head
+        and check.get("app", {}).get("slug") == "github-actions"
+        and check.get("check_suite", {}).get("id") == run.get("check_suite_id")
+    ]
+    latest = max(matching, key=lambda check: (check.get("completed_at") or "", int(check.get("id") or 0)), default=None)
+    return bool(latest and latest.get("status") == "completed" and latest.get("conclusion") == "success")
+
+
+def _comment_matches_issue(comment: dict, repository: str, issue_number: int) -> bool:
+    expected = f"/repos/{repository}/issues/{issue_number}"
+    return urllib.parse.urlsplit(comment.get("issue_url", "")).path.rstrip("/") == expected
+
+def _latest_owner_approval(reviews: Sequence[dict], allowed_reviewers: set[str], commits: set[str]) -> dict | None:
+    decision_states = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
+    latest = {}
+    for review in reviews:
+        user = review.get("user", {}).get("login")
+        if user not in allowed_reviewers or review.get("state") not in decision_states:
+            continue
+        key = (review.get("submitted_at", ""), int(review.get("id") or 0))
+        if user not in latest or key > latest[user][0]:
+            latest[user] = (key, review)
+    eligible = [
+        review for _key, review in latest.values()
+        if review.get("state") == "APPROVED" and review.get("commit_id") in commits
+        and (review.get("body") or "").strip()
+    ]
+    return max(eligible, key=lambda review: (review.get("submitted_at", ""), int(review.get("id") or 0)), default=None)
+
 
 def proposal_decision(candidate: dict, ledger: Sequence[dict], closed_prs: Sequence[dict], *, reconsider: bool = False) -> dict:
     """Deduplicate by captured proposal identity, including closed PRs awaiting ledger merge."""
@@ -792,13 +899,17 @@ def _cmd_check_pr(args: argparse.Namespace) -> dict:
         ], capture_output=True)
         if fetch.returncode or _git(args.repository, "rev-parse", "refs/lifecycle/pr-base") != base or _git(args.repository, "rev-parse", "refs/lifecycle/pr-head") != head:
             raise LifecycleError("could not fetch exact trusted PR base/head commits")
-        source = args.source_revision or pr.get("head", {}).get("sha")
+        if args.purpose == "sync" and not args.source_revision:
+            raise LifecycleError("sync PR validation requires the exact released source revision")
+        source = args.source_revision or base
     else:
         if not args.pr_data:
             raise LifecycleError("supply --pr-number with remote repository or a normalized --pr-data JSON file")
         pr = _read_json(args.pr_data)
         base, head = _trust_pr(pr, repository=args.remote_repository or args.repository,
                                base_branch=args.base_branch, allowed_actors=set(args.allowed_actor), purpose=args.purpose)
+        if args.purpose == "sync" and not args.source_revision:
+            raise LifecycleError("sync PR validation requires the exact released source revision")
         source = args.source_revision or pr.get("source_revision", base)
     if args.expected_head and head != args.expected_head:
         raise LifecycleError("PR head does not match expected head SHA")
@@ -819,6 +930,7 @@ def prepare_verification(
     *,
     repository: str,
     base_branch: str,
+    workflow_id: str,
     oracle_revision: str | None = None,
     newest_python: str = "3.14",
     evidence_input: str | Path | None = None,
@@ -827,6 +939,7 @@ def prepare_verification(
     source_handoff: str | Path | None = None,
     verification_path: str | None = None,
     batch_size: int = 50,
+    proposal_inputs: str | Path | None = None,
 ) -> dict:
     """Write immutable lane descriptors for a trusted verification run."""
     if purpose not in {"candidate", "sync", "ledger"}:
@@ -834,8 +947,9 @@ def prepare_verification(
     for label, revision in (("source", source_revision), ("verification", verification_revision), ("control", control_revision), ("oracle", oracle_revision or source_revision)):
         if not re.fullmatch(r"[0-9a-f]{40,64}", revision):
             raise LifecycleError(f"{label} revision must be a full immutable commit SHA")
-    if not repository or not base_branch or not run_id or run_attempt < 1 or batch_size < 1:
-        raise LifecycleError("repository, base branch, run identity, positive attempt, and batch size are required")
+    if (not repository or not base_branch or not run_id or run_attempt < 1 or batch_size < 1
+            or not re.fullmatch(r"\d+", str(workflow_id))):
+        raise LifecycleError("repository, base branch, numeric workflow/run identity, positive attempt, and batch size are required")
     lanes: list[dict] = []
     if purpose == "candidate":
         lanes = [
@@ -860,12 +974,21 @@ def prepare_verification(
         if not isinstance(boundary_pairs, list):
             raise LifecycleError("boundary manifest pairs must be an array")
         boundary_disposition = {"status": "accounted", "runnable_pairs": len(boundary_pairs)}
-        if purpose in {"candidate", "sync"}:
-            lanes.append({"lane": "boundary", "python": "3.12", "scope": "backend-list"})
     batches = [boundary_pairs[index:index + batch_size] for index in range(0, len(boundary_pairs), batch_size)]
     lock_sources = _read_json(lock_source) if lock_source else {}
     if purpose in {"candidate", "sync"} and (not isinstance(lock_sources, dict) or not verification_path):
         raise LifecycleError("execution descriptors require lock-source mappings and verification checkout path")
+    boundary_source = None
+    if batches and purpose in {"candidate", "sync"}:
+        boundary_source = lock_sources.get("boundary:3.12")
+        if not isinstance(boundary_source, dict):
+            raise LifecycleError("runnable boundary batches require the boundary:3.12 lock source")
+        blob_sha = boundary_source.get("blob_sha", boundary_source.get("git_blob_sha"))
+        if not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40,64}", value)
+                   for value in (blob_sha, boundary_source.get("original_digest"), boundary_source.get("effective_digest"))):
+            raise LifecycleError("boundary lock source requires immutable blob SHA and original/effective digests")
+        if not boundary_source.get("lock_path") or not boundary_source.get("env_name"):
+            raise LifecycleError("boundary lock source requires lock_path and env_name")
     source_manifest = _read_json(source_handoff) if source_handoff else None
     if source_manifest is not None:
         if not isinstance(source_manifest, dict):
@@ -873,6 +996,12 @@ def prepare_verification(
         forbidden_keys = {"token", "password", "private_key", "credential", "credentials", "secret", "auth"}
         if any(str(key).lower() in forbidden_keys for key in source_manifest):
             raise LifecycleError("source handoff may not contain credentials or credential configuration")
+    proposal_data = _read_json(proposal_inputs) if proposal_inputs else None
+    if purpose == "candidate":
+        if not isinstance(proposal_data, dict):
+            raise LifecycleError("candidate verification requires immutable proposal inputs")
+        if proposal_data.get("source_revision") != source_revision or proposal_data.get("oracle_revision", source_revision) != (oracle_revision or source_revision):
+            raise LifecycleError("proposal inputs do not match the exact source and oracle revisions")
     descriptor = {
         "schema_version": 1,
         "purpose": purpose,
@@ -884,6 +1013,9 @@ def prepare_verification(
         "control_revision": control_revision,
         "run_id": run_id,
         "run_attempt": run_attempt,
+        "proposal_inputs": proposal_data,
+        "proposal_id": proposal_id(proposal_data) if purpose == "candidate" else None,
+        "workflow_id": str(workflow_id),
         "lanes": lanes,
         "source_handoff": source_manifest,
         "verification_path": verification_path,
@@ -891,6 +1023,7 @@ def prepare_verification(
         "evidence_input": evidence,
     }
     for lane in lanes:
+        lane["job_name"] = f"{lane['lane']}-{lane.get('python', 'all')}"
         key = f"{lane['lane']}:{lane.get('python', '')}"
         source = lock_sources.get(key)
         if purpose != "ledger":
@@ -908,6 +1041,15 @@ def prepare_verification(
             lane["lock_source"] = source
             lane["env_name"] = env_name
             lane["verification_path"] = verification_path
+    descriptor["lock_digests"] = {
+        lane["python"]: lane["lock_source"]["effective_digest"]
+        for lane in lanes if lane["lane"] in {"candidate", "sync"}
+    }
+    if purpose == "candidate":
+        descriptor["proposal_inputs"] = {**proposal_data, "lock_digests": descriptor["lock_digests"]}
+    lane_jobs = [lane["job_name"] for lane in lanes]
+    boundary_jobs = [f"boundary-batch-{index:03d}" for index in range(1, len(batches) + 1)]
+    descriptor["required_jobs"] = lane_jobs + boundary_jobs if purpose != "ledger" else ["ledger-purpose"]
     if (Path(output) / "verification-descriptor.json").exists():
         raise LifecycleError("descriptor output already exists; immutable run descriptors are never overwritten")
     root = Path(output)
@@ -915,11 +1057,16 @@ def prepare_verification(
     _write_json(root / "verification-descriptor.json", descriptor)
     lane_root = root / "lanes"
     lane_root.mkdir(exist_ok=True)
-    for index, lane in enumerate(lanes, start=1):
-        _write_json(lane_root / f"{index:02d}-{lane['lane']}-{lane.get('python', 'all')}.json", {**descriptor, **lane})
-    if boundary_pairs:
+    for lane in lanes:
+        _write_json(lane_root / f"{lane['job_name']}.json", {**descriptor, **lane})
+    if boundary_source is not None:
         for index, batch in enumerate(batches, start=1):
-            _write_json(lane_root / f"boundary-batch-{index:03d}.json", {**descriptor, "lane": "boundary", "pairs": batch})
+            batch_name = f"boundary-batch-{index:03d}"
+            _write_json(lane_root / f"{batch_name}.json", {
+                **descriptor, "job_name": batch_name, "lane": "boundary", "python": "3.12",
+                "scope": "backend-list", "lock_source": boundary_source,
+                "env_name": boundary_source["env_name"], "verification_path": verification_path, "pairs": batch,
+            })
     return descriptor
 
 
@@ -932,21 +1079,29 @@ def aggregate_verification(
     run_id: str,
     run_attempt: int,
     head_sha: str,
+    required_jobs: Sequence[str],
 ) -> dict:
-    """Aggregate required result artifacts without treating absent jobs as success."""
+    """Aggregate only the explicitly expected jobs; absent and invalid results fail closed."""
     if purpose not in {"candidate", "sync", "ledger"}:
         raise LifecycleError(f"unsupported verification purpose {purpose!r}")
     expected = {"repository": repository, "workflow_id": str(workflow_id), "run_id": str(run_id),
                 "run_attempt": run_attempt, "head_sha": head_sha, "purpose": purpose}
-    jobs = required_results.get("required_jobs")
+    if not isinstance(required_results, dict):
+        raise LifecycleError("required-results input must be an object")
+    jobs = required_jobs
     results = required_results.get("results")
-    if not isinstance(jobs, list) or not isinstance(results, dict):
-        raise LifecycleError("required-results JSON must contain required_jobs and results")
+    if (not isinstance(jobs, list) or not jobs or any(not isinstance(job, str) or not job for job in jobs)
+            or len(set(jobs)) != len(jobs) or not isinstance(results, dict)):
+        raise LifecycleError("trusted required_jobs must be a non-empty unique string list and results must be an object")
     missing = sorted(set(jobs) - results.keys())
     failures = []
+    completed = []
     for job_name in jobs:
-        result = results.get(job_name)
+        if job_name not in results:
+            continue
+        result = results[job_name]
         if not isinstance(result, dict):
+            failures.append({"job": job_name, "reason": "required result artifact is not an object"})
             continue
         identity = {key: result.get(key) for key in expected}
         if identity != expected:
@@ -954,9 +1109,15 @@ def aggregate_verification(
             continue
         if result.get("conclusion") != "success" or result.get("complete") is not True:
             failures.append({"job": job_name, "reason": "required job is incomplete or unsuccessful", "conclusion": result.get("conclusion")})
+            continue
+        bundle = result.get("bundle", result)
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("result_id"), str) or not bundle["result_id"]:
+            failures.append({"job": job_name, "reason": "required result bundle is missing its attempt-bound result_id"})
+            continue
+        completed.append(job_name)
     status = "success" if not missing and not failures else "failure"
     return {"schema_version": 1, **expected, "conclusion": status, "missing_jobs": missing, "failures": failures,
-            "required_jobs": jobs, "completed_jobs": sorted(name for name in jobs if name in results and isinstance(results[name], dict))}
+            "required_jobs": jobs, "completed_jobs": sorted(completed)}
 
 
 def _cmd_discover(args: argparse.Namespace) -> dict:
@@ -967,9 +1128,10 @@ def _cmd_discover(args: argparse.Namespace) -> dict:
     inputs = _read_json(args.inputs)
     ledger = _read_json(args.ledger) if args.ledger and Path(args.ledger).exists() else []
     if args.remote_repository:
-        if not args.allowed_actor:
-            raise LifecycleError("remote discovery requires an approved bot actor allowlist")
-        closed = _remote_closed_candidates(args.remote_repository, args.base_branch, set(args.allowed_actor))
+        if not args.allowed_actor or not args.required_reviewer:
+            raise LifecycleError("remote discovery requires approved bot actors and owner reviewers")
+        closed = _remote_closed_candidates(args.remote_repository, args.base_branch,
+                                           set(args.allowed_actor), set(args.required_reviewer))
     else:
         closed = _read_json(args.closed_prs) if args.closed_prs else []
     decision = proposal_decision(inputs, ledger, closed, reconsider=args.reconsider)
@@ -987,11 +1149,17 @@ def _cmd_discover(args: argparse.Namespace) -> dict:
         if args.remote_repository:
             if not args.pr_number:
                 raise LifecycleError("remote candidate finalization requires its explicitly identified PR number")
-            reviews = _github_request(args.remote_repository, f"pulls/{args.pr_number}/reviews?per_page=100")
-            if not any(item.get("state") == "APPROVED" and item.get("user", {}).get("login") == review.get("reviewer")
-                       and review.get("reason") and review["reason"] in (item.get("body") or "")
-                       for item in reviews):
-                raise LifecycleError("owner review identity/reason is not present in the candidate PR review data")
+            reviews = _github_paginated(args.remote_repository, f"pulls/{args.pr_number}/reviews")
+            reviewers = set(args.required_reviewer or [])
+            approved = _latest_owner_approval(reviews, reviewers, {args.expected_candidate_head})
+            if not approved:
+                raise LifecycleError("current owner approval/reason from an allowlisted reviewer is missing")
+            review = {
+                "reviewer": approved["user"]["login"],
+                "reason": (approved.get("body") or "").strip(),
+                "review_id": approved.get("id"),
+                "reviewed_at": approved.get("submitted_at"),
+            }
         decision["finalization"] = finalize_candidate(
             repo, args.expected_head, args.expected_candidate_head, evidence.get("source_revision", inputs["source_revision"]),
             inputs, evidence, review,
@@ -1034,8 +1202,8 @@ def _entry_from_github(args: argparse.Namespace) -> dict:
         if evidence.get("head_sha") != pr.get("head", {}).get("sha"):
             raise LifecycleError("rejection evidence is not bound to the closed candidate head")
         labels = [item.get("name", "") for item in pr.get("labels", [])]
-        timeline = _github_request(remote, f"issues/{args.closed_pr_number}/timeline?per_page=100")
-        comments = _github_request(remote, f"issues/{args.closed_pr_number}/comments?per_page=100")
+        timeline = _github_paginated(remote, f"issues/{args.closed_pr_number}/timeline")
+        comments = _github_paginated(remote, f"issues/{args.closed_pr_number}/comments")
         reason, decided_by = "", ""
         for label in labels:
             if label.lower().startswith("rejected:"):
@@ -1068,6 +1236,8 @@ def _entry_from_github(args: argparse.Namespace) -> dict:
         if args.decision == "finding_dispositioned" and "verification-finding" not in labels:
             raise LifecycleError("finding disposition requires a verification-finding issue")
         comment = _github_request(remote, f"issues/comments/{args.review_comment_id}")
+        if not _comment_matches_issue(comment, remote, args.issue_number):
+            raise LifecycleError("manual disposition comment is not attached to the explicitly selected issue")
         decided_by = comment.get("user", {}).get("login", "")
         match = re.search(rf"(?im)^\s*{re.escape(args.decision)}:\s*(\S.*)$", comment.get("body", ""))
         if decided_by not in reviewers or not match:
@@ -1172,11 +1342,14 @@ def _cmd_record(args: argparse.Namespace) -> dict:
         return result
     if evidence_output:
         evidence_output.write_bytes(proposed_lines)
-    return {"recorded": False, "attempts": MAX_LEDGER_ATTEMPTS, "proposed_entries": str(evidence_output) if evidence_output else None,
+    return {"recorded": False, "attempts": MAX_LEDGER_ATTEMPTS,
+            "proposed_entries": proposed_lines.decode("utf-8"),
+            "proposed_entries_path": str(evidence_output) if evidence_output else None,
             "reason": "rolling ledger branch changed on all bounded append attempts; proposed entries retained as evidence"}
 def _cmd_sync_merge_green(args: argparse.Namespace) -> dict:
-    if not args.remote_repository or not args.pr_number or not args.expected_sync_head or not args.allowed_actor:
-        raise LifecycleError("green sync merge requires remote repository, PR, expected head, and trusted actor")
+    if (not args.remote_repository or not args.pr_number or not args.expected_sync_head or not args.allowed_actor
+            or not args.workflow_id or not args.verification_run_id or not args.run_attempt):
+        raise LifecycleError("green sync merge requires PR/head, bot actor, workflow ID, and exact completed run/attempt")
     remote = args.remote_repository
     pr = _remote_pr(remote, args.pr_number, purpose="sync", base_branch=args.base_branch, actors=set(args.allowed_actor))
     head = pr.get("head", {}).get("sha")
@@ -1186,9 +1359,13 @@ def _cmd_sync_merge_green(args: argparse.Namespace) -> dict:
     verification_sha = _remote_ref(remote, args.base_branch)
     if main_sha != args.source_revision or verification_sha != args.expected_base:
         raise LifecycleError("main or verification advanced; refresh the sync PR before merge")
-    checks = _github_request(remote, f"commits/{head}/check-runs?per_page=100").get("check_runs", [])
-    if not any(item.get("name") == "verification-purpose" and item.get("status") == "completed" and item.get("conclusion") == "success" for item in checks):
-        raise LifecycleError("sync verification-purpose check is not green on its exact current head")
+    run = _github_request(remote, f"actions/runs/{args.verification_run_id}")
+    if (str(run.get("id")) != str(args.verification_run_id)
+            or str(run.get("workflow_id")) != str(args.workflow_id)
+            or str(run.get("run_attempt")) != str(args.run_attempt)
+            or run.get("head_sha") != head or run.get("conclusion") != "success"
+            or not _successful_aggregate_check(remote, "sync", head, run, str(args.workflow_id))):
+        raise LifecycleError("sync PR lacks the exact successful workflow/attempt aggregate check")
     repo = Path(args.repository).resolve()
     fetch = subprocess.run([
         "git", "-C", str(repo), "fetch", args.git_remote,
@@ -1271,8 +1448,9 @@ def _cmd_sync(args: argparse.Namespace) -> dict:
 def _cmd_promote(args: argparse.Namespace) -> dict:
     if os.environ.get("VERIFICATION_PROMOTION_ENABLED", "").lower() != "true":
         raise LifecycleError("promotion disabled: owner decision required; set VERIFICATION_PROMOTION_ENABLED=true only after accepting the documented cross-ref race or authorizing serialization")
-    if not args.remote_repository or not args.pr_number or not args.allowed_actor:
-        raise LifecycleError("guarded promotion requires explicit remote repository, PR number, and bot actor allowlist")
+    if (not args.remote_repository or not args.pr_number or not args.allowed_actor
+            or not args.final_head_run_id or not args.final_head_run_attempt):
+        raise LifecycleError("guarded promotion requires repository, PR, bot actor, and exact final-head workflow run/attempt")
     remote = args.remote_repository
     actors = set(args.allowed_actor)
     pr = _remote_pr(remote, args.pr_number, purpose="candidate", base_branch=args.base_branch, actors=actors)
@@ -1337,20 +1515,22 @@ def _cmd_promote(args: argparse.Namespace) -> dict:
         raise LifecycleError("evidence workflow/run/attempt/head/repository/purpose identity does not match GitHub")
     if run.get("conclusion") != "success":
         raise LifecycleError("required evidence workflow run did not conclude successfully")
-    check_runs = _github_request(remote, f"commits/{candidate}/check-runs?per_page=100").get("check_runs", [])
-    aggregate = [check for check in check_runs if check.get("name") == "verification-purpose"]
-    if not any(check.get("status") == "completed" and check.get("conclusion") == "success" for check in aggregate):
-        raise LifecycleError("aggregate verification-purpose check has not passed on the exact final candidate head")
+    workflow_id = str(evidence.get("workflow_id"))
+    if not _successful_aggregate_check(remote, "candidate", evidence["head_sha"], run, workflow_id):
+        raise LifecycleError("evidence run has no matching trusted aggregate check on its exact original head")
+    final_run = _github_request(remote, f"actions/runs/{args.final_head_run_id}")
+    if (str(final_run.get("id")) != str(args.final_head_run_id)
+            or str(final_run.get("workflow_id")) != workflow_id
+            or str(final_run.get("run_attempt")) != str(args.final_head_run_attempt)
+            or final_run.get("head_sha") != candidate or final_run.get("conclusion") != "success"
+            or not _successful_aggregate_check(remote, "candidate", candidate, final_run, workflow_id)):
+        raise LifecycleError("final candidate head lacks a matching successful aggregate workflow run")
     evidence["final_head_check_completed"] = True
-    reviews = _github_request(remote, f"pulls/{args.pr_number}/reviews?per_page=100")
+    evidence["final_head_run_id"] = str(args.final_head_run_id)
+    evidence["final_head_run_attempt"] = args.final_head_run_attempt
+    reviews = _github_paginated(remote, f"pulls/{args.pr_number}/reviews")
     reviewers = set(args.required_reviewer or [])
-    evidence_head = evidence.get("head_sha")
-    valid_review = any(
-        review.get("state") == "APPROVED"
-        and review.get("user", {}).get("login") in reviewers
-        and review.get("commit_id") in {candidate, evidence_head}
-        for review in reviews
-    )
+    valid_review = _latest_approved_review(reviews, reviewers, {candidate})
     if not reviewers or not valid_review:
         raise LifecycleError("required owner approval on the current proposal is missing from candidate PR")
     current["required_review"] = True
@@ -1381,12 +1561,9 @@ def _cmd_finding(args: argparse.Namespace) -> dict:
     head = _git(repo, "rev-parse", "HEAD")
     if head != args.expected_head:
         raise LifecycleError("finding state changed; refusing stale mutation")
-    finding = _read_json(args.finding_data)
     target = args.remote_repository or finding.get("repository")
     if not target or finding.get("repository") != target or finding.get("base_branch") != args.base_branch:
         raise LifecycleError("finding repository/base does not match explicit selection")
-    if finding.get("actor") not in set(args.allowed_actor):
-        raise LifecycleError("finding actor is not an approved verification bot identity")
     result = _remote_finding_upsert(args, finding, head) if args.remote_repository else {
         "action": "prepared", "finding_id": finding.get("finding_id"), "evidence_refs": finding.get("evidence_refs", []),
         "head_sha": head, "repository": target, "base_branch": args.base_branch,
@@ -1399,21 +1576,117 @@ def _cmd_prepare(args: argparse.Namespace) -> dict:
     return prepare_verification(
         args.purpose, args.source_revision, args.verification_revision, args.control_revision,
         args.run_id, args.run_attempt, args.output, repository=args.repository, base_branch=args.base_branch,
+        workflow_id=args.workflow_id,
         oracle_revision=args.oracle_revision, newest_python=args.newest_python, evidence_input=args.evidence_input,
+        proposal_inputs=args.proposal_inputs,
         boundary_manifest=args.boundary_manifest, lock_source=args.lock_source, source_handoff=args.source_handoff,
         verification_path=args.verification_path, batch_size=args.batch_size,
     )
 
 
+def _attach_aggregate_evidence(descriptor: dict, results_document: dict, result: dict,
+                              artifacts: Sequence[dict] = ()) -> None:
+    jobs = results_document.get("results", {})
+    bundles = {}
+    evidence_refs = []
+    artifact_by_name = {artifact.get("name"): artifact for artifact in artifacts if isinstance(artifact, dict)}
+    for job_name in descriptor["required_jobs"]:
+        job_result = jobs.get(job_name)
+        if not isinstance(job_result, dict):
+            continue
+        bundle = job_result.get("bundle", job_result)
+        if not isinstance(bundle, dict):
+            continue
+        artifact_name = job_result.get("artifact_name", bundle.get("artifact_name"))
+        artifact = artifact_by_name.get(artifact_name) if artifact_name else None
+        artifact_url = None
+        if artifact:
+            if artifact.get("expired"):
+                result["failures"].append({"job": job_name, "reason": "required evidence artifact has expired"})
+                result["conclusion"] = "failure"
+            else:
+                artifact_url = artifact.get("archive_download_url") or artifact.get("url")
+        if job_result.get("artifact_url"):
+            artifact_url = job_result["artifact_url"]
+        refs = job_result.get("evidence_refs", [])
+        if isinstance(refs, list):
+            evidence_refs.extend(ref for ref in refs if isinstance(ref, str))
+        if artifact_url:
+            evidence_refs.append(artifact_url)
+        bundles[job_name] = {
+            "result_id": bundle.get("result_id"),
+            "stack_hash": bundle.get("stack_hash"),
+            "artifact_name": artifact_name,
+            "artifact_url": artifact_url,
+        }
+    if descriptor.get("purpose") == "candidate" and not descriptor.get("proposal_id"):
+        result["failures"].append({"reason": "candidate descriptor lacks immutable proposal identity"})
+        result["conclusion"] = "failure"
+    evidence_refs = sorted(set(evidence_refs))
+    identity = {
+        "repository": descriptor["repository"], "purpose": descriptor["purpose"],
+        "run_id": str(descriptor["run_id"]), "run_attempt": descriptor["run_attempt"],
+        "head_sha": result["head_sha"], "workflow_id": str(descriptor["workflow_id"]),
+        "job_result_ids": {name: bundles[name]["result_id"] for name in sorted(bundles)},
+    }
+    primary_job = "candidate-3.12" if descriptor["purpose"] == "candidate" else "sync-3.12"
+    primary = bundles.get(primary_job, {})
+    result.update({
+        "proposal_id": descriptor.get("proposal_id"),
+        "source_revision": descriptor.get("proposal_inputs", {}).get("source_revision", descriptor.get("source_revision")),
+        "oracle_revision": descriptor.get("proposal_inputs", {}).get("oracle_revision", descriptor.get("oracle_revision")),
+        "lock_digests": descriptor.get("lock_digests", {}),
+        "required_execution_complete": result["conclusion"] == "success",
+        "stack_hash": primary.get("stack_hash"),
+        "result_id": hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+        "artifact_url": evidence_refs[0] if evidence_refs else None,
+        "evidence_refs": evidence_refs,
+        "job_bundles": bundles,
+    })
+
 def _cmd_aggregate(args: argparse.Namespace) -> dict:
+    descriptor = _read_json(args.descriptor)
+    if not isinstance(descriptor, dict) or descriptor.get("schema_version") != 1:
+        raise LifecycleError("trusted verification descriptor must be schema version 1")
+    descriptor_identity = (descriptor.get("purpose"), descriptor.get("repository"), str(descriptor.get("run_id")),
+                           descriptor.get("run_attempt"), descriptor.get("verification_revision"),
+                           str(descriptor.get("workflow_id")))
+    invocation_identity = (args.purpose, args.repository, str(args.run_id), args.run_attempt, args.head_sha,
+                           str(args.workflow_id))
+    if descriptor_identity != invocation_identity:
+        raise LifecycleError("trusted descriptor purpose/repository/workflow/run/attempt/head identity does not match aggregation")
+    required_results = _read_json(args.required_results)
     result = aggregate_verification(
-        args.purpose, _read_json(args.required_results), repository=args.repository, workflow_id=args.workflow_id,
+        args.purpose, required_results, repository=args.repository, workflow_id=args.workflow_id,
         run_id=args.run_id, run_attempt=args.run_attempt, head_sha=args.head_sha,
+        required_jobs=descriptor.get("required_jobs"),
     )
+    artifacts = []
+    if args.remote_repository:
+        run = _github_request(args.remote_repository, f"actions/runs/{args.run_id}")
+        if (run.get("repository", {}).get("full_name") != args.remote_repository
+                or str(run.get("workflow_id")) != str(args.workflow_id)
+                or str(run.get("run_attempt")) != str(args.run_attempt)
+                or run.get("head_sha") != args.head_sha):
+            raise LifecycleError("GitHub run identity does not match aggregate descriptor")
+        page = 1
+        while True:
+            response = _github_request(args.remote_repository, f"actions/runs/{args.run_id}/artifacts?per_page=100&page={page}")
+            artifacts.extend(response.get("artifacts", []))
+            if len(artifacts) >= response.get("total_count", 0) or not response.get("artifacts"):
+                break
+            page += 1
+    _attach_aggregate_evidence(descriptor, required_results, result, artifacts)
+    if args.remote_repository and args.purpose != "ledger":
+        for job, bundle in result["job_bundles"].items():
+            if not bundle.get("artifact_url"):
+                result["failures"].append({"job": job, "reason": "required evidence artifact URL is missing from this run"})
+                result["conclusion"] = "failure"
+        result["required_execution_complete"] = result["conclusion"] == "success"
     if args.remote_repository:
         check = _github_request(args.remote_repository, "check-runs", method="POST", payload={
             "name": "verification-purpose", "head_sha": args.head_sha, "status": "completed",
-            "conclusion": result["conclusion"], "external_id": f"{args.run_id}:{args.run_attempt}:{args.head_sha}",
+            "conclusion": result["conclusion"], "external_id": f"{args.purpose}:{args.run_id}:{args.run_attempt}:{args.head_sha}",
             "output": {"title": "Dependency verification", "summary": json.dumps(result, sort_keys=True)},
         })
         result["check_run_id"] = check.get("id")
@@ -1436,6 +1709,7 @@ def _add_workflow_commands(sub) -> None:
     prepare.add_argument("--source-revision", required=True)
     prepare.add_argument("--verification-revision", required=True)
     prepare.add_argument("--control-revision", required=True)
+    prepare.add_argument("--workflow-id", required=True, help="numeric GitHub Actions workflow ID")
     prepare.add_argument("--oracle-revision")
     prepare.add_argument("--run-id", required=True)
     prepare.add_argument("--run-attempt", required=True, type=int)
@@ -1443,10 +1717,11 @@ def _add_workflow_commands(sub) -> None:
     prepare.add_argument("--base-branch", required=True)
     prepare.add_argument("--newest-python", default="3.14")
     prepare.add_argument("--evidence-input")
-    prepare.add_argument("--boundary-manifest", required=True)
-    prepare.add_argument("--lock-source", required=True)
+    prepare.add_argument("--boundary-manifest")
+    prepare.add_argument("--proposal-inputs", help="immutable candidate proposal identity inputs JSON")
+    prepare.add_argument("--lock-source")
     prepare.add_argument("--source-handoff")
-    prepare.add_argument("--verification-path", required=True)
+    prepare.add_argument("--verification-path")
     prepare.add_argument("--batch-size", type=int, default=50)
     prepare.add_argument("--output", required=True)
     prepare.set_defaults(handler=_cmd_prepare)
@@ -1454,6 +1729,7 @@ def _add_workflow_commands(sub) -> None:
     aggregate = sub.add_parser("aggregate-verification", help="fail closed when required result artifacts are missing or stale")
     aggregate.add_argument("--purpose", required=True, choices=("candidate", "sync", "ledger"))
     aggregate.add_argument("--required-results", required=True)
+    aggregate.add_argument("--descriptor", required=True, help="trusted immutable verification-descriptor.json")
     aggregate.add_argument("--repository", required=True)
     aggregate.add_argument("--workflow-id", required=True)
     aggregate.add_argument("--run-id", required=True)
@@ -1481,7 +1757,7 @@ def _build_parser() -> argparse.ArgumentParser:
     discover.add_argument("--candidate-branch", default="bot/dependency-candidate")
     discover.add_argument("--expected-candidate-head")
     discover.add_argument("--proposal-tree")
-    discover.add_argument("--prior-inputs")
+    discover.add_argument("--required-reviewer", action="append", default=[])
     discover.add_argument("--finalize-evidence")
     discover.add_argument("--owner-review")
     discover.add_argument("--pr-number", type=int)
@@ -1502,6 +1778,9 @@ def _build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--allowed-actor", action="append", default=[])
     sync.add_argument("--merge-if-green", action="store_true")
     sync.add_argument("--main-ref", default="main")
+    sync.add_argument("--workflow-id")
+    sync.add_argument("--verification-run-id")
+    sync.add_argument("--run-attempt", type=int)
     sync.set_defaults(handler=_cmd_sync)
 
     record = sub.add_parser("record", help="append validated decisions to the rolling ledger branch")
@@ -1541,6 +1820,8 @@ def _build_parser() -> argparse.ArgumentParser:
     promote.add_argument("--main-ref", required=True)
     promote.add_argument("--current-state", required=True)
     promote.add_argument("--evidence", required=True)
+    promote.add_argument("--final-head-run-id", required=True)
+    promote.add_argument("--final-head-run-attempt", required=True, type=int)
     promote.add_argument("--pr-number", required=True, type=int)
     promote.add_argument("--allowed-actor", action="append", required=True)
     promote.add_argument("--required-reviewer", action="append", required=True)
@@ -1568,6 +1849,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     print(json.dumps(result, sort_keys=True))
     if args.command == "aggregate-verification" and result.get("conclusion") != "success":
+        return 1
+    if args.command == "record" and result.get("recorded") is not True:
         return 1
     return 0
 

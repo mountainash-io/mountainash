@@ -1,0 +1,305 @@
+name: Verification branch sync
+
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [Dependency verification]
+    branches: [bot/verification-sync]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: verification-sync-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    outputs:
+      source_sha: ${{ steps.pin.outputs.source_sha }}
+      verification_sha: ${{ steps.pin.outputs.verification_sha }}
+      control_sha: ${{ steps.pin.outputs.control_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: pin
+        name: Pin the pushed release and current verification base
+        run: |
+          set -euo pipefail
+          test '${{ github.repository }}' = 'mountainash-io/mountainash'
+          git fetch --no-tags origin verification
+          test "$(git rev-parse 'HEAD^{commit}')" = '${{ github.sha }}'
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "verification_sha=$(git rev-parse 'origin/verification^{commit}')" >> "$GITHUB_OUTPUT"
+          echo "control_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  acquire-siblings:
+    needs: resolve
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.control_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.verification_sha }}
+          path: verification
+          persist-credentials: false
+      - name: Validate configured source visibility and exact pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, subprocess, tomllib
+          from pathlib import Path
+          lock = tomllib.loads(Path('verification/pylock.verify.toml').read_text())
+          metadata = lock.get('tool', {}).get('mountainash-verification', {})
+          pins = json.loads(metadata.get('source_pins_json', '{}'))
+          if not pins:
+              raise SystemExit('no recorded sibling source pins; sync cannot safely acquire sources')
+          for name, pin in pins.items():
+              owner, repo = pin['url'].removesuffix('.git').rstrip('/').split('/')[-2:]
+              if owner.lower() != 'mountainash-io':
+                  raise SystemExit(f'{name}: sibling source is outside mountainash-io')
+              result = subprocess.run(['gh', 'api', f'repos/{owner}/{repo}', '--jq', '.private'], text=True, capture_output=True)
+              if result.returncode or result.stdout.strip() != 'false':
+                  raise SystemExit(f'{name}: private/unknown sibling source requires an owner-approved secure handoff')
+          Path('pins.json').write_text(json.dumps(pins, sort_keys=True) + '\\n')
+          PY
+      - name: Git-only exact source acquisition
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, subprocess
+          pins = json.load(open('pins.json'))
+          for name, pin in sorted(pins.items()):
+              result = subprocess.run(['git', 'ls-remote', pin['url'], 'refs/heads/main'], text=True, capture_output=True)
+              if result.returncode:
+                  raise SystemExit(f'{name}: cannot resolve public released main head')
+              fields = result.stdout.split()
+              commit = fields[0] if fields else ''
+              if len(commit) not in (40, 64) or any(char not in '0123456789abcdef' for char in commit):
+                  raise SystemExit(f'{name}: main did not resolve to an immutable SHA')
+              pin['commit'] = commit
+          json.dump(pins, open('pins.json', 'w'), sort_keys=True)
+          PY
+          python -m scripts.verification.locks stage-siblings --pins pins.json --output source-handoff
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sync-source-handoff-${{ github.run_id }}
+          path: |
+            source-handoff/
+            pins.json
+          if-no-files-found: error
+          retention-days: 1
+
+  relock-and-verify:
+    needs: [resolve, acquire-siblings]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12']
+        lane: [reference, minimum]
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.verification_sha }}
+          path: verification
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.control_sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: sync-source-handoff-${{ github.run_id }}
+          path: staged
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Provision lock tools in a clean execution job
+        run: python -m pip install --disable-pip-version-check 'hatch>=1.18.1' uv
+      - name: Re-lock without upgrade on effective-input drift
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -euo pipefail
+          mkdir -p lock-tree
+          python - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+          from scripts.verification.locks import generate_lock
+          lane = os.environ['LANE']
+          env_name = 'verify-minimum' if lane == 'minimum' else 'verify'
+          mode = 'minimum' if lane == 'minimum' else 'sync'
+          lock_name = 'pylock.verify-minimum.toml' if lane == 'minimum' else 'pylock.verify.toml'
+          output = Path('lock-tree') / lock_name
+          pins = json.load(open('staged/pins.json'))
+          generate_lock(Path('verification'), env_name, mode, output, source_handoff=Path('staged/source-handoff'), source_pins=pins)
+          shutil.copyfile(output, Path('verification') / lock_name)
+          PY
+      - name: Execute the matching full immutable verification lane
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          lane = os.environ['LANE']
+          lock_name = 'pylock.verify-minimum.toml' if lane == 'minimum' else 'pylock.verify.toml'
+          p = Path('verification') / lock_name
+          digest = hashlib.sha256(p.read_bytes()).hexdigest()
+          descriptor = {'schema_version': 1, 'lane': lane, 'purpose': 'sync',
+              'source_revision': '${{ needs.resolve.outputs.source_sha }}',
+              'oracle_revision': '${{ needs.resolve.outputs.source_sha }}',
+              'control_revision': '${{ needs.resolve.outputs.control_sha }}',
+              'verification_revision': '${{ needs.resolve.outputs.verification_sha }}',
+              'run_id': '${{ github.run_id }}', 'run_attempt': int('${{ github.run_attempt }}'),
+              'env_name': 'verify-minimum' if lane == 'minimum' else 'verify', 'python': '3.12', 'scope': 'full', 'verification_path': str(Path('verification').resolve()),
+              'lock_source': {'path': str(p.resolve()), 'blob_sha': digest, 'original_digest': digest, 'effective_digest': digest},
+              'source_handoff': {'path': str(Path('staged/source-handoff').resolve()), 'manifest_sha256': hashlib.sha256(Path('staged/source-handoff/manifest.json').read_bytes()).hexdigest(), 'run_id': '${{ github.run_id }}', 'source_revision': '${{ needs.resolve.outputs.source_sha }}'}}
+          Path('lane.json').write_text(json.dumps(descriptor, sort_keys=True) + '\n')
+          PY
+          python -m scripts.verification.run_lane --descriptor lane.json --source . --output "evidence-${{ matrix.lane }}"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: sync-${{ matrix.lane }}-evidence-${{ github.run_attempt }}
+          path: evidence-${{ matrix.lane }}/
+          if-no-files-found: warn
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: ${{ success() }}
+        with:
+          name: sync-locks-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: lock-tree/
+          if-no-files-found: error
+          retention-days: 90
+
+  trusted-sync-mutation:
+    if: github.event_name == 'push' && always() && needs.resolve.result == 'success' && needs.relock-and-verify.result == 'success'
+    needs: [resolve, relock-and-verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.control_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sync-locks-*-${{ github.run_attempt }}
+          path: lock-tree
+          merge-multiple: true
+      - name: Request narrowly scoped workflow-write App token after green execution
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: mountainash-io
+          repositories: mountainash
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - name: Prepare exact sync branch and upsert its purpose-validated PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          git config --local remote.origin.url "https://x-access-token:${GH_TOKEN}@github.com/mountainash-io/mountainash.git"
+          git fetch --no-tags origin verification
+          BASE='${{ needs.resolve.outputs.verification_sha }}'
+          test "$(git rev-parse 'origin/verification^{commit}')" = "$BASE"
+          PR_NUMBER="$(gh pr list --repo mountainash-io/mountainash --base verification --head bot/verification-sync --json number --jq '.[0].number // empty')"
+          args=()
+          if [ -n "$PR_NUMBER" ]; then
+            HEAD_SHA="$(gh pr view "$PR_NUMBER" --repo mountainash-io/mountainash --json headRefOid --jq .headRefOid)"
+            args+=(--pr-number "$PR_NUMBER" --expected-sync-head "$HEAD_SHA")
+          fi
+          python -m scripts.verification.lifecycle sync \
+            --repository "$GITHUB_WORKSPACE" --base-branch verification \
+            --expected-base "$BASE" --source-revision '${{ needs.resolve.outputs.source_sha }}' \
+            --branch bot/verification-sync --lock-tree lock-tree \
+            --remote-repository mountainash-io/mountainash \
+            --allowed-actor '${{ vars.VERIFICATION_BOT_ACTOR }}' "${args[@]}"
+  green-sync-merge:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'bot/verification-sync'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch || 'main' }}
+          persist-credentials: false
+      - name: Validate the exact green sync PR and current revisions before write credentials
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD: ${{ github.event.workflow_run.head_sha }}
+          ALLOWED_ACTOR: ${{ vars.VERIFICATION_BOT_ACTOR }}
+        run: |
+          set -euo pipefail
+          test '${{ github.repository }}' = 'mountainash-io/mountainash'
+          test -n "$ALLOWED_ACTOR"
+          PR_NUMBER="$(gh pr list --repo mountainash-io/mountainash --base verification --head bot/verification-sync --json number,headRefOid --jq ".[] | select(.headRefOid == \\"$EXPECTED_HEAD\\") | .number")"
+          test -n "$PR_NUMBER"
+          gh pr view "$PR_NUMBER" --repo mountainash-io/mountainash --json baseRefOid --jq .baseRefOid > expected-base.txt
+          git fetch --no-tags origin main verification
+          MAIN_SHA="$(git rev-parse 'origin/main^{commit}')"
+          BASE_SHA="$(cat expected-base.txt)"
+          git fetch --no-tags origin verification
+          test "$(git rev-parse 'origin/verification^{commit}')" = "$BASE_SHA"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "main_sha=$MAIN_SHA" >> "$GITHUB_OUTPUT"
+      - name: Request sync-only mutation token after exact successful verification
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: mountainash-io
+          repositories: mountainash
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - name: Recheck main, verification, PR head and required check before expected-head merge
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          git config --local remote.origin.url "https://x-access-token:${GH_TOKEN}@github.com/mountainash-io/mountainash.git"
+          python -m scripts.verification.lifecycle sync \
+            --repository "$GITHUB_WORKSPACE" --base-branch verification \
+            --expected-base '${{ steps.validate.outputs.base_sha }}' \
+            --source-revision '${{ steps.validate.outputs.main_sha }}' \
+            --remote-repository mountainash-io/mountainash --branch bot/verification-sync \
+            --pr-number '${{ steps.validate.outputs.pr_number }}' \
+            --expected-sync-head '${{ github.event.workflow_run.head_sha }}' \
+            --allowed-actor '${{ vars.VERIFICATION_BOT_ACTOR }}' --merge-if-green

@@ -1,0 +1,752 @@
+name: Dependency verification
+
+on:
+  schedule:
+    - cron: '47 12 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Immutable-source selector (main, develop, or release/*; resolved to SHA before execution)
+        required: false
+        type: string
+        default: main
+      evidence_input:
+        description: Optional prior verification run ID whose retained evidence supplies the baseline environment
+        required: false
+        type: string
+  pull_request:
+    branches: [verification]
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Allowed source ref selector (must resolve once to an immutable SHA)
+        required: true
+        type: string
+      evidence_input:
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
+concurrency:
+  group: dependency-verification-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  trust-and-prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      source_sha: ${{ steps.revisions.outputs.source_sha }}
+      verification_sha: ${{ steps.revisions.outputs.verification_sha }}
+      control_sha: ${{ steps.revisions.outputs.control_sha }}
+      purpose: ${{ steps.revisions.outputs.purpose }}
+      source_ref: ${{ steps.revisions.outputs.source_ref }}
+      workflow_id: ${{ steps.revisions.outputs.workflow_id }}
+      newest_python: ${{ steps.python-version.outputs.minor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch || 'main' }}
+          persist-credentials: false
+      - name: Resolve and validate immutable revisions
+        id: revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          DISPATCH_REF: ${{ inputs.source_ref || github.event.inputs.ref || 'main' }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          test "$REPOSITORY" = 'mountainash-io/mountainash'
+          git fetch --no-tags origin main verification
+          CONTROL_SHA="$(git rev-parse 'origin/main^{commit}')"
+          VERIFICATION_SHA="$(git rev-parse 'origin/verification^{commit}')"
+          if [ "$EVENT_NAME" = pull_request ]; then
+            test "$PR_BASE_REPO" = "$REPOSITORY"
+            test "$PR_HEAD_REPO" = "$REPOSITORY"
+            test -n '${{ vars.VERIFICATION_BOT_ACTOR }}'
+            SOURCE_SHA="$(git rev-parse 'origin/main^{commit}')"
+            VERIFICATION_SHA="$PR_HEAD_SHA"
+            SOURCE_REF=main
+            PURPOSE=
+            for candidate_purpose in candidate sync ledger; do
+              if python -m scripts.verification.lifecycle check-pr \
+                --repository "$GITHUB_WORKSPACE" --base-branch verification \
+                --remote-repository "$REPOSITORY" --pr-number '${{ github.event.pull_request.number }}' \
+                --purpose "$candidate_purpose" --allowed-actor '${{ vars.VERIFICATION_BOT_ACTOR }}' \
+                --expected-head "$PR_HEAD_SHA" --expected-base "$PR_BASE_SHA" \
+                --source-revision "$SOURCE_SHA"; then
+                PURPOSE="$candidate_purpose"
+                break
+              fi
+            done
+            test -n "$PURPOSE" || { echo 'PR metadata or purpose-specific tree diff was rejected' >&2; exit 1; }
+          else
+            case "$DISPATCH_REF" in
+              main|develop|release/*) ;;
+              *) echo 'source ref is not an authorized immutable selector' >&2; exit 1 ;;
+            esac
+            SOURCE_REF="$DISPATCH_REF"
+            git fetch --no-tags origin "$SOURCE_REF"
+            SOURCE_SHA="$(git rev-parse "FETCH_HEAD^{commit}")"
+            PURPOSE=sync
+          fi
+          for sha in "$SOURCE_SHA" "$VERIFICATION_SHA" "$CONTROL_SHA"; do
+            [[ "$sha" =~ ^[0-9a-f]{40,64}$ ]]
+          done
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "verification_sha=$VERIFICATION_SHA" >> "$GITHUB_OUTPUT"
+          echo "control_sha=$CONTROL_SHA" >> "$GITHUB_OUTPUT"
+          echo "purpose=$PURPOSE" >> "$GITHUB_OUTPUT"
+          echo "source_ref=$SOURCE_REF" >> "$GITHUB_OUTPUT"
+          WORKFLOW_ID="$(gh api "repos/$REPOSITORY/actions/workflows/dependency-verification.yml" --jq .id)"
+          test -n "$WORKFLOW_ID"
+          echo "workflow_id=$WORKFLOW_ID" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+          check-latest: true
+      - name: Record newest stable interpreter minor once
+        id: python-version
+        run: echo "minor=$(python -c 'import platform; print(\".\".join(platform.python_version_tuple()[:2]))')" >> "$GITHUB_OUTPUT"
+      - name: Checkout immutable verification locks
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.revisions.outputs.verification_sha }}
+          path: verification
+          persist-credentials: false
+      - name: Build lock identity map for baseline and immutable descriptors
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, json, subprocess
+          from pathlib import Path
+          result = {}
+          names = ['pylock.verify.toml', 'pylock.verify-minimum.toml',
+                   *[p.name for p in Path('verification').glob('pylock.verify-candidate-*.toml')]]
+          for name in names:
+              path = Path('verification') / name
+              if not path.is_file():
+                  continue
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              blob = subprocess.check_output(['git', '-C', 'verification', 'hash-object', name], text=True).strip()
+              key = ('minimum:3.12' if 'minimum' in name else 'reference:3.12' if name == 'pylock.verify.toml'
+                     else 'candidate:' + name.removeprefix('pylock.verify-candidate-').removesuffix('.toml').replace('-', '.'))
+              env_name = ('verify-minimum' if key == 'minimum:3.12' else 'verify' if key == 'reference:3.12'
+                          else 'verify-candidate.py' + key.split(':', 1)[1])
+              record = {'path': str((Path.cwd() / path).resolve()), 'lock_path': str((Path.cwd() / path).resolve()),
+                        'env_name': env_name, 'blob_sha': blob,
+                        'original_digest': digest, 'effective_digest': digest}
+              result[key] = record
+          if 'reference:3.12' not in result:
+              raise SystemExit('reference lock missing from immutable verification revision')
+          result['boundary:3.12'] = dict(result['reference:3.12'])
+          Path('lock-source.json').write_text(json.dumps(result, sort_keys=True) + '\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verification-inputs
+          path: |
+            verification/
+            lock-source.json
+          retention-days: 1
+
+  acquire-siblings:
+    if: needs.trust-and-prepare.result == 'success' && github.repository == 'mountainash-io/mountainash' && needs.trust-and-prepare.outputs.purpose != 'ledger' && contains(format(',{0},', vars.VERIFICATION_ALLOWED_ACTORS), format(',{0},', github.actor))
+    needs: [trust-and-prepare]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.control_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verification-inputs
+          path: prepared
+      - name: Validate exact source visibility before public artifact handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, subprocess, tomllib
+          from pathlib import Path
+          lock = tomllib.loads(Path('prepared/verification/pylock.verify.toml').read_text())
+          metadata = lock.get('tool', {}).get('mountainash-verification', {})
+          pins = json.loads(metadata.get('source_pins_json', '{}'))
+          if not pins:
+              raise SystemExit('lock has no immutable sibling source pins')
+          for name, pin in sorted(pins.items()):
+              owner, repository = pin['url'].removesuffix('.git').rstrip('/').split('/')[-2:]
+              if owner.lower() != 'mountainash-io':
+                  raise SystemExit(f'{name}: source is outside authorized organization')
+              response = subprocess.run(['gh', 'api', f'repos/{owner}/{repository}', '--jq', '.private'], text=True, capture_output=True)
+              if response.returncode or response.stdout.strip() != 'false':
+                  raise SystemExit(f'{name}: private or unknown source cannot be transferred as a public workflow artifact')
+          Path('pins.json').write_text(json.dumps(pins, sort_keys=True) + '\n')
+          PY
+      - name: Stage the recorded Git objects only (no package manager, build, or code execution)
+        run: |
+          set -euo pipefail
+          python -m scripts.verification.locks stage-siblings --pins pins.json --output source-handoff
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-public-sibling-handoff
+          path: |
+            source-handoff/
+            pins.json
+          if-no-files-found: error
+          retention-days: 1
+
+  baseline-reference:
+    needs: [trust-and-prepare, acquire-siblings]
+    if: needs.trust-and-prepare.result == 'success' && needs.acquire-siblings.result == 'success' && needs.trust-and-prepare.outputs.purpose != 'ledger'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.control_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.verification_sha }}
+          path: verification
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-public-sibling-handoff
+          path: staged
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Create fresh immutable reference-lane descriptor
+        env:
+          SOURCE_SHA: ${{ needs.trust-and-prepare.outputs.source_sha }}
+          CONTROL_SHA: ${{ needs.trust-and-prepare.outputs.control_sha }}
+          VERIFICATION_SHA: ${{ needs.trust-and-prepare.outputs.verification_sha }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, json, subprocess
+          from pathlib import Path
+          lock = Path('verification/pylock.verify.toml')
+          digest = hashlib.sha256(lock.read_bytes()).hexdigest()
+          blob = subprocess.check_output(['git', '-C', 'verification', 'hash-object', 'pylock.verify.toml'], text=True).strip()
+          descriptor = {'schema_version': 1, 'purpose': '${{ needs.trust-and-prepare.outputs.purpose }}',
+              'lane': 'reference', 'source_revision': '${{ needs.trust-and-prepare.outputs.source_sha }}',
+              'oracle_revision': '${{ needs.trust-and-prepare.outputs.source_sha }}',
+              'control_revision': '${{ needs.trust-and-prepare.outputs.control_sha }}',
+              'verification_revision': '${{ needs.trust-and-prepare.outputs.verification_sha }}',
+              'run_id': '${{ github.run_id }}', 'run_attempt': int('${{ github.run_attempt }}'),
+              'python': '3.12', 'env_name': 'verify', 'scope': 'full',
+              'verification_path': str(Path('verification').resolve()),
+              'lock_source': {'path': str(lock.resolve()), 'blob_sha': blob,
+                  'original_digest': digest, 'effective_digest': digest},
+              'source_handoff': {'path': str(Path('staged/source-handoff').resolve()),
+                  'manifest_sha256': hashlib.sha256(Path('staged/source-handoff/manifest.json').read_bytes()).hexdigest(),
+                  'run_id': '${{ github.run_id }}', 'source_revision': '${{ needs.trust-and-prepare.outputs.source_sha }}'}}
+          Path('baseline.json').write_text(json.dumps(descriptor, sort_keys=True) + '\n')
+          PY
+      - name: Capture current reference environment and execute the full baseline
+        run: python -m scripts.verification.run_lane --descriptor baseline.json --source source --output baseline
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: verification-evidence-reference-3.12
+          path: baseline/
+          if-no-files-found: warn
+          retention-days: 90
+
+  boundary-plan:
+    needs: [trust-and-prepare, acquire-siblings, baseline-reference]
+    if: needs.trust-and-prepare.result == 'success' && needs.acquire-siblings.result == 'success' && needs.baseline-reference.result == 'success' && needs.trust-and-prepare.outputs.purpose != 'ledger'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.control_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.verification_sha }}
+          path: verification
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verification-inputs
+          path: prepared
+      - uses: actions/download-artifact@v4
+        if: needs.trust-and-prepare.outputs.purpose != 'ledger'
+        with:
+          name: verified-public-sibling-handoff
+          path: staged
+      - uses: actions/download-artifact@v4
+        if: needs.trust-and-prepare.outputs.purpose != 'ledger'
+        with:
+          name: verification-baseline-${{ github.run_attempt }}
+          path: baseline
+      - uses: actions/setup-python@v5
+        if: needs.trust-and-prepare.outputs.purpose != 'ledger'
+        with:
+          python-version: '3.12'
+      - name: Install locked packages in a clean boundary-planning environment
+        if: needs.trust-and-prepare.outputs.purpose != 'ledger'
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check 'hatch>=1.18.1' uv
+      - name: Discover boundaries from this run's captured reference environment and prepare descriptors
+        env:
+          SOURCE_SHA: ${{ needs.trust-and-prepare.outputs.source_sha }}
+          VERIFICATION_SHA: ${{ needs.trust-and-prepare.outputs.verification_sha }}
+          CONTROL_SHA: ${{ needs.trust-and-prepare.outputs.control_sha }}
+          PURPOSE: ${{ needs.trust-and-prepare.outputs.purpose }}
+          WORKFLOW_ID: ${{ needs.trust-and-prepare.outputs.workflow_id }}
+          NEWEST_PYTHON: ${{ needs.trust-and-prepare.outputs.newest_python }}
+        run: |
+          set -euo pipefail
+          if [ "$PURPOSE" != ledger ]; then
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          manifest = Path('baseline/environment.json')
+          if not manifest.is_file():
+              raise SystemExit('fresh reference lane did not capture environment.json')
+          PY
+            python - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          from scripts.verification.locks import apply_lock, installer_environment
+          tool_path = os.pathsep.join((str(Path(sys.executable).absolute().parent), '/usr/bin', '/bin'))
+          pins = json.loads(Path('staged/pins.json').read_text())
+          clean = installer_environment(Path('boundary-install'), tool_path)
+          python = apply_lock(Path('source'), 'verify', Path('verification/pylock.verify.toml'),
+              source_handoff=Path('staged/source-handoff'), tool_path=tool_path, source_pins=pins)
+          manifest = Path('boundary-manifest.json')
+          import subprocess
+          subprocess.run([str(python), '-m', 'scripts.verification.boundaries', 'manifest',
+              '--environment', 'baseline/environment.json', '--source-revision', os.environ['SOURCE_SHA'],
+              '--output', str(manifest.resolve())], cwd='.',
+              env=dict(clean, PYTHONPATH=str((Path.cwd()/'source/src').resolve())), check=True)
+          PY
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verification-boundary-manifest
+          path: boundary-manifest.json
+          if-no-files-found: error
+          retention-days: 1
+
+  acquire-boundary-sources:
+    needs: [trust-and-prepare, boundary-plan, acquire-siblings]
+    if: needs.boundary-plan.result == 'success' && needs.trust-and-prepare.outputs.purpose != 'ledger'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.control_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verification-boundary-manifest
+          path: boundaries
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-public-sibling-handoff
+          path: base-handoff
+      - name: Stage exact tagged commits in isolated public Git handoffs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          manifest = json.loads(Path('boundaries/boundary-manifest.json').read_text())
+          base_pins = json.loads(Path('base-handoff/pins.json').read_text())
+          pair_handoffs = {}
+          checked = set()
+          for pair in manifest['pairs']:
+              if pair.get('source') != 'exact-tagged-commit':
+                  continue
+              pair_id = pair['pair_id']
+              if not re.fullmatch(r'[0-9a-f]{64}', pair_id):
+                  raise SystemExit('boundary pair id is not a safe content digest')
+              coordinate = pair['coordinate']
+              name = coordinate['name'].lower().replace('_', '-').replace('.', '-')
+              base = base_pins.get(name)
+              url = pair.get('provider', {}).get('url')
+              if not base or base.get('url') != url:
+                  raise SystemExit(f'{name}: tagged sibling URL is not in the verified base source set')
+              owner, repository = url.removesuffix('.git').rstrip('/').split('/')[-2:]
+              if owner.lower() != 'mountainash-io':
+                  raise SystemExit(f'{name}: source URL is outside the allowed organization')
+              visibility = subprocess.run(['gh', 'api', f'repos/{owner}/{repository}', '--jq', '.private'],
+                                          text=True, capture_output=True)
+              if visibility.returncode or visibility.stdout.strip() != 'false':
+                  raise SystemExit(f'{name}: private or unknown source cannot be handed off as a public artifact')
+              sides = {}
+              for side in ('inside', 'outside'):
+                  version = pair[f'{side}_release']
+                  release = next((row for row in pair.get('tagged_releases', [])
+                                  if row.get('version') == version and row.get('commit')), None)
+                  if not release:
+                      raise SystemExit(f'{name} {version}: no exact tagged commit exists')
+                  pins = {name: {'url': url, 'commit': release['commit']}}
+                  root = Path('pair-handoffs') / pair_id / side
+                  root.mkdir(parents=True, exist_ok=True)
+                  pins_path = root / 'pins.json'
+                  pins_path.write_text(json.dumps(pins, sort_keys=True) + '\n')
+                  subprocess.run(['python', '-m', 'scripts.verification.locks', 'stage-siblings',
+                                  '--pins', str(pins_path), '--output', str(root / 'source-handoff')], check=True)
+                  bundle = root / 'source-handoff'
+                  sides[side] = {'source_pins': pins, 'source_handoff': {
+                      'path': str((Path.cwd() / bundle).resolve()),
+                      'manifest_sha256': __import__('hashlib').sha256((bundle / 'manifest.json').read_bytes()).hexdigest(),
+                      'run_id': '${{ github.run_id }}',
+                      'source_revision': '${{ needs.trust-and-prepare.outputs.source_sha }}'}}
+              pair_handoffs[pair_id] = sides
+          Path('pair-handoffs.json').write_text(json.dumps(pair_handoffs, sort_keys=True) + '\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boundary-source-handoffs
+          path: |
+            pair-handoffs/
+            pair-handoffs.json
+          if-no-files-found: warn
+          retention-days: 1
+
+  prepare-lanes:
+    needs: [trust-and-prepare, acquire-siblings, boundary-plan, acquire-boundary-sources]
+    if: always() && needs.trust-and-prepare.result == 'success' && (needs.trust-and-prepare.outputs.purpose == 'ledger' || (needs.boundary-plan.result == 'success' && needs.acquire-boundary-sources.result == 'success'))
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.include }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.control_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.verification_sha }}
+          path: verification
+      - uses: actions/download-artifact@v4
+        with:
+          name: verification-inputs
+          path: prepared
+      - uses: actions/download-artifact@v4
+        if: needs.trust-and-prepare.outputs.purpose != 'ledger'
+        with:
+          name: verification-boundary-manifest
+          path: boundaries
+      - uses: actions/download-artifact@v4
+        if: needs.trust-and-prepare.outputs.purpose != 'ledger'
+        with:
+          name: verified-public-sibling-handoff
+          path: staged
+      - uses: actions/download-artifact@v4
+        if: needs.trust-and-prepare.outputs.purpose != 'ledger'
+        with:
+          name: boundary-source-handoffs
+          path: pair-handoffs
+      - name: Bind handoffs and prepare immutable purpose-specific descriptors
+        env:
+          SOURCE_SHA: ${{ needs.trust-and-prepare.outputs.source_sha }}
+          VERIFICATION_SHA: ${{ needs.trust-and-prepare.outputs.verification_sha }}
+          CONTROL_SHA: ${{ needs.trust-and-prepare.outputs.control_sha }}
+          PURPOSE: ${{ needs.trust-and-prepare.outputs.purpose }}
+          WORKFLOW_ID: ${{ needs.trust-and-prepare.outputs.workflow_id }}
+          NEWEST_PYTHON: ${{ needs.trust-and-prepare.outputs.newest_python }}
+          EVIDENCE_INPUT: ${{ inputs.evidence_input || github.event.inputs.evidence_input }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$PURPOSE" != ledger ]; then
+            python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          staged = Path('staged/source-handoff')
+          Path('source-handoff.json').write_text(json.dumps({
+              'path': str(staged.resolve()),
+              'manifest_sha256': hashlib.sha256((staged/'manifest.json').read_bytes()).hexdigest(),
+              'run_id': '${{ github.run_id }}', 'source_revision': '${{ needs.trust-and-prepare.outputs.source_sha }}'
+          }, sort_keys=True) + '\n')
+          PY
+            cp boundaries/boundary-manifest.json boundary-manifest.json
+            args+=(--boundary-manifest boundary-manifest.json --source-handoff source-handoff.json
+                   --pair-handoffs pair-handoffs/pair-handoffs.json)
+          fi
+          if [ "$PURPOSE" = candidate ]; then
+            python - <<'PY'
+          import json, tomllib
+          from pathlib import Path
+          locks = {}
+          for path in sorted(Path('verification').glob('pylock.verify-candidate-*.toml')):
+              document = tomllib.loads(path.read_text())
+              metadata = document.get('tool', {}).get('mountainash-verification', {})
+              version = str(metadata.get('python', path.stem.removeprefix('pylock.verify-candidate-').replace('-', '.')))
+              locks[version] = document.get('packages', [])
+          if '3.12' not in locks or len(locks) < 2:
+              raise SystemExit('candidate proposal requires exact Python 3.12 and newest stable lock selections')
+          Path('candidate-inputs.json').write_text(json.dumps({
+              'source_revision': '${{ needs.trust-and-prepare.outputs.source_sha }}',
+              'oracle_revision': '${{ needs.trust-and-prepare.outputs.source_sha }}',
+              'interpreters': sorted(locks), 'lock_selections': locks
+          }, sort_keys=True) + '\n')
+          PY
+            args+=(--proposal-inputs candidate-inputs.json)
+          fi
+          if [ -n "$EVIDENCE_INPUT" ]; then
+            mkdir -p prior-evidence
+            gh run download "$EVIDENCE_INPUT" --repo '${{ github.repository }}' --pattern verification-purpose-report --dir prior-evidence
+            test -s prior-evidence/aggregate.json
+            args+=(--evidence-input prior-evidence/aggregate.json)
+          fi
+          python -m scripts.verification.lifecycle prepare-verification \
+            --purpose "$PURPOSE" --source-revision "$SOURCE_SHA" --verification-revision "$VERIFICATION_SHA" \
+            --control-revision "$CONTROL_SHA" --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' \
+            --repository '${{ github.repository }}' --base-branch verification --newest-python "$NEWEST_PYTHON" \
+            --workflow-id "$WORKFLOW_ID" --verification-path "$GITHUB_WORKSPACE/verification" \
+            --lock-source "$GITHUB_WORKSPACE/prepared/lock-source.json" "${args[@]}" --output descriptors
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          descriptors = []
+          for path in sorted(Path('descriptors/lanes').glob('*.json')):
+              if path.stem == 'reference-3.12' and '${{ needs.trust-and-prepare.outputs.purpose }}' == 'sync':
+                  continue
+              descriptors.append({'descriptor': f'descriptors/lanes/{path.name}', 'name': path.stem})
+          print('include=' + json.dumps(descriptors))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: immutable-verification-descriptors
+          path: descriptors/
+          if-no-files-found: error
+          retention-days: 90
+
+  execute-lanes:
+    needs: [trust-and-prepare, acquire-siblings, prepare-lanes]
+    if: always() && needs.trust-and-prepare.result == 'success' && needs.prepare-lanes.result == 'success' && (needs.trust-and-prepare.outputs.purpose == 'ledger' || needs.acquire-siblings.result == 'success')
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare-lanes.outputs.matrix) }}
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.control_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust-and-prepare.outputs.verification_sha }}
+          path: verification
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: immutable-verification-descriptors
+          path: prepared
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-public-sibling-handoff
+          path: staged
+      - uses: actions/download-artifact@v4
+        with:
+          name: boundary-source-handoffs
+          path: pair-handoffs
+      - name: Read immutable Python coordinate from descriptor
+        id: descriptor
+        env:
+          DESCRIPTOR: prepared/${{ matrix.descriptor }}
+        run: |
+          set -euo pipefail
+          echo "python=$(python -c 'import json,os; print(json.load(open(os.environ[\"DESCRIPTOR\"]))[\"python\"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ steps.descriptor.outputs.python }}
+      - name: Run immutable descriptor without credentials
+        env:
+          DESCRIPTOR: prepared/${{ matrix.descriptor }}
+          OUTPUT_DIR: evidence/${{ strategy.job-index }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python -m scripts.verification.run_lane --descriptor "$DESCRIPTOR" --source source --output "$OUTPUT_DIR"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: verification-evidence-${{ matrix.name }}
+          path: evidence/${{ strategy.job-index }}/
+          if-no-files-found: warn
+          retention-days: 90
+
+  verification-purpose:
+    if: always()
+    needs: [trust-and-prepare, acquire-siblings, baseline-reference, boundary-plan, acquire-boundary-sources, prepare-lanes, execute-lanes]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch || 'main' }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: immutable-verification-descriptors
+          path: prepared
+      - uses: actions/download-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          pattern: verification-evidence-*
+          path: results
+      - name: Aggregate exact immutable descriptor jobs and uploaded lane results
+        env:
+          PURPOSE: ${{ needs.trust-and-prepare.outputs.purpose }}
+          WORKFLOW_ID: ${{ needs.trust-and-prepare.outputs.workflow_id }}
+          TRUST_RESULT: ${{ needs.trust-and-prepare.result }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          descriptor_path = Path('prepared/descriptors/verification-descriptor.json')
+          if not descriptor_path.is_file():
+              raise SystemExit('immutable verification descriptor is missing; cannot aggregate success')
+          descriptor = json.loads(descriptor_path.read_text())
+          identity = {'repository': '${{ github.repository }}',
+              'workflow_id': str(os.environ['WORKFLOW_ID']),
+              'run_id': '${{ github.run_id }}', 'run_attempt': int('${{ github.run_attempt }}'),
+              'head_sha': descriptor['verification_revision'], 'purpose': os.environ['PURPOSE']}
+          results = {}
+          for job in descriptor['required_jobs']:
+              if job == 'ledger-purpose':
+                  if os.environ['TRUST_RESULT'] == 'success':
+                      results[job] = {**identity, 'conclusion': 'success', 'complete': True}
+                  continue
+              artifact_name = f'verification-evidence-{job}'
+              artifact = Path('results') / artifact_name
+              outcomes = artifact / 'outcomes.json'
+              status = artifact / 'child-process.json'
+              bundle_path = artifact / 'bundle.json'
+              batch_path = artifact / 'batch-result.json'
+              complete = False
+              result = {}
+              if batch_path.is_file():
+                  result = json.loads(batch_path.read_text())
+                  complete = result.get('complete') is True and result.get('conclusion') == 'success'
+              elif outcomes.is_file() and status.is_file() and bundle_path.is_file():
+                  outcome = json.loads(outcomes.read_text())
+                  process = json.loads(status.read_text())
+                  result = {'bundle': json.loads(bundle_path.read_text())}
+                  complete = (outcome.get('complete') is True and outcome.get('pytest_exit_status') == 0
+                              and process.get('returncode') == 0)
+              results[job] = {**identity, **result, 'artifact_name': artifact_name,
+                              'conclusion': 'success' if complete else 'failure', 'complete': complete}
+          Path('required-results.json').write_text(json.dumps({'results': results}, sort_keys=True) + '\n')
+          PY
+          python -m scripts.verification.lifecycle aggregate-verification \
+            --purpose "$PURPOSE" --required-results required-results.json \
+            --descriptor prepared/descriptors/verification-descriptor.json \
+            --repository '${{ github.repository }}' --workflow-id "$WORKFLOW_ID" \
+            --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' \
+            --head-sha "$(python -c 'import json; print(json.load(open("prepared/descriptors/verification-descriptor.json"))["verification_revision"])')" \
+            --remote-repository '${{ github.repository }}' --output aggregate.json
+          test "$(python -c 'import json; print(json.load(open("aggregate.json"))["conclusion"])')" = success
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: verification-purpose-report
+          path: |
+            aggregate.json
+            required-results.json
+          if-no-files-found: warn
+          retention-days: 90
+
+  finding:
+    needs: [trust-and-prepare, verification-purpose]
+    if: always() && needs.verification-purpose.result == 'failure' && (needs.trust-and-prepare.outputs.purpose == 'candidate' || needs.trust-and-prepare.outputs.purpose == 'sync')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch || 'main' }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: verification-purpose-report
+          path: report
+      - name: Prepare one evidence-linked failed verification finding
+        env:
+          PURPOSE: ${{ needs.trust-and-prepare.outputs.purpose }}
+          SOURCE_SHA: ${{ needs.trust-and-prepare.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          report = Path('report/aggregate.json')
+          if not report.is_file():
+              raise SystemExit('no trusted aggregate report; refusing to fabricate a finding')
+          aggregate = json.loads(report.read_text())
+          if aggregate.get('conclusion') != 'failure':
+              raise SystemExit('verification did not produce a failed aggregate')
+          payload = {'repository': '${{ github.repository }}', 'base_branch': 'verification',
+              'actor': '${{ vars.VERIFICATION_BOT_ACTOR }}',
+              'source_revision': '${{ needs.trust-and-prepare.outputs.source_sha }}',
+              'finding_id': hashlib.sha256((aggregate['purpose'] + ':' + aggregate['head_sha'] + ':' +
+                  json.dumps(aggregate.get('failures', []), sort_keys=True)).encode()).hexdigest(),
+              'title': f"Dependency verification failed for {aggregate['purpose']}",
+              'evidence_refs': [f"https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"]}
+          Path('finding.json').write_text(json.dumps(payload, sort_keys=True) + '\n')
+          PY
+      - name: Upsert the stable verification finding issue with a job-scoped token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m scripts.verification.lifecycle finding \
+            --repository "$GITHUB_WORKSPACE" --base-branch verification \
+            --remote-repository '${{ github.repository }}' \
+            --expected-head "$(git rev-parse HEAD)" --finding-data finding.json \
+            --allowed-actor '${{ vars.VERIFICATION_BOT_ACTOR }}' --output finding-result.json

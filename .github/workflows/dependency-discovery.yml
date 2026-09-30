@@ -1,0 +1,297 @@
+name: Dependency discovery
+
+on:
+  schedule:
+    - cron: '17 11 * * *'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Discover candidates, finalize an owner-reviewed candidate, or request guarded promotion
+        required: true
+        type: choice
+        options: [discover, finalize, promote]
+        default: discover
+      evidence_artifact:
+        description: Required retained evidence artifact for finalize/promote
+        required: false
+        type: string
+      owner_review:
+        description: Owner review JSON artifact/path for finalization
+        required: false
+        type: string
+      pull_request_number:
+        description: Candidate pull request number for finalize/promote
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: dependency-discovery-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  trust:
+    runs-on: ubuntu-24.04
+    outputs:
+      allowed: ${{ steps.validate.outputs.allowed }}
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      verification_sha: ${{ steps.resolve.outputs.verification_sha }}
+      newest_python: ${{ steps.python-version.outputs.python_version }}
+    steps:
+      - id: validate
+        name: Validate repository, actor, and purpose before any secret is available
+        env:
+          REPOSITORY: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          ACTION: ${{ github.event.inputs.action || 'discover' }}
+          EVENT: ${{ github.event_name }}
+          ALLOWED_ACTORS: ${{ vars.VERIFICATION_ALLOWED_ACTORS }}
+        run: |
+          set -euo pipefail
+          test "$REPOSITORY" = 'mountainash-io/mountainash'
+          test -n "$ALLOWED_ACTORS"
+          case ",$ALLOWED_ACTORS," in *",$ACTOR,"*) ;; *) echo 'actor not authorized for dependency discovery' >&2; exit 1 ;; esac
+          case "$EVENT:$ACTION" in
+            schedule:discover|workflow_dispatch:discover|workflow_dispatch:finalize|workflow_dispatch:promote) ;;
+            *) echo 'untrusted discovery purpose' >&2; exit 1 ;;
+          esac
+          echo 'allowed=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch || 'main' }}
+          persist-credentials: false
+      - id: resolve
+        name: Resolve immutable released and verification revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ github.event.inputs.ref || 'main' }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main verification
+          SOURCE_SHA="$(git rev-parse 'origin/main^{commit}')"
+          VERIFICATION_SHA="$(git rev-parse 'origin/verification^{commit}')"
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "verification_sha=$VERIFICATION_SHA" >> "$GITHUB_OUTPUT"
+      - id: python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+          check-latest: true
+      - name: Record resolved Python version
+        id: python-version
+        run: echo "python_version=$(python -c 'import platform; print(\".\".join(platform.python_version_tuple()[:2]))')" >> "$GITHUB_OUTPUT"
+
+  acquire-sources:
+    needs: trust
+    if: needs.trust.outputs.allowed == 'true' && github.event.inputs.action != 'finalize' && github.event.inputs.action != 'promote'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust.outputs.verification_sha }}
+          path: verification
+          persist-credentials: false
+      - name: Read recorded sibling pins
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, tomllib
+          from pathlib import Path
+          lock = tomllib.loads(Path('verification/pylock.verify.toml').read_text())
+          metadata = lock.get('tool', {}).get('mountainash-verification', {})
+          pins = json.loads(metadata.get('source_pins_json', '{}'))
+          Path('sibling-pins.json').write_text(json.dumps(pins, sort_keys=True))
+          PY
+      - name: Confirm every source is public before artifact transfer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, subprocess
+          pins = json.load(open('sibling-pins.json'))
+          if not pins:
+              raise SystemExit('recorded source pins are missing; refusing source handoff')
+          for name, pin in sorted(pins.items()):
+              url = pin.get('url', '')
+              parts = url.removesuffix('.git').rstrip('/').split('/')
+              if len(parts) < 2 or parts[-2] != 'mountainash-io':
+                  raise SystemExit(f'{name}: source outside the authorized organization')
+              repo = '/'.join(parts[-2:])
+              result = subprocess.run(['gh', 'api', f'repos/{repo}', '--jq', '.private'], text=True, capture_output=True)
+              if result.returncode or result.stdout.strip() != 'false':
+                  raise SystemExit(f'{name}: repository visibility is private or unavailable; secure handoff required; no bundle uploaded')
+          PY
+      - name: Resolve released sibling heads and stage exact Git objects (no package manager)
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, subprocess
+          pins = json.load(open('sibling-pins.json'))
+          for name, pin in sorted(pins.items()):
+              result = subprocess.run(['git', 'ls-remote', pin['url'], 'refs/heads/main'], text=True, capture_output=True)
+              if result.returncode:
+                  raise SystemExit(f'{name}: cannot resolve public released main head')
+              fields = result.stdout.split()
+              commit = fields[0] if fields else ''
+              if len(commit) not in (40, 64) or any(ch not in '0123456789abcdef' for ch in commit):
+                  raise SystemExit(f'{name}: main did not resolve to an immutable Git SHA')
+              pin['commit'] = commit
+          json.dump(pins, open('sibling-pins.json', 'w'), sort_keys=True)
+          PY
+          python -m scripts.verification.locks stage-siblings --pins sibling-pins.json --output source-handoff
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-sibling-source-handoff
+          path: |
+            source-handoff/
+            sibling-pins.json
+          if-no-files-found: error
+          retention-days: 1
+
+  discovery:
+    needs: [trust, acquire-sources]
+    if: needs.trust.outputs.allowed == 'true' && github.event.inputs.action != 'finalize' && github.event.inputs.action != 'promote'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '${{ needs.trust.outputs.newest_python }}']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: public-sibling-source-handoff
+          path: staged
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install lock tools in the credential-free resolver
+        run: python -m pip install --disable-pip-version-check 'hatch>=1.18.1' uv
+      - name: Generate this interpreter's upgraded candidate lock
+        env:
+          TARGET_PYTHON: ${{ matrix.python }}
+        run: |
+          set -euo pipefail
+          mkdir -p candidate-locks
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from scripts.verification.locks import generate_lock
+          version = os.environ['TARGET_PYTHON']
+          env_name = f'verify-candidate.py{version}'
+          target = Path('candidate-locks') / f'pylock.verify-candidate-{version.replace(".", "-")}.toml'
+          pins = json.load(open('staged/sibling-pins.json'))
+          if version == '3.12':
+              generate_lock(Path('.'), 'verify', 'candidate', Path('candidate-locks/pylock.verify.toml'), source_handoff=Path('staged/source-handoff'), source_pins=pins)
+          generate_lock(Path('.'), env_name, 'candidate', target, source_handoff=Path('staged/source-handoff'), source_pins=pins)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: candidate-lock-${{ matrix.python }}
+          path: candidate-locks/
+          if-no-files-found: warn
+          retention-days: 90
+
+  candidate-update:
+    needs: [trust, discovery]
+    if: always() && needs.trust.outputs.allowed == 'true' && github.event.inputs.action != 'finalize' && github.event.inputs.action != 'promote' && needs.discovery.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.trust.outputs.verification_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: candidate-lock-*
+          path: proposal-tree
+          merge-multiple: true
+      - name: Prepare complete candidate proposal and verify proposal purpose
+        run: |
+          set -euo pipefail
+          test -s proposal-tree/pylock.verify-candidate-3-12.toml
+          test -s proposal-tree/pylock.verify.toml
+          NEWEST_FILE='${{ needs.trust.outputs.newest_python }}'
+          NEWEST_FILE="${NEWEST_FILE//./-}"
+          test -s "proposal-tree/pylock.verify-candidate-${NEWEST_FILE}.toml"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          Path('proposal-inputs.json').write_text(json.dumps({
+              'source_revision': '${{ needs.trust.outputs.source_sha }}',
+              'oracle_revision': '${{ needs.trust.outputs.source_sha }}',
+              'interpreters': ['3.12', '${{ needs.trust.outputs.newest_python }}'],
+              'locks': sorted(p.name for p in Path('proposal-tree').glob('*.toml')),
+          }, sort_keys=True))
+          PY
+      - name: Request candidate-only mutation token after actor and purpose validation
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: mountainash-io
+          repositories: mountainash
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Refresh draft candidate using guarded lifecycle command
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          git fetch origin verification
+          git fetch origin refs/heads/bot/dependency-candidate:refs/remotes/origin/bot/dependency-candidate || true
+          BASE_SHA='${{ needs.trust.outputs.verification_sha }}'
+          test "$(git rev-parse 'origin/verification^{commit}')" = "$BASE_SHA"
+          args=()
+          if git show-ref --verify --quiet refs/remotes/origin/bot/dependency-candidate; then
+            args+=(--expected-candidate-head "$(git rev-parse 'origin/bot/dependency-candidate^{commit}')")
+          fi
+          python -m scripts.verification.lifecycle discover \
+            --repository "$GITHUB_WORKSPACE" --base-branch verification \
+            --expected-head "$BASE_SHA" --inputs proposal-inputs.json \
+            --candidate-branch bot/dependency-candidate --proposal-tree proposal-tree \
+            --remote-repository mountainash-io/mountainash \
+            --allowed-actor '${{ vars.VERIFICATION_BOT_ACTOR }}' "${args[@]}" --output discovery-result.json
+
+  owner-action:
+    needs: trust
+    if: needs.trust.outputs.allowed == 'true' && (github.event.inputs.action == 'finalize' || github.event.inputs.action == 'promote')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch || 'main' }}
+          persist-credentials: false
+      - name: Require explicit owner action inputs
+        env:
+          ACTION: ${{ github.event.inputs.action }}
+          ARTIFACT: ${{ github.event.inputs.evidence_artifact }}
+          REVIEW: ${{ github.event.inputs.owner_review }}
+          PR: ${{ github.event.inputs.pull_request_number }}
+        run: |
+          set -euo pipefail
+          test -n "$PR"
+          test -n "$ARTIFACT"
+          if [ "$ACTION" = finalize ]; then test -n "$REVIEW"; fi
+          echo 'Candidate promotion remains disabled unless VERIFICATION_PROMOTION_ENABLED=true.'

@@ -283,3 +283,40 @@ HATCH_SIBLINGS = "{root:uri}/temp"
 [envs.build_github.env-vars]
 UV_CONSTRAINT = "{root}/requirements-hatch.txt"
 HATCH_SIBLINGS = "{root:uri}/temp"
+
+#================
+# Dependency verification (isolated from ordinary Hatch environments)
+#================
+
+[envs.verify]
+template = "verify"
+python = "3.12"
+installer = "uv"
+locked = true
+dependency-groups = ["verify"]
+lock-filename = "pylock.verify.toml"
+path = "{root}/.verification-envs/{env_name}"
+env-exclude = ["UV_CONSTRAINT", "UV_OVERRIDE", "HATCH_SIBLINGS", "PYTHONPATH"]
+
+[envs.verify-minimum]
+template = "verify"
+lock-filename = "pylock.verify-minimum.toml"
+
+[envs.verify-candidate]
+template = "verify"
+lock-filename = "pylock.verify-candidate.toml"
+
+[[envs.verify-candidate.matrix]]
+python = ["3.12", "3.14"]
+
+[envs.verify-candidate.overrides]
+matrix.python.lock-filename = [
+    { value = "pylock.verify-candidate-3-12.toml", if = ["3.12"] },
+    { value = "pylock.verify-candidate-3-14.toml", if = ["3.14"] },
+]
+
+[envs.verify.sources]
+mountainash-files = { git = "https://github.com/mountainash-io/mountainash-files.git", rev = "4ebb0e821a52badaf3285423ab30b2d94569e6e5" }
+mountainash-transport = { git = "https://github.com/mountainash-io/mountainash-transport.git", rev = "b4c19d0f253f270197a25988ca5e985e7d6deb75" }
+mountainash-settings = { git = "https://github.com/mountainash-io/mountainash-settings.git", rev = "7806eb8461daa89d111514dc103cbc92ddf6e375" }
+mountainash-auth-client = { git = "https://github.com/mountainash-io/mountainash-auth-client.git", rev = "dc9c6c38aa61dd694f11a076e5e0be8453c615c3" }
