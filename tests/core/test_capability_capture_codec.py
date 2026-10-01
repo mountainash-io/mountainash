@@ -47,6 +47,17 @@ def _codec():
     return encode_capture, decode_capture
 
 
+def test_encoder_rejects_payload_exceeding_its_decoder_wire_depth():
+    from mountainash.core.capabilities.capture_codec import CaptureCodecError
+
+    encode_capture, _ = _codec()
+    value = None
+    for _ in range(64):
+        value = (value,)
+    with pytest.raises(CaptureCodecError):
+        encode_capture(value, authority=_authority())
+
+
 def test_predicate_capture_preserves_typed_operands_and_native_identity():
     encode_capture, decode_capture = _codec()
     boolean_key = CapabilityKey(

@@ -354,6 +354,7 @@ def encode_capture(value: object, *, authority: CapturedAddress) -> bytes:
     data = _canonical(envelope).encode("utf-8")
     if len(data) > _MAX_BYTES:
         raise CaptureCodecError("capture exceeds maximum encoded byte size")
+    _check_depth(data)
     return data
 
 
