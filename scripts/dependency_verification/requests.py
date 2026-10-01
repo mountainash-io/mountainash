@@ -8,6 +8,8 @@ import os
 import re
 import subprocess
 import tomllib
+import urllib.parse
+import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +17,7 @@ from types import MappingProxyType
 from typing import Literal, Mapping
 from urllib.parse import urlsplit
 
-from packaging.markers import default_environment
+from packaging.markers import Marker, default_environment
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
@@ -447,8 +449,6 @@ def _parse_project(path: Path) -> dict[str, object]:
         return tomllib.loads((path / "pyproject.toml").read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise ValueError(f"invalid project configuration at {path}") from error
-
-
 def _check_static_project(project: dict[str, object], metadata: object, requirements: tuple[Requirement, ...]) -> None:
     project_table = project.get("project")
     if not isinstance(project_table, dict):
@@ -488,12 +488,17 @@ def _check_static_project(project: dict[str, object], metadata: object, requirem
             canonical_extra = canonicalize_name(extra)
             if not isinstance(declarations, list):
                 raise ValueError(f"optional dependency group {extra!r} must be an array")
-            expected = {
-                _requirement_payload(Requirement(value))
-                for value in declarations
-            }
+            expected: set[tuple[object, ...]] = set()
+            for value in declarations:
+                requirement = Requirement(value)
+                marker = Marker(
+                    f"({requirement.marker}) and extra == '{canonical_extra}'"
+                    if requirement.marker is not None
+                    else f"extra == '{canonical_extra}'"
+                )
+                expected.add((*_requirement_payload(requirement), str(marker)))
             actual = {
-                _requirement_payload(requirement)
+                (*_requirement_payload(requirement), str(requirement.marker))
                 for requirement in requirements
                 if requirement.marker is not None
                 and re.search(
@@ -503,7 +508,6 @@ def _check_static_project(project: dict[str, object], metadata: object, requirem
             }
             if expected != actual:
                 raise ValueError(f"static optional dependencies for {extra!r} do not match root wheel metadata")
-
 
 def _requirement_payload(requirement: Requirement) -> tuple[object, ...]:
     return (
@@ -515,13 +519,15 @@ def _requirement_payload(requirement: Requirement) -> tuple[object, ...]:
 
 
 def _hatch_dependencies(project: dict[str, object], environment: str, selected: tuple[str, ...]) -> tuple[str, ...]:
-    tool = project.get("tool", {})
-    hatch = tool.get("hatch", {}) if isinstance(tool, dict) else {}
-    envs = hatch.get("envs", {}) if isinstance(hatch, dict) else {}
+    envs: object = project.get("envs")
+    if not isinstance(envs, dict):
+        tool = project.get("tool", {})
+        hatch = tool.get("hatch", {}) if isinstance(tool, dict) else {}
+        envs = hatch.get("envs", {}) if isinstance(hatch, dict) else {}
     env = envs.get(environment, {}) if isinstance(envs, dict) else {}
     if not isinstance(env, dict):
         raise ValueError(f"Hatch environment {environment!r} is not defined")
-    configured = env.get("dependencies", ())
+    configured = env.get("dependencies", [])
     if not isinstance(configured, list) or any(not isinstance(item, str) for item in configured):
         raise ValueError("selected Hatch dependencies must be an array of requirement strings")
     by_name: dict[str, str] = {}
@@ -535,6 +541,52 @@ def _hatch_dependencies(project: dict[str, object], environment: str, selected: 
     if missing:
         raise ValueError(f"selected Hatch dependency entries do not exist: {', '.join(sorted(missing))}")
     return tuple(by_name[name] for name in selected)
+
+
+def _hatch_configuration(oracle_root: Path, project: dict[str, object]) -> dict[str, object]:
+    path = oracle_root / "hatch.toml"
+    if not path.is_file():
+        return project
+    try:
+        value = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ValueError(f"invalid Hatch configuration at {path}") from error
+    return value
+
+
+def direct_source_matches(source: SourceInput, url: str) -> bool:
+    """Return whether a direct requirement locator names this authorized source."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.scheme == "file":
+        if parsed.netloc not in {"", "localhost"} or parsed.query:
+            return False
+        if source.kind == "git":
+            fragment = urllib.parse.parse_qs(parsed.fragment, keep_blank_values=True)
+            if set(fragment) - {"rev", "subdirectory"}:
+                return False
+            revision = fragment.get("rev", [None])[0]
+            subdirectory = fragment.get("subdirectory", [None])[0]
+            if revision is not None and revision != source.revision:
+                return False
+            if subdirectory is not None and subdirectory != source.subdirectory:
+                return False
+        elif parsed.fragment:
+            return False
+        path = Path(urllib.request.url2pathname(parsed.path)).resolve()
+        return path == source.path.resolve()
+    if source.kind == "wheel":
+        return False
+    if source.kind == "archive":
+        return url in {source.path.as_uri(), str(source.path.resolve())}
+    scheme = parsed.scheme.removeprefix("git+")
+    repository = urllib.parse.urlunsplit((scheme, parsed.netloc, parsed.path, parsed.query, ""))
+    fragment = urllib.parse.parse_qs(parsed.fragment)
+    revision = parsed.path.rsplit("@", 1)[1] if "@" in parsed.path else None
+    expected_revision = fragment.get("rev", [revision])[0]
+    expected_subdir = fragment.get("subdirectory", [None])[0]
+    return repository == source.repository and expected_revision == source.revision and expected_subdir == source.subdirectory
 
 
 def canonical_requirements(requirements: tuple[str, ...]) -> tuple[str, ...]:
@@ -557,11 +609,17 @@ def canonical_requirements(requirements: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def derive_requirements(
-    request: RunRequest, source_root: Path, oracle_root: Path, *, root_wheel: Path
+    request: RunRequest,
+    source_root: Path,
+    oracle_root: Path,
+    *,
+    root_wheel: Path,
+    authorized_sources: Mapping[str, SourceInput] | None = None,
+    rewrite_sources: bool = True,
 ) -> tuple[str, ...]:
     """Derive resolver inputs from captured configuration and verified wheel metadata."""
     project = _parse_project(source_root)
-    oracle = _parse_project(oracle_root)
+    oracle = _hatch_configuration(oracle_root, _parse_project(oracle_root))
     metadata, root_requirements, requires_python, metadata_extras = _metadata_for_wheel(root_wheel)
     _check_static_project(project, metadata, root_requirements)
     target = target_metadata(request.python, workspace=source_root.parent)
@@ -597,10 +655,12 @@ def derive_requirements(
     roots: list[str] = []
     pending = list(selected)
     for text in hatch:
-        expanded = text.replace("{root:uri}", source_root.resolve().as_uri()).replace(
-            "{root}", str(source_root.resolve())
+        expanded = text.replace("{root:uri}", oracle_root.resolve().as_uri()).replace(
+            "{root}", str(oracle_root.resolve())
         )
         requirement = Requirement(expanded)
+        if not _marker_active(requirement, extras=(None,), environment=marker_environment):
+            continue
         if canonicalize_name(requirement.name) == root_name:
             if not requirement.specifier.contains(root_version, prereleases=True):
                 raise ValueError("Hatch self-reference excludes this captured root wheel")
@@ -611,6 +671,10 @@ def derive_requirements(
     seen: set[tuple[object, ...]] = set()
     active_extras = set(selected)
     visited: set[str] = set()
+    runtime_sources = {canonicalize_name(name): source for name, source in request.sources.items()}
+    source_oracles = {
+        canonicalize_name(name): source for name, source in (authorized_sources or request.sources).items()
+    }
 
     def activate_extra(name: str) -> None:
         canonical = canonicalize_name(name)
@@ -620,23 +684,33 @@ def derive_requirements(
             active_extras.add(canonical)
             pending.append(canonical)
 
-    def retain(text: str) -> None:
+    def retain(text: str, *, hatch_authored: bool = False) -> None:
         requirement = Requirement(text)
+        # Selection already evaluated the root's extras and target markers.
+        # They are not extra selectors on this standalone resolver root.
+        requirement.marker = None
+        text = str(requirement)
         name = canonicalize_name(requirement.name)
-        source = request.sources.get(name)
-        if requirement.url is not None and source is None:
-            raise ValueError(f"direct source for {name!r} is not authorized")
-        if source is not None:
-            if requirement.url is not None:
-                raise ValueError(f"conflicting source selections for {name!r}")
-            if source.kind != "wheel" or source.path.suffix != ".whl" or not source.path.is_file():
-                raise ValueError("raw VCS, directory and archive inputs must be prepared as verified wheels first")
-            digest = hashlib.sha256(source.path.read_bytes()).hexdigest()
-            if digest != source.sha256:
-                raise ValueError(f"prepared wheel for {name!r} differs from its authorized sha256")
-            extras = f"[{','.join(sorted(requirement.extras))}]" if requirement.extras else ""
-            marker = f"; {requirement.marker}" if requirement.marker else ""
-            text = f"{requirement.name}{extras} @ {source.path.as_uri()}{marker}"
+        source = runtime_sources.get(name)
+        if requirement.url is not None:
+            original_source = source_oracles.get(name)
+            if (
+                not hatch_authored
+                or original_source is None
+                or not direct_source_matches(original_source, requirement.url)
+            ):
+                raise ValueError(f"direct source for {name!r} is not authorized")
+            if source is None:
+                raise ValueError(f"prepared wheel for direct source {name!r} is missing")
+            if rewrite_sources and source is not None:
+                if source.kind != "wheel" or source.path.suffix != ".whl" or not source.path.is_file():
+                    raise ValueError("raw VCS, directory and archive inputs must be prepared as verified wheels first")
+                digest = hashlib.sha256(source.path.read_bytes()).hexdigest()
+                if digest != source.sha256:
+                    raise ValueError(f"prepared wheel for {name!r} differs from its authorized sha256")
+                extras = f"[{','.join(sorted(requirement.extras))}]" if requirement.extras else ""
+                marker = f"; {requirement.marker}" if requirement.marker else ""
+                text = f"{requirement.name}{extras} @ {source.path.as_uri()}{marker}"
             requirement = Requirement(text)
         identity = _requirement_identity(requirement)
         if identity not in seen:
@@ -647,11 +721,10 @@ def derive_requirements(
         if extra not in optional_by_name or extra not in metadata_extras:
             raise ValueError(f"unknown or unbuilt project extra {extra!r}")
     for requirement in root_requirements:
-        if not requirement.marker or "extra" not in str(requirement.marker):
-            if canonicalize_name(requirement.name) == root_name:
-                raise ValueError("root wheel has an unconditional self-dependency")
-            if _marker_active(requirement, extras=(None,), environment=marker_environment):
-                retain(str(requirement))
+        if canonicalize_name(requirement.name) == root_name and not requirement.marker:
+            raise ValueError("root wheel has an unconditional self-dependency")
+        if _marker_active(requirement, extras=(None,), environment=marker_environment):
+            retain(str(requirement))
     while pending:
         extra = canonicalize_name(pending.pop())
         if extra in visited:
@@ -659,7 +732,7 @@ def derive_requirements(
         if extra not in optional_by_name or extra not in metadata_extras:
             raise ValueError(f"unknown or unbuilt project extra {extra!r}")
         visited.add(extra)
-        authored = optional.get(optional_by_name[extra], ())
+        authored = optional.get(optional_by_name[extra], [])
         if not isinstance(authored, list):
             raise ValueError(f"optional dependency group {extra!r} must be an array")
         for text in authored:
@@ -685,7 +758,7 @@ def derive_requirements(
                 else:
                     retain(str(requirement))
     for text in roots:
-        retain(text)
+        retain(text, hatch_authored=True)
     return canonical_requirements(tuple(result))
 def request_fingerprint(request: RunRequest, *, requires_python: str, target_tags: tuple[str, ...]) -> str:
     """Hash all resolution-affecting request inputs, including local policy bytes."""

@@ -80,7 +80,7 @@ def _wheel(
 def _lock(path: Path, *packages: dict[str, object]) -> Path:
     import tomli_w
 
-    path.write_bytes(tomli_w.dumps({"lock-version": "1.0", "environments": ["python_full_version >= '3.12'"], "packages": list(packages)}).encode())
+    path.write_bytes(tomli_w.dumps({"lock-version": "1.0", "created-by": "verifier-test", "environments": ["python_full_version >= '3.12'"], "packages": list(packages)}).encode())
     return path
 
 
@@ -119,11 +119,17 @@ def test_derive_requirements_uses_verified_wheel_and_expands_self_extras(tmp_pat
 
     requirements = derive_requirements(request, source, oracle, root_wheel=wheel)
 
-    assert "helper>=1" in requirements
-    assert any(item.startswith("extra-lib>=2;") for item in requirements)
-    assert any(item.startswith("storage-lib>=3;") for item in requirements)
-    assert all(not item.startswith("root-app") for item in requirements)
-    assert "pytest>=8" in requirements
+    from packaging.requirements import Requirement
+
+    active = {
+        item.name: item for item in map(Requirement, requirements)
+        if item.marker is None or item.marker.evaluate({"extra": ""})
+    }
+    assert set(active) == {"helper", "extra-lib", "storage-lib", "pytest"}
+    assert active["extra-lib"].specifier.contains("2")
+    assert not active["extra-lib"].specifier.contains("1")
+    assert active["storage-lib"].specifier.contains("3")
+    assert not active["storage-lib"].specifier.contains("2")
 
 
 def test_derive_requirements_rejects_unknown_self_extra(tmp_path: Path) -> None:
