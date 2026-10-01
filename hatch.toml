@@ -200,6 +200,15 @@ test-ci = [
 ]
 
 
+[envs.dependency-verification]
+installer = "uv"
+detached = true
+dependencies = [
+    "uv==0.12.13",
+    "build==1.6.1",
+    "tomli-w==1.2.0",
+]
+
 #================
 # Env: ruff
 #================
