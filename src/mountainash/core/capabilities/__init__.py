@@ -20,6 +20,15 @@ from mountainash.core.capabilities.declarations import (
     classify_source,
 )
 from mountainash.core.capabilities.identity import KNOWN_DIALECTS, BackendIdentity
+from mountainash.core.capabilities.observations import (
+    DeclarationAssessment,
+    ObservationCapture,
+    ObservationOutcome,
+    ObservationSubject,
+    PointObservation,
+    assess_observation,
+)
+
 from mountainash.core.capabilities.policy import (
     CapabilityPolicy,
     ProtectionMechanism,
@@ -50,6 +59,12 @@ from mountainash.core.capabilities.schema import (
 )
 
 __all__ = [
+    "DeclarationAssessment",
+    "ObservationCapture",
+    "ObservationOutcome",
+    "ObservationSubject",
+    "PointObservation",
+    "assess_observation",
     "AssertionChange",
     "BackendIdentity",
     "BoundCall",
