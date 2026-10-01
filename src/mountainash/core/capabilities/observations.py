@@ -23,14 +23,15 @@ from mountainash.core.capabilities.declarations import (
     QualifiedPolicy,
 )
 from mountainash.core.capabilities.gaps import GapKey
-from mountainash.core.capabilities.identity import BackendIdentity, Scope
+from mountainash.core.capabilities.identity import BackendIdentity, Dialect, Scope
 from mountainash.core.capabilities.schema import (
-    InformationLayer,
-    OperationTarget,
     CompositionTarget,
-    ProtocolMethodTarget,
     EntrypointStageTarget,
     ExternalEntrypointTarget,
+    InformationLayer,
+    OperationTarget,
+    ProtocolMethodTarget,
+    _validate_external_target_scope,
 )
 from mountainash.core.constants import CONST_BACKEND
 
@@ -116,11 +117,11 @@ class PointObservation:
             not _is_subject(subject) for subject in self.subjects
         ):
             raise TypeError("observation subjects require a nonempty immutable tuple of native subjects")
-        if len(set(self.subjects)) != len(self.subjects):
-            raise ValueError("observation subjects cannot repeat")
         _validate_backend(self.backend)
         if type(self.layer) is not InformationLayer:
             raise TypeError("observation layer must be InformationLayer")
+        for subject in self.subjects:
+            _validate_point_subject(subject, self.backend, self.layer)
         if type(self.stage) is not str or not self.stage:
             raise ValueError("observation stage must be nonempty text")
         if type(self.source) is not CapturedAddress or type(self.oracle) is not CapturedAddress:
@@ -174,9 +175,14 @@ class ObservationCapture:
         observation_ids = tuple(observation.observation_id for observation in self.observations)
         if len(set(observation_ids)) != len(observation_ids):
             raise ValueError("duplicate observation ID")
-        known_ids = set(observation_ids)
-        if any(assessment.observation_id not in known_ids for assessment in self.assessments):
-            raise ValueError("assessment refers to an unknown observation ID")
+        observations_by_id = {observation.observation_id: observation for observation in self.observations}
+        for assessment in self.assessments:
+            observation = observations_by_id.get(assessment.observation_id)
+            if observation is None:
+                raise ValueError("assessment refers to an unknown observation ID")
+            record = _declaration_record(assessment.declaration)
+            if not _subject_relevant(observation, record):
+                raise ValueError("assessment declaration is unrelated to its observation")
         require_immutable(self)
 
     def for_declaration(self, declaration: CapturedAssertion) -> tuple[PointObservation, ...]:
@@ -199,6 +205,33 @@ def _scope_relevant(scope: Scope, backend: BackendIdentity) -> bool:
     return scope.dialect is None or scope.dialect == backend.dialect
 
 
+def _validate_point_subject(
+    subject: ObservationSubject,
+    backend: BackendIdentity,
+    layer: InformationLayer,
+) -> None:
+    if type(subject) is QualifiedInformationKey:
+        if subject.layer is not layer:
+            raise ValueError("qualified information subject layer disagrees with observation")
+        if not _scope_relevant(subject.scope, backend):
+            raise ValueError("qualified information subject scope disagrees with observation backend")
+    elif type(subject) is QualifiedCapabilityKey:
+        if not _scope_relevant(subject.scope, backend):
+            raise ValueError("qualified capability subject scope disagrees with observation backend")
+    elif type(subject) is GapKey:
+        scope = subject.coverage_scope
+        if type(scope) is Scope and not _scope_relevant(scope, backend):
+            raise ValueError("scoped gap subject scope disagrees with observation backend")
+    elif type(subject) is ExternalEntrypointTarget:
+        if backend.dialect is None:
+            raise ValueError("external target observation requires its exact native dialect")
+        try:
+            scope = Scope(backend.family, Dialect(backend.dialect))
+            _validate_external_target_scope(subject, scope)
+        except (TypeError, ValueError) as error:
+            raise ValueError("external target identity disagrees with observation backend") from error
+
+
 def _subject_relevant(
     observation: PointObservation,
     record: QualifiedInformation | QualifiedPolicy,
@@ -207,20 +240,31 @@ def _subject_relevant(
     if type(record) is QualifiedInformation:
         if key.layer is not observation.layer:
             return False
-        matching_key = key
-        capability_key = QualifiedCapabilityKey(key.scope, key.local)
-    else:
-        # Policy declarations govern Mountainash's public execution path.
-        if observation.layer is not InformationLayer.PUBLIC:
+        if not _scope_relevant(key.scope, observation.backend):
             return False
-        matching_key = key
-        capability_key = key
+        for subject in observation.subjects:
+            if (
+                type(subject) is QualifiedInformationKey
+                and subject.local == key.local
+                and subject.layer is key.layer
+                and _scope_relevant(subject.scope, observation.backend)
+            ):
+                return True
+            if (
+                type(subject) is QualifiedCapabilityKey
+                and subject.local == key.local
+                and _scope_relevant(subject.scope, observation.backend)
+            ):
+                return True
+        return False
 
-    if not _scope_relevant(key.scope, observation.backend):
+    # Policy declarations govern Mountainash's public execution path.
+    if observation.layer is not InformationLayer.PUBLIC or not _scope_relevant(key.scope, observation.backend):
         return False
     return any(
-        subject == matching_key
-        or (type(subject) is QualifiedCapabilityKey and subject == capability_key)
+        type(subject) is QualifiedCapabilityKey
+        and subject.local == key.local
+        and _scope_relevant(subject.scope, observation.backend)
         for subject in observation.subjects
     )
 

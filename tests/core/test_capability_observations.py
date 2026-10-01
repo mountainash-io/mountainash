@@ -4,7 +4,12 @@ from dataclasses import replace
 
 import pytest
 
-from mountainash.core.capabilities.applicability import Applicability, CoordinateConstraint, Region
+from mountainash.core.capabilities.applicability import (
+    Applicability,
+    ApplicabilityResult,
+    CoordinateConstraint,
+    Region,
+)
 from mountainash.core.capabilities.capture import (
     CapturedAddress,
     CapturedAssertion,
@@ -12,6 +17,7 @@ from mountainash.core.capabilities.capture import (
     EnvironmentCoordinate,
     SourceOrigin,
 )
+from mountainash.core.capabilities.gaps import GapKey, InventoryWide
 from mountainash.core.capabilities.declarations import (
     CapabilityInformation,
     CapabilityKey,
@@ -22,12 +28,20 @@ from mountainash.core.capabilities.declarations import (
     Selector,
 )
 from mountainash.core.capabilities.identity import BackendIdentity, Dialect, FamilyWide, Scope
-from mountainash.core.capabilities.schema import CapabilityLevel, InformationLayer, OperationTarget
+from mountainash.core.capabilities.schema import (
+    CapabilityLevel,
+    EntrypointStage,
+    ExternalCallableRef,
+    ExternalEntrypointTarget,
+    InformationLayer,
+    OperationTarget,
+)
 from mountainash.core.constants import CONST_BACKEND
 from mountainash.expressions.core.expression_system.function_keys.enums import (
     FKEY_SUBSTRAIT_SCALAR_STRING as FK_STR,
 )
 from mountainash.core.capabilities.observations import (
+    DeclarationAssessment,
     ObservationCapture,
     ObservationOutcome,
     PointObservation,
@@ -138,18 +152,16 @@ def test_rejects_unrelated_layer_selector_backend_and_inconsistent_capture():
     declaration = captured_declaration("==11")
     point = observation(declaration.key)
 
-    wrong_layer = replace(point, layer=InformationLayer.PUBLIC)
+    with pytest.raises(ValueError):
+        replace(point, layer=InformationLayer.PUBLIC)
     other_key = replace(declaration.key, local=replace(declaration.key.local, selector=Selector("exact", "x")))
     wrong_selector = replace(point, subjects=(other_key,))
-    wrong_backend = replace(
-        point,
-        backend=BackendIdentity(CONST_BACKEND.POLARS, "polars"),
-    )
-    inconsistent = replace(declaration, key=other_key)
+    with pytest.raises(ValueError):
+        replace(point, backend=BackendIdentity(CONST_BACKEND.POLARS, "polars"))
 
-    for unrelated in (wrong_layer, wrong_selector, wrong_backend):
-        with pytest.raises(ValueError):
-            assess_observation(unrelated, declaration, assessed_by=address("assessor"))
+    with pytest.raises(ValueError):
+        assess_observation(wrong_selector, declaration, assessed_by=address("assessor"))
+    inconsistent = replace(declaration, key=other_key)
     with pytest.raises(ValueError):
         assess_observation(point, inconsistent, assessed_by=address("assessor"))
 
@@ -157,7 +169,12 @@ def test_rejects_unrelated_layer_selector_backend_and_inconsistent_capture():
 def test_family_declaration_matches_without_widening_observed_backend():
     family = Scope(CONST_BACKEND.IBIS, FamilyWide())
     declaration = captured_declaration("==11.*", scope=family)
-    point = observation(declaration.key)
+    concrete_key = QualifiedInformationKey(
+        Scope(CONST_BACKEND.IBIS, Dialect("ibis-duckdb")),
+        declaration.key.local,
+        declaration.key.layer,
+    )
+    point = observation(concrete_key)
 
     assessment = assess_observation(point, declaration, assessed_by=address("assessor"))
 
@@ -174,3 +191,48 @@ def test_observation_capture_rejects_duplicate_ids_and_dangling_assessments():
         ObservationCapture((point, point), ())
     with pytest.raises(ValueError):
         ObservationCapture((point,), (replace(assessment, observation_id="missing"),))
+
+
+def test_observation_capture_rejects_assessment_for_unrelated_same_id_observation():
+    declaration = captured_declaration("==11")
+    point = observation(declaration.key)
+    assessment = DeclarationAssessment(
+        point.observation_id,
+        declaration,
+        ApplicabilityResult.APPLICABLE,
+        address("assessor"),
+        "original",
+    )
+    unrelated = observation(OperationTarget(FK_STR.CENTER))
+
+    with pytest.raises(ValueError):
+        ObservationCapture((unrelated,), (assessment,))
+
+
+def test_point_observation_validates_scoped_gap_and_external_target_identity():
+    ibis_scope = Scope(CONST_BACKEND.IBIS, Dialect("ibis-duckdb"))
+    scoped_gap = GapKey(
+        "fixture",
+        OperationTarget(FK_STR.CENTER),
+        "unverified obligation",
+        ibis_scope,
+    )
+    polars = BackendIdentity(CONST_BACKEND.POLARS, "polars")
+
+    with pytest.raises(ValueError):
+        observation(scoped_gap, backend=polars)
+
+    wide_gap = GapKey(
+        "fixture",
+        OperationTarget(FK_STR.CENTER),
+        "unverified obligation",
+        InventoryWide(),
+    )
+    assert observation(wide_gap, backend=polars).subjects == (wide_gap,)
+
+    external = ExternalEntrypointTarget(
+        ExternalCallableRef("ibis.backends.duckdb", "Backend.create_table"),
+        EntrypointStage.CONSTRUCTION,
+    )
+    with pytest.raises(ValueError):
+        observation(external, backend=polars)
