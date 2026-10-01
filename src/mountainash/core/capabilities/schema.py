@@ -28,6 +28,10 @@ _STALE_AFTER = timedelta(days=183)  # ~6 months (closed-by-default R2)
 
 def _enum_authorities() -> dict[tuple[str, str], type[Enum]]:
     """Known canonical enum classes; never import an authority by text."""
+    from mountainash.core.capabilities.applicability import ApplicabilityResult, EnvironmentDomainRelation
+    from mountainash.core.capabilities.declarations import Domain, FactSource
+    from mountainash.core.capabilities.observations import ObservationOutcome
+    from mountainash.core.capabilities.retired import ChangeDisposition
     from mountainash.core import constants
     from mountainash.core.dtypes.canonical import MountainashDtype
     from mountainash.expressions.core.expression_protocols.api_builders.substrait.prtcl_api_bldr_cast import (
@@ -53,9 +57,18 @@ def _enum_authorities() -> dict[tuple[str, str], type[Enum]]:
         ValueClass,
         ClauseOp,
         CapabilityIssueClass,
+        InformationLayer,
+        PolicyConsumer,
+        PolicyAction,
         GapKind,
         TargetSurface,
         EntrypointStage,
+        ApplicabilityResult,
+        EnvironmentDomainRelation,
+        ChangeDisposition,
+        ObservationOutcome,
+        FactSource,
+        Domain,
     ):
         authorities[(value.__module__, value.__qualname__)] = value
     return authorities

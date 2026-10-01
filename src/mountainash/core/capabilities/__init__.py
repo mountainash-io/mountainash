@@ -2,6 +2,13 @@
 
 from mountainash.core.capabilities.applicability import unbounded
 from mountainash.core.capabilities.bootstrap import load_all_capability_declarations
+from mountainash.core.capabilities.capture_codec import (
+    CaptureCodecError,
+    DecodedCapture,
+    UnsupportedCaptureAuthority,
+    decode_capture,
+    encode_capture,
+)
 from mountainash.core.capabilities.declarations import (
     BoundSegment,
     CapabilityInformation,
@@ -110,4 +117,9 @@ __all__ = [
     "classify_source",
     "load_all_capability_declarations",
     "unbounded",
+    "CaptureCodecError",
+    "DecodedCapture",
+    "UnsupportedCaptureAuthority",
+    "decode_capture",
+    "encode_capture",
 ]
