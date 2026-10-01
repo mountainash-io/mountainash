@@ -99,3 +99,26 @@ def test_sync_rejects_changed_wheel_bytes_before_the_package_is_importable(tmp_p
         text=True,
     )
     assert result.stdout.strip() == "None"
+
+
+def test_sync_retains_failed_target_interpreter_process_result(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    failing_python = workspace / "python-probe"
+    failing_python.write_text(
+        "#!/bin/sh\nprintf 'probe stdout\\n'\nprintf 'probe stderr\\n' >&2\nexit 17\n",
+        encoding="utf-8",
+    )
+    failing_python.chmod(0o755)
+    lock = tmp_path / "pylock.toml"
+    lock.write_text("", encoding="utf-8")
+
+    with pytest.raises(ToolchainError) as failure:
+        sync_lock(lock, python=failing_python, workspace=workspace)
+
+    assert failure.value.argv[0] == str(failing_python)
+    assert failure.value.returncode == 17
+    assert failure.value.stdout == "probe stdout\n"
+    assert failure.value.stderr == "probe stderr\n"
+    assert failure.value.log_directory is not None
+    assert (failure.value.log_directory / "command.json").is_file()

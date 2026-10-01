@@ -16,7 +16,7 @@ _CREDENTIAL_URL = re.compile(r"(://)[^/@\s]+@")
 
 
 class ToolchainError(RuntimeError):
-    """A failed uv operation with its original process result and retained logs."""
+    """A failed toolchain process with its original result and retained logs."""
 
     def __init__(
         self,
@@ -35,7 +35,7 @@ class ToolchainError(RuntimeError):
         status = "could not be started" if returncode is None else f"exited with status {returncode}"
         detail = stderr.strip() or stdout.strip()
         where = f"; logs: {log_directory}" if log_directory is not None else ""
-        super().__init__(f"uv {status}: {detail}{where}")
+        super().__init__(f"{Path(argv[0]).name} {status}: {detail}{where}")
 
 
 def _redact(text: str) -> str:
@@ -70,19 +70,14 @@ def _command_environment(workspace: Path) -> dict[str, str]:
     }
 
 
-def _run_uv(
-    args: list[str],
+def _run_process(
+    argv: tuple[str, ...],
     *,
     workspace: Path,
     operation: str,
-    offline: bool,
 ) -> subprocess.CompletedProcess[str]:
     workspace.mkdir(parents=True, exist_ok=True)
-    uv = shutil.which("uv")
-    argv = (uv or "uv", "--no-config", "--cache-dir", str(workspace / ".uv-cache"), *args)
-    if offline:
-        argv = (*argv, "--offline")
-    log_directory = Path(tempfile.mkdtemp(prefix=f"uv-{operation}-", dir=workspace))
+    log_directory = Path(tempfile.mkdtemp(prefix=f"toolchain-{operation}-", dir=workspace))
     try:
         result = subprocess.run(
             argv,
@@ -99,7 +94,9 @@ def _run_uv(
         (log_directory / "stderr.txt").write_text(stderr, encoding="utf-8")
         (log_directory / "stdout.txt").write_text("", encoding="utf-8")
         (log_directory / "command.json").write_text(
-            json.dumps({"argv": argv, "returncode": None}, indent=2) + "\n", encoding="utf-8"
+            json.dumps({"argv": [_redact(arg) for arg in argv], "returncode": None}, indent=2)
+            + "\n",
+            encoding="utf-8",
         )
         raise ToolchainError(argv, None, "", stderr, log_directory=log_directory) from error
 
@@ -107,13 +104,31 @@ def _run_uv(
     (log_directory / "stdout.txt").write_text(stdout, encoding="utf-8")
     (log_directory / "stderr.txt").write_text(stderr, encoding="utf-8")
     (log_directory / "command.json").write_text(
-        json.dumps({"argv": [_redact(arg) for arg in argv], "returncode": result.returncode}, indent=2)
+        json.dumps(
+            {"argv": [_redact(arg) for arg in argv], "returncode": result.returncode},
+            indent=2,
+        )
         + "\n",
         encoding="utf-8",
     )
     if result.returncode:
         raise ToolchainError(argv, result.returncode, stdout, stderr, log_directory=log_directory)
     return result
+
+
+def _run_uv(
+    args: list[str],
+    *,
+    workspace: Path,
+    operation: str,
+    offline: bool,
+) -> subprocess.CompletedProcess[str]:
+    workspace.mkdir(parents=True, exist_ok=True)
+    uv = shutil.which("uv") or "uv"
+    argv = (uv, "--no-config", "--cache-dir", str(workspace / ".uv-cache"), *args)
+    if offline:
+        argv = (*argv, "--offline")
+    return _run_process(argv, workspace=workspace, operation=operation)
 
 
 def _compile_arguments(
@@ -223,17 +238,14 @@ def sync_lock(lock: Path, *, python: Path, workspace: Path) -> None:
         raise FileNotFoundError(lock)
     if not python.is_file():
         raise FileNotFoundError(python)
-    target_identity = subprocess.run(
-        [
+    target_identity = _run_process(
+        (
             str(python),
             "-c",
             "import json, sys; print(json.dumps([sys.prefix, sys.base_prefix]))",
-        ],
-        cwd=workspace,
-        env=_command_environment(workspace),
-        capture_output=True,
-        text=True,
-        check=True,
+        ),
+        workspace=workspace,
+        operation="target-interpreter",
     )
     prefix, base_prefix = (Path(value).resolve() for value in json.loads(target_identity.stdout))
     if prefix == base_prefix or not prefix.is_relative_to(workspace):
