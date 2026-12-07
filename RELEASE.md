@@ -62,7 +62,7 @@ After separately authorized release preparation:
 
 1. Tag the release commit on `main` with exactly `v` plus `__version__`, and push the tag:
    ```bash
-   git tag -a vX.Y.Z <main-sha> -m vX.Y.Z && git push origin vX.Y.Z
+   ../mountainash-central/05.devops/releases/shared/release.sh mountainash   # checks, tags v<__version__> on main, follows the run, confirms PyPI
    ```
    Before building, the workflow fails unless the tag equals `v<__version__>`, the version is canonical PEP 440, and the tagged commit is an ancestor of `origin/main`.
 2. The pinned source commit builds one wheel and sdist. Linux x86-64 checks the wheel, sdist and advertised extras. Linux ARM64 checks the same candidate's wheel/sdist hello world.
