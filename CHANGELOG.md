@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- PyPI publication is now triggered by pushing a tag `v<__version__>` on a commit on `main` (CalVer retired); manual dispatch and PRs are no-upload rehearsals, and the `publish` input is gone.
+
 ## Unreleased — 2026-11-28 (unused dependencies removed, Polars capped; backlog 399, 430)
 
 ### Breaking
