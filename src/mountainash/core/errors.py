@@ -49,3 +49,24 @@ class BackendConversionError(MountainashError, TypeError):
         self.source_type = source_type
         self.route = route
         self.reason = reason
+
+class PydataConstructionError(MountainashError, ValueError):
+    """Python values cannot be represented faithfully as Arrow columns.
+
+    ``column`` names the column (nested streams read ``col[]`` and ``col.key``),
+    ``python_type`` is the offending value's type and ``row`` its first top-level row
+    position. Each is ``None`` when the problem is not tied to one value.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        column: str | None = None,
+        python_type: type | None = None,
+        row: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.column = column
+        self.python_type = python_type
+        self.row = row
