@@ -1,0 +1,318 @@
+"""Python data egress: every collection and model output from one Arrow-to-Python implementation.
+
+``PythonColumns`` holds a result's Python values column by column, converted once from Arrow
+(``Table.column(...).to_pylist()`` after microsecond normalisation). Polars ``Object`` and
+``Int128``/``UInt128`` columns have no Arrow form and are read natively, so their original objects
+survive. ``EgressPydata`` builds dictionaries, tuples, named tuples, indexed collections,
+dataclasses and Pydantic models from those columns; nothing here knows which engine produced them.
+"""
+from __future__ import annotations
+
+import datetime
+import keyword as _keyword
+import logging
+import re as _re
+from collections import namedtuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Type
+
+if TYPE_CHECKING:
+    import polars as pl
+    import pyarrow as pa
+
+    from mountainash.typespec.spec import TableSchema
+
+logger = logging.getLogger(__name__)
+
+
+def _sanitize_namedtuple_fields(columns: list[str]) -> tuple[list[str], dict[str, str]]:
+    seen: set[str] = set()
+    sanitized: list[str] = []
+    mapping: dict[str, str] = {}
+
+    for col in columns:
+        original = col
+        name = col.replace(".", "__")
+        name = _re.sub(r"[^a-zA-Z0-9_]", "_", name)
+        if name and name[0].isdigit():
+            name = f"f{name}"
+        if _keyword.iskeyword(name):
+            name = f"{name}_"
+        if not name:
+            name = "empty"
+        base = name
+        counter = 2
+        while name in seen:
+            name = f"{base}_{counter}"
+            counter += 1
+
+        seen.add(name)
+        sanitized.append(name)
+        if name != original:
+            mapping[name] = original
+
+    return sanitized, mapping
+
+
+def _microseconds(arrow_type: "pa.DataType") -> "pa.DataType":
+    """The type with nanosecond timestamp/duration/time (also nested) narrowed to microseconds.
+
+    Python ``datetime``/``timedelta``/``time`` hold microseconds; narrowing here, by truncation,
+    is what Polars ``rows()`` does, and keeps ``pandas.Timestamp`` out of the output.
+    """
+    import pyarrow as pa
+
+    kinds = pa.types
+    if kinds.is_timestamp(arrow_type) and arrow_type.unit == "ns":
+        return pa.timestamp("us", tz=arrow_type.tz)
+    if kinds.is_duration(arrow_type) and arrow_type.unit == "ns":
+        return pa.duration("us")
+    if kinds.is_time64(arrow_type) and arrow_type.unit == "ns":
+        return pa.time64("us")
+    if kinds.is_list(arrow_type):
+        return pa.list_(arrow_type.value_field.with_type(_microseconds(arrow_type.value_type)))
+    if kinds.is_large_list(arrow_type):
+        return pa.large_list(arrow_type.value_field.with_type(_microseconds(arrow_type.value_type)))
+    if kinds.is_fixed_size_list(arrow_type):
+        return pa.list_(arrow_type.value_field.with_type(_microseconds(arrow_type.value_type)), arrow_type.list_size)
+    if kinds.is_struct(arrow_type):
+        return pa.struct([
+            arrow_type.field(i).with_type(_microseconds(arrow_type.field(i).type)) for i in range(arrow_type.num_fields)
+        ])
+    return arrow_type
+
+
+def _arrow_values(column: Any) -> list[Any]:
+    target = _microseconds(column.type)
+    if target != column.type:
+        column = column.cast(target, safe=False)
+    return column.to_pylist()
+
+
+class PythonColumns:
+    """A result's Python values, column by column, in column order."""
+
+    __slots__ = ("names", "values", "types", "height")
+
+    def __init__(self, names: Sequence[str], values: Sequence[list], types: Sequence[Any], height: int) -> None:
+        self.names = tuple(names)
+        self.values = tuple(values)
+        self.types = tuple(types)  # Arrow type per column; None for a natively read column
+        self.height = height
+
+    @classmethod
+    def from_arrow(cls, table: "pa.Table") -> "PythonColumns":
+        return cls(
+            table.column_names, [_arrow_values(column) for column in table.columns],
+            [field.type for field in table.schema], table.num_rows,
+        )
+
+    @classmethod
+    def from_polars(cls, frame: "pl.DataFrame") -> "PythonColumns":
+        """Polars columns with an Arrow form go through Arrow; Object and Int128 are read natively."""
+        import polars as pl
+
+        unexportable = (pl.Object, getattr(pl, "Int128", None), getattr(pl, "UInt128", None))
+        native = {name for name, dtype in frame.schema.items() if dtype in unexportable}
+        table = frame.select([name for name in frame.columns if name not in native]).to_arrow()
+        exported = {
+            name: (column, field.type)
+            for name, column, field in zip(table.column_names, table.columns, table.schema)
+        }
+        values: list[list] = []
+        types: list[Any] = []
+        for name in frame.columns:
+            if name in native:
+                values.append(frame.get_column(name).to_list())
+                types.append(None)
+            else:
+                column, arrow_type = exported[name]
+                values.append(_arrow_values(column))
+                types.append(arrow_type)
+        return cls(frame.columns, values, types, frame.height)
+
+    @classmethod
+    def of(cls, source: Any) -> "PythonColumns":
+        """Columns of an Arrow table or Polars frame; any other frame through its relation terminal.
+
+        Pandas, Ibis, Narwhals and lazy Polars sources are exported by their own family
+        (``Relation._python_source``), never hopped through Polars first.
+        """
+        import polars as pl
+        import pyarrow as pa
+
+        if isinstance(source, cls):
+            return source
+        if isinstance(source, pa.Table):
+            return cls.from_arrow(source)
+        if isinstance(source, pl.DataFrame):
+            return cls.from_polars(source)
+        import mountainash as ma
+
+        return cls.of(ma.relation(source)._python_source())
+
+    def rows(self) -> List[Tuple]:
+        return list(zip(*self.values)) if self.values else [()] * self.height
+
+    def dicts(self) -> List[Dict[Any, Any]]:
+        return [dict(zip(self.names, row)) for row in self.rows()]
+
+
+def _annotation(arrow_type: Any, preserve_dates: bool) -> Any:
+    """Typed-named-tuple annotation of one column (``Any`` where no scalar type is stated)."""
+    import pyarrow as pa
+
+    if arrow_type is None:
+        return Any
+    kinds = pa.types
+    if kinds.is_integer(arrow_type):
+        return int
+    if kinds.is_floating(arrow_type):
+        return float
+    if kinds.is_boolean(arrow_type):
+        return bool
+    if kinds.is_string(arrow_type) or kinds.is_large_string(arrow_type):
+        return str
+    if kinds.is_date(arrow_type):
+        return datetime.date if preserve_dates else str
+    if kinds.is_timestamp(arrow_type):
+        return datetime.datetime if preserve_dates else str
+    if kinds.is_time(arrow_type):
+        return datetime.time if preserve_dates else str
+    return Any
+
+
+class EgressPydata:
+    """Python collections and models from a result held as Arrow or Polars (see ``PythonColumns.of``)."""
+
+    # ======================
+    # Collections
+    # ======================
+
+    @classmethod
+    def _to_dictionary_of_lists(cls, source: Any, /) -> Dict[Any, List[Any]]:
+        columns = PythonColumns.of(source)
+        return dict(zip(columns.names, columns.values))
+
+    @classmethod
+    def _to_list_of_dictionaries(cls, source: Any, /) -> List[Dict[Any, Any]]:
+        return PythonColumns.of(source).dicts()
+
+    @classmethod
+    def _to_list_of_tuples(cls, source: Any, /) -> List[Tuple]:
+        return PythonColumns.of(source).rows()
+
+    @classmethod
+    def _record_class(cls, columns: PythonColumns, *, typed: bool = False, preserve_dates: bool = False):
+        sanitized, _ = _sanitize_namedtuple_fields(list(columns.names))
+        record = namedtuple("Row", sanitized)
+        if typed:
+            record.__annotations__ = {
+                name: _annotation(arrow_type, preserve_dates) for name, arrow_type in zip(sanitized, columns.types)
+            }
+        return record
+
+    @classmethod
+    def _to_list_of_named_tuples(cls, source: Any, /) -> Sequence[Tuple]:
+        columns = PythonColumns.of(source)
+        record = cls._record_class(columns)
+        return [record(*row) for row in columns.rows()]
+
+    @classmethod
+    def _to_list_of_typed_named_tuples(cls, source: Any, /, preserve_dates: Optional[bool] = False) -> Sequence[Tuple]:
+        columns = PythonColumns.of(source)
+        record = cls._record_class(columns, typed=True, preserve_dates=bool(preserve_dates))
+        return [record(*row) for row in columns.rows()]
+
+    # ======================
+    # Indexed collections: rows grouped by the key column(s), key columns included
+    # ======================
+
+    @classmethod
+    def _grouped(cls, columns: PythonColumns, index_fields: "str | List[str] | None", make_row) -> Dict[Any, List]:
+        names = list(columns.names)
+        keys = [names[0]] if index_fields is None else [index_fields] if isinstance(index_fields, str) else list(index_fields)
+        positions = [names.index(key) for key in keys]
+        groups: Dict[Any, List] = {}
+        for row in columns.rows():
+            key = row[positions[0]] if len(positions) == 1 else tuple(row[position] for position in positions)
+            groups.setdefault(key, []).append(make_row(row))
+        return groups
+
+    @classmethod
+    def _to_index_of_dictionaries(cls, source: Any, /, index_fields: "str | List[str]") -> Dict[str, List]:
+        columns = PythonColumns.of(source)
+        return cls._grouped(columns, index_fields, lambda row: dict(zip(columns.names, row)))
+
+    @classmethod
+    def _to_index_of_tuples(cls, source: Any, /, index_fields: "str | List[str]") -> Dict[str, List]:
+        return cls._grouped(PythonColumns.of(source), index_fields, lambda row: row)
+
+    @classmethod
+    def _to_index_of_named_tuples(cls, source: Any, /, index_fields: "str | List[str]") -> Dict[str, List]:
+        columns = PythonColumns.of(source)
+        record = cls._record_class(columns)
+        return cls._grouped(columns, index_fields, lambda row: record(*row))
+
+    @classmethod
+    def _to_index_of_typed_named_tuples(
+        cls, source: Any, /, index_fields: "str | List[str]", preserve_dates: Optional[bool] = False,
+    ) -> Dict[str, List]:
+        columns = PythonColumns.of(source)
+        record = cls._record_class(columns, typed=True, preserve_dates=bool(preserve_dates))
+        return cls._grouped(columns, index_fields, lambda row: record(*row))
+
+    # ======================
+    # Models: schema-aware conversion, then the shared reconstruction
+    # ======================
+
+    @classmethod
+    def _to_list_of_dataclasses(
+        cls,
+        source: Any,
+        /,
+        dataclass_type: Type,
+        spec: Optional["TableSchema"] = None,
+        auto_derive_schema: bool = True,
+        apply_defaults: bool = False,
+    ) -> List[Any]:
+        """Dataclass instances with schema-aware transformations.
+
+        ``spec`` (or, with ``auto_derive_schema``, the dataclass's own declarations) is applied by the
+        shared ``Relation.conform`` first; custom converters run on the extracted values.
+        """
+        from mountainash.pydata.mappers.dataclass_mapping import map_list_of_namedtuples_to_dataclasses
+        from mountainash.typespec.extraction import extract_schema_from_dataclass
+
+        if spec is None and auto_derive_schema:
+            spec = extract_schema_from_dataclass(dataclass_type, use_cache=True)
+        return map_list_of_namedtuples_to_dataclasses(
+            cls._conformed_named_tuples(source, spec), dataclass_type, mapping=None, apply_defaults=apply_defaults,
+        )
+
+    @classmethod
+    def _to_list_of_pydantic(
+        cls,
+        source: Any,
+        /,
+        model_class: Type,
+        spec: Optional["TableSchema"] = None,
+        auto_derive_schema: bool = True,
+    ) -> List[Any]:
+        """Pydantic model instances with schema-aware transformations (see ``_to_list_of_dataclasses``)."""
+        from mountainash.pydata.mappers.pydantic_mapping import map_list_of_namedtuples_to_pydantic
+        from mountainash.typespec.extraction import extract_schema_from_pydantic
+
+        if spec is None and auto_derive_schema:
+            spec = extract_schema_from_pydantic(model_class, use_cache=True)
+        return map_list_of_namedtuples_to_pydantic(cls._conformed_named_tuples(source, spec), model_class, mapping=None)
+
+    @classmethod
+    def _conformed_named_tuples(cls, source: Any, spec: Optional["TableSchema"]) -> Sequence[Tuple]:
+        from .egress_helpers import apply_custom_converters_to_python_data, apply_native_conversions_for_egress
+
+        if spec is None:
+            return cls._to_list_of_named_tuples(source)
+        converted, custom = apply_native_conversions_for_egress(source, spec)
+        return apply_custom_converters_to_python_data(
+            cls._to_list_of_named_tuples(converted), custom, data_format="namedtuple",
+        )

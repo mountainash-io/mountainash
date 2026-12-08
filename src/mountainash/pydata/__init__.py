@@ -5,7 +5,7 @@ This package provides bidirectional conversion between Python data structures
 and DataFrames:
 
 - **Ingress**: Python data (dataclass, Pydantic, dict, list) → Arrow table
-- **Egress**: DataFrame → Python data (dataclass, Pydantic, dict, list)
+- **Egress**: relation result → Python data (dataclass, Pydantic, dict, list)
 
 Example:
     from mountainash.pydata import constants
@@ -13,8 +13,8 @@ Example:
     # Ingress: Python → Arrow
     from mountainash.pydata.ingress.pydata_ingress_factory import PydataIngressFactory
 
-    # Egress: DataFrame → Python
-    from mountainash.pydata.egress.egress_factory import EgressFactory
+    # Egress: result → Python
+    from mountainash.pydata.egress.egress_pydata import EgressPydata
 """
 
 from __future__ import annotations
