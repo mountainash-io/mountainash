@@ -303,3 +303,72 @@ class TestDefaultHandlerKeepsItsEstablishedShapes:
     ], ids=["polars-frame", "pandas-frame", "arrow-table", "polars-series"])
     def test_native_carriers_stay_polars_frames(self, build):
         assert isinstance(PydataIngress.convert(build()), pl.DataFrame)
+
+
+class TestDefaultHandlerHasNoLenientPath:
+    @pytest.mark.parametrize("build", [
+        lambda: __import__("collections").UserDict({"a": [1, 2], "b": [3, 4]}),
+        lambda: __import__("types").MappingProxyType({"a": [1, 2], "b": [3, 4]}),
+    ], ids=["user-dict", "mapping-proxy"])
+    def test_any_mapping_is_the_equivalent_dict(self, build):
+        assert PydataIngress.convert(build()).to_pylist() == PydataIngress.convert(
+            {"a": [1, 2], "b": [3, 4]}).to_pylist() == [{"a": 1, "b": 3}, {"a": 2, "b": 4}]
+
+    def test_a_scalar_mapping_is_one_row(self):
+        from types import MappingProxyType
+
+        result = PydataIngress.convert(MappingProxyType({"a": 1, "b": "x"}))
+        assert isinstance(result, pa.Table) and result.to_pylist() == [{"a": 1, "b": "x"}]
+
+    def test_masked_arrays_and_ndarray_subclasses_keep_the_matrix_shape(self):
+        import numpy as np
+
+        masked = PydataIngress.convert(np.ma.array([[1, 2], [3, 4]], mask=[[0, 1], [0, 0]]))
+        assert isinstance(masked, pa.Table)
+        assert masked.to_pylist() == [{"column_0": 1, "column_1": None}, {"column_0": 3, "column_1": 4}]
+
+        class Sub(np.ndarray):
+            pass
+
+        sub = PydataIngress.convert(np.arange(4).reshape(2, 2).view(Sub))
+        assert isinstance(sub, pa.Table)
+        assert sub.to_pylist() == [{"column_0": 0, "column_1": 1}, {"column_0": 2, "column_1": 3}]
+
+    def test_text_and_bytes_keep_their_established_shapes_but_are_built_exactly(self):
+        from mountainash.core.errors import PydataConstructionError
+
+        assert PydataIngress.convert("ab").to_pylist() == [{"column_0": "a"}, {"column_0": "b"}]
+        for raw in (b"ab", bytearray(b"ab")):
+            result = PydataIngress.convert(raw)
+            assert isinstance(result, pa.Table) and result.to_pylist() == [{"column_0": 97}, {"column_0": 98}]
+        for empty in ("", None, b""):
+            result = PydataIngress.convert(empty)
+            assert isinstance(result, pa.Table) and (result.num_rows, result.num_columns) == (0, 0)
+        integer = TableSchema(fields={"column_0": FieldDefinition(type=UniversalType.INTEGER)})
+        with pytest.raises(PydataConstructionError):
+            PydataIngress.convert("12", source_table_schema=integer, inline_conform=False)
+        string = TableSchema(fields={"column_0": FieldDefinition(type=UniversalType.STRING)})
+        assert PydataIngress.convert("12", source_table_schema=string).to_pylist() == [
+            {"column_0": "1"}, {"column_0": "2"}]
+
+    def test_values_that_are_not_data_are_typed_errors(self):
+        import numpy as np
+
+        for scalar in (5, 1.5, True, np.float64(1.5), object()):
+            with pytest.raises(TypeError):
+                PydataIngress.convert(scalar)
+        for array in (np.array(5), np.zeros((1, 2, 2))):
+            with pytest.raises(ValueError):
+                PydataIngress.convert(array)
+
+    def test_a_dictionary_mixing_native_series_with_python_values_builds_the_python_values_exactly(self):
+        from mountainash.core.errors import PydataConstructionError
+
+        data = {"late": [1] * 149 + [2.5], "s": pl.Series(list(range(150))), "one": "x"}
+        result = PydataIngress.convert(data)
+        assert isinstance(result, pl.DataFrame)
+        assert result.schema == {"late": pl.Float64, "s": pl.Int64, "one": pl.String}
+        assert result["late"].to_list()[-1] == 2.5 and set(result["one"].to_list()) == {"x"}
+        source = TableSchema(fields={"late": FieldDefinition(type=UniversalType.INTEGER)})
+        with pytest.raises(PydataConstructionError):
+            PydataIngress.convert(data, source_table_schema=source)
