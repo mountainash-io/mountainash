@@ -355,6 +355,21 @@ def _staged_order(raw_names: Sequence[str], staging: Mapping[str, str], sources:
     return order
 
 
+def _with_series(source: Any, series: Mapping[str, Any], names: Sequence[str]) -> Any:
+    """``source`` as a Polars frame with the native Series placed among its columns in ``names`` order."""
+    if not series:
+        return source
+    import pyarrow as pa
+    import polars as pl
+
+    from .arrow_construction import polars_frame
+
+    frame = polars_frame(source) if isinstance(source, pa.Table) else source
+    placed = [name for name in names if name in series or name in frame.columns]
+    columns = [series[name].alias(name) if name in series else frame.get_column(name) for name in placed]
+    return pl.DataFrame(columns + [frame.get_column(name) for name in frame.columns if name not in placed])
+
+
 def ingest_columns(
     columns: Mapping[str, Sequence[Any]],
     num_rows: int,
@@ -363,8 +378,14 @@ def ingest_columns(
     declared: Optional[Mapping[str, Any]] = None,
     fallback: Optional[Mapping[str, Any]] = None,
     inline_conform: bool = True,
+    native: Optional[Mapping[str, Any]] = None,
+    order: Optional[Sequence[str]] = None,
 ) -> Any:
     """Construct columns of Python values and apply target conformance.
+
+    ``native`` holds Polars Series that stay native beside the Python columns (``order`` is the
+    caller's full column order); the result is then a Polars frame. A Python-only converter may
+    read a native Series column, from its values.
 
     Returns an Arrow table (a Polars frame when a column holds Arrow-unrepresentable objects).
     Without a target schema, or with ``inline_conform=False``, this is plain construction: source
@@ -378,18 +399,23 @@ def ingest_columns(
     from .arrow_construction import build_table, polars_frame
 
     declared, fallback = dict(declared or {}), dict(fallback or {})
+    series = dict(native or {})
+    names = list(order) if order else list(columns)
     if table_schema is None or not inline_conform:
-        return build_table(columns, num_rows, declared, fallback)
-    python_only, narwhals_custom, native = separate_conversions(table_schema)
+        return _with_series(build_table(columns, num_rows, declared, fallback), series, names)
+    python_only, narwhals_custom, native_tier = separate_conversions(table_schema)
     if not python_only and not narwhals_custom:
-        return conform_source(build_table(columns, num_rows, declared, fallback), table_schema)
+        return conform_source(_with_series(build_table(columns, num_rows, declared, fallback), series, names), table_schema)
 
     custom = python_only | narwhals_custom
-    read_by_native = {source_column_name(name, definition) for name, definition in native.items()}
+    read_by_native = {source_column_name(name, definition) for name, definition in native_tier.items()}
     read_by_vectorized = {source_column_name(name, definition) for name, definition in narwhals_custom.items()}
-    outputs = convert_columns(columns, python_only)
+    wanted = {source_column_name(name, definition) for name, definition in python_only.items()} & series.keys()
+    outputs = convert_columns(
+        {**columns, **{name: series[name].to_list() for name in wanted}}, python_only,
+    )
     unread = {source_column_name(name, python_only[name]) for name in outputs} - read_by_native - read_by_vectorized
-    occupied = set(columns) | set(table_schema.fields) | {
+    occupied = set(names) | set(table_schema.fields) | {
         source_column_name(name, definition) for name, definition in table_schema.fields.items()
     }
     staging = _staging_names([*outputs, *narwhals_custom], occupied)
@@ -402,12 +428,13 @@ def ingest_columns(
         {name: kind for name, kind in declared.items() if name in staged},
         {name: kind for name, kind in fallback.items() if name in staged},
     )
-    arrow_origin = isinstance(source, pa.Table)
+    arrow_origin = isinstance(source, pa.Table) and not series
+    source = _with_series(source, series, names)
     if narwhals_custom:
         # Vectorized converters run on Polars, as before: their casts are strict and differ on Arrow.
         frame = polars_frame(source) if arrow_origin else source
         source = _apply_narwhals_custom_converters(frame, narwhals_custom, names=staging)
-    source = _ordered(_without(source, sorted(consumed)), _staged_order(list(columns), staging, sources, consumed))
+    source = _ordered(_without(source, sorted(consumed)), _staged_order(names, staging, sources, consumed))
     return conform_source(source, _project(table_schema, custom, staging), to_arrow=arrow_origin)
 
 

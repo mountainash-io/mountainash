@@ -372,3 +372,55 @@ class TestDefaultHandlerHasNoLenientPath:
         source = TableSchema(fields={"late": FieldDefinition(type=UniversalType.INTEGER)})
         with pytest.raises(PydataConstructionError):
             PydataIngress.convert(data, source_table_schema=source)
+
+
+class TestDefaultHandlerKeepsNumpyEvidence:
+    def test_array_valued_columns_keep_their_numpy_dtypes(self):
+        import numpy as np
+
+        stamps = np.array([["2020-01-01T00:00:00.000000001"]], dtype="datetime64[ns]")
+        small = np.array([[1, 2], [3, 4]], dtype=np.int8)
+        for array in (stamps, small):
+            from_array = PydataIngress.convert({"v": array})
+            from_scalars = PydataIngress.convert({"v": [list(row) for row in array]})
+            assert from_array.schema == from_scalars.schema
+            assert from_array.to_pylist() == from_scalars.to_pylist()
+        assert PydataIngress.convert({"v": stamps}).schema.field("v").type == pa.list_(pa.timestamp("ns"))
+        assert PydataIngress.convert({"v": small}).schema.field("v").type == pa.list_(pa.int8())
+
+    def test_structured_arrays_with_subarray_fields_are_array_valued_rows(self):
+        import numpy as np
+
+        flat = np.array([([1, 2],), ([3, 4],)], dtype=[("v", np.int8, (2,))])
+        result = PydataIngress.convert(flat)
+        assert isinstance(result, pa.Table)
+        assert result.schema == pa.schema([("v", pa.list_(pa.int8()))])
+        assert result.to_pylist() == [{"v": [1, 2]}, {"v": [3, 4]}]
+        nested = np.array([([[1, 2], [3, 4]],)], dtype=[("v", np.int8, (2, 2))])
+        assert PydataIngress.convert(nested).to_pylist() == [{"v": [[1, 2], [3, 4]]}]
+        matrix = np.array([[(1, 2.5), (3, 4.5)]], dtype=[("a", "i4"), ("b", "f8")])
+        assert PydataIngress.convert(matrix).to_pylist() == [{"a": [1, 3], "b": [2.5, 4.5]}]
+
+    def test_a_zero_dimensional_structured_array_is_one_row(self):
+        import numpy as np
+
+        result = PydataIngress.convert(np.array((1, 2.5), dtype=[("a", "i4"), ("b", "f8")]))
+        assert isinstance(result, pa.Table)
+        assert result.schema == pa.schema([("a", pa.int32()), ("b", pa.float64())])
+        assert result.to_pylist() == [{"a": 1, "b": 2.5}]
+
+    def test_a_dictionary_mixing_series_runs_python_converters_before_construction(self, tagging_converter):
+        name, calls = tagging_converter
+        schema = TableSchema(fields={"x": FieldDefinition(custom_cast=name)}, fields_match="open")
+        data = {"x": [1, "2"], "s": pl.Series("s", [3, 4])}
+        result = PydataIngress.convert(data, schema)
+        assert isinstance(result, pl.DataFrame)
+        assert result.to_dicts() == [{"x": "<1>", "s": 3}, {"x": "<2>", "s": 4}]
+        assert calls == [1, "2"]
+
+    def test_a_python_converter_may_read_a_native_series_column(self, tagging_converter):
+        name, calls = tagging_converter
+        schema = TableSchema(fields={"label": FieldDefinition(rename_from="s", custom_cast=name)}, fields_match="open")
+        result = PydataIngress.convert({"x": [1.5, 2.5], "s": pl.Series("s", [3, 4])}, schema)
+        assert result.to_dicts() == [{"x": 1.5, "label": "<3>"}, {"x": 2.5, "label": "<4>"}]
+        assert calls == [3, 4]

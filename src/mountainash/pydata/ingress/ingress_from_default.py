@@ -63,11 +63,13 @@ class DataframeFromDefault(BasePydataIngressHandler):
             from .pydata_ingress_factory import PydataIngressFactory
 
             return PydataIngressFactory.convert(dict(data), table_schema, **options)
-        built = _mixed_series_columns(data)
-        if built is not None:
-            return ingest_frame(
-                _mixed_series_frame(*built, _declared_arrow_types(source_table_schema), _declared_polars_types(source_table_schema)),
-                table_schema, inline_conform=inline_conform,
+        mixed = _mixed_series(data)
+        if mixed is not None:
+            python, series, height = mixed
+            declared, fallback = _declared_arrow_types(source_table_schema)
+            return ingest_columns(
+                python, height, table_schema, declared=declared, fallback=fallback, inline_conform=inline_conform,
+                native=_native_series(series, _declared_polars_types(source_table_schema)), order=list(data),
             )
         built = _python_columns(data)
         if built is None and data is None:
@@ -133,11 +135,15 @@ def _is_ndarray(value: Any) -> bool:
 
 
 def _cells(array: Any) -> list[Any]:
-    """The values of a 1-d array, keeping NumPy widths; masked cells are None."""
+    """The rows of an array along its first axis: NumPy scalars (their dtype is evidence), nested lists for
+    further axes, and None for masked cells."""
     import sys
 
-    if isinstance(array, sys.modules["numpy"].ma.MaskedArray):
-        mask = sys.modules["numpy"].ma.getmaskarray(array)
+    numpy = sys.modules["numpy"]
+    if array.ndim > 1:
+        return [_cells(row) for row in array]
+    if isinstance(array, numpy.ma.MaskedArray):
+        mask = numpy.ma.getmaskarray(array)
         return [None if masked else value for value, masked in zip(array.data, mask)]
     return list(array)
 
@@ -155,7 +161,8 @@ def _python_columns(data: Any) -> "tuple[dict[str, list[Any]], int] | None":
         return {key: value if columnar[key] else [value] * height for key, value in read.items()}, height
     if _is_ndarray(data):
         if data.dtype.names:
-            return {name: _cells(data[name]) for name in data.dtype.names}, len(data)
+            records = data.reshape(1) if data.ndim == 0 else data  # a single record is one row
+            return {name: _cells(records[name]) for name in records.dtype.names}, records.shape[0]
         if data.ndim == 1:
             return {"column_0": _cells(data)}, len(data)
         if data.ndim == 2:
@@ -164,38 +171,29 @@ def _python_columns(data: Any) -> "tuple[dict[str, list[Any]], int] | None":
     return None
 
 
-def _mixed_series_columns(data: Any) -> "tuple[dict[str, Any], int] | None":
-    """A dictionary that mixes native Series with Python values: its columns and the Series length."""
+def _mixed_series(data: Any) -> "tuple[dict[str, list[Any]], dict[str, Any], int] | None":
+    """A dictionary mixing native Series with Python values: Python columns, the Series, their common length."""
     if not isinstance(data, dict) or not any(_is_series(value) for value in data.values()):
         return None
-    height = next(len(value) for value in data.values() if _is_series(value))
-    return data, height
-
-
-def _mixed_series_frame(data: dict, height: int, arrow_types: Any, polars_types: Any) -> Any:
-    """Native Series stay native; every other value is built by the constructor to the Series length."""
-    from .arrow_construction import build_table, polars_frame
-
-    import pyarrow as pa
-
+    series = {key: value for key, value in data.items() if _is_series(value)}
+    height = len(next(iter(series.values())))
     python = {
-        key: (_column(value) if _is_columnar(value) else [value] * height)
-        for key, value in data.items() if not _is_series(value)
+        key: _column(value) if _is_columnar(value) else [value] * height
+        for key, value in data.items() if key not in series
     }
-    built = build_table(python, height, *arrow_types)
-    constructed = polars_frame(built) if isinstance(built, pa.Table) else built
+    return python, series, height
+
+
+def _native_series(series: dict, polars_types: dict) -> dict:
+    """The Series as Polars Series (pandas converted), with any declared native dtype applied."""
     pl = import_polars()
-    return pl.DataFrame(
-        {key: value if _is_series(value) else constructed[key] for key, value in data.items()},
-        schema_overrides={k: v for k, v in polars_types.items() if k in data and _is_series(data[k])},
-    )
+    frame = pl.DataFrame(series, schema_overrides={k: v for k, v in polars_types.items() if k in series})
+    return {name: frame.get_column(name) for name in series}
 
 
 def _column(value: Any) -> list[Any]:
-    """The rows of one column value; rows of a multidimensional array are nested lists, not array cells."""
-    if _is_ndarray(value):
-        return value.tolist() if value.ndim > 1 else _cells(value)
-    return list(value)
+    """The rows of one column value; rows of a multidimensional array are lists of NumPy scalars."""
+    return _cells(value) if _is_ndarray(value) else list(value)
 
 
 def _is_columnar(value: Any) -> bool:
