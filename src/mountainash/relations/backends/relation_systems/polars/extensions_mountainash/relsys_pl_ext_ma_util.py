@@ -222,30 +222,69 @@ class MountainashPolarsExtensionRelationSystem(MountainashExtensionRelationSyste
 
         return pl.DataFrame(schema=to_polars_schema(spec)).lazy()
 
-    def _read_inline(self, resource: Any) -> pl.LazyFrame:
+    def _read_inline_source(self, resource: Any) -> Any:
+        """Inline resource data as constructed: an Arrow table, or a Polars frame when a column
+        holds Arrow-unrepresentable objects.
+
+        Restore the declared dtype of columns the data could not type (an all-null OR zero-row
+        column is null-typed). Cast ONLY those null-typed columns to the declared dtype (Null-only
+        policy, item 53 §3.3): typed columns are never touched, so no strict-cast regression is
+        possible for data that diverges from its schema.
+        """
+        import pyarrow as pa
+
         from mountainash.pydata.ingress.pydata_ingress import PydataIngress
 
-        df, self._resource_lowering = PydataIngress._convert_for_compilation(resource.data)
-
-        # Restore the declared dtype of columns Polars could not type from the
-        # inline data (an all-null OR zero-row column infers pl.Null). Cast
-        # ONLY those null-inferred columns to the declared dtype (Null-only
-        # policy, item 53 §3.3): typed columns are never touched, so no
-        # strict-cast regression is possible for data that diverges from its
-        # schema.
+        source, self._resource_lowering = PydataIngress._convert_for_compilation(resource.data)
         declared = _declared_polars_schema(resource)
-        if declared:
-            casts = {
-                name: dt
-                for name, dt in declared.items()
-                if name in df.columns and df.schema[name] == pl.Null
-            }
-            if casts:
-                try:
-                    df = df.cast(casts)
-                except pl.exceptions.PolarsError as e:
-                    raise ResourceSchemaCastError(resource.name, casts) from e
-        return df.lazy()
+        if not declared:
+            return source
+        if isinstance(source, pa.Table):
+            if not any(
+                name in source.column_names and pa.types.is_null(source.schema.field(name).type)
+                for name in declared
+            ):
+                return source
+            # The cast target can be a Polars-only dtype (Enum), so it is applied on the Polars frame.
+            from mountainash.pydata.ingress.arrow_construction import polars_frame
+
+            source = polars_frame(source)
+        casts = {
+            name: dtype for name, dtype in declared.items()
+            if name in source.columns and source.schema[name] == pl.Null
+        }
+        if casts:
+            try:
+                source = source.cast(casts)
+            except pl.exceptions.PolarsError as e:
+                raise ResourceSchemaCastError(resource.name, casts) from e
+        return source
+
+    def _read_inline(self, resource: Any) -> pl.LazyFrame:
+        source = self._read_inline_source(resource)
+        if not isinstance(source, pl.DataFrame):
+            from mountainash.pydata.ingress.arrow_construction import polars_frame
+
+            source = polars_frame(source)
+        return source.lazy()
+
+    def _read_inline_arrow(self, resource: Any) -> Any:
+        """Inline data for a destination that is not Polars: an Arrow table.
+
+        A frame holding Object columns goes through the Polars family export, which refuses it.
+        """
+        import pyarrow as pa
+
+        source = self._read_inline_source(resource)
+        if isinstance(source, pa.Table):
+            return source
+        from mountainash.core.constants import CONST_BACKEND
+        from mountainash.relations.core.execution.location import ExecutionLocation
+        from mountainash.relations.core.materialization import ExecutionForm
+        from mountainash.relations.core.relation_protocols.relsys_base import get_relation_system
+
+        location = ExecutionLocation(CONST_BACKEND.POLARS, "polars", ExecutionForm.EAGER, "bound")
+        return get_relation_system(CONST_BACKEND.POLARS)().export(source, source=location)
 
     def fetch_from_end(self, relation: pl.LazyFrame, count: int, /) -> pl.LazyFrame:
         return relation.tail(count)

@@ -10,6 +10,7 @@ from .base_pydata_ingress_handler import BasePydataIngressHandler
 
 if TYPE_CHECKING:
     from enum import Enum
+    import pyarrow as pa
     from mountainash.core.types import PolarsFrame
     from mountainash.typespec.spec import TableSchema
 
@@ -25,9 +26,9 @@ class PydataIngressFactory(BaseStrategyFactory[Any, BasePydataIngressHandler]):
                 *,
                 source_table_schema: Optional['TableSchema'] = None,
                 inline_conform: bool = True,
-    ) -> PolarsFrame:
+    ) -> "pa.Table | PolarsFrame":
         """
-        Convert Python data structure to Polars DataFrame.
+        Convert Python data structure to Arrow (or a native frame).
 
         This is the main public interface for data conversion.
 
@@ -38,16 +39,18 @@ class PydataIngressFactory(BaseStrategyFactory[Any, BasePydataIngressHandler]):
             inline_conform: Apply target conversions, independently of source typing.
 
         Returns:
-            pl.DataFrame: Converted DataFrame
+            Arrow table for Python values; a Polars frame for native Series dictionaries, native
+            frames and any column holding Arrow-unrepresentable objects.
 
         Raises:
+            PydataConstructionError: If a column cannot be held exactly (a ``ValueError``).
             ValueError: If no suitable strategy is found or conversion fails
 
         Example:
             # >>> factory = PydataConverterFactory()
-            >>> df = PydataConverter.convert([{"id": 1, "name": "Alice"}])
-            >>> isinstance(df, pl.DataFrame)
-            True
+            >>> table = PydataIngressFactory.convert([{"id": 1, "name": "Alice"}])
+            >>> table.column_names
+            ['id', 'name']
         """
         strategy = cls.get_strategy(data)
         return strategy.convert(

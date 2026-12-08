@@ -305,10 +305,12 @@ class MountainashNarwhalsExtensionRelationSystem(
         dialect = resource.to_dialect()
         if resource.data is not None:
             reader = MountainashPolarsExtensionRelationSystem()
+            if location is not None:
+                arrow = reader._read_inline_arrow(resource)
+                self._resource_lowering = reader._resource_lowering
+                return self._import_resource(arrow, location)
             lf = reader._read_inline(resource)
             self._resource_lowering = reader._resource_lowering
-            if location is not None:
-                return self._import_resource(lf.collect().to_arrow(), location)
             return nw.from_native(lf)  # stays lazy
 
         from mountainash.relations.backends.relation_systems import resource_files as rf

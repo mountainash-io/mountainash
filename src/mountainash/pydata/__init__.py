@@ -4,13 +4,13 @@ mountainash-pydata: Python Data Conversion for DataFrames
 This package provides bidirectional conversion between Python data structures
 and DataFrames:
 
-- **Ingress**: Python data (dataclass, Pydantic, dict, list) → Polars DataFrame
+- **Ingress**: Python data (dataclass, Pydantic, dict, list) → Arrow table
 - **Egress**: DataFrame → Python data (dataclass, Pydantic, dict, list)
 
 Example:
     from mountainash.pydata import constants
 
-    # Ingress: Python → DataFrame
+    # Ingress: Python → Arrow
     from mountainash.pydata.ingress.pydata_ingress_factory import PydataIngressFactory
 
     # Egress: DataFrame → Python

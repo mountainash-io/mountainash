@@ -1,4 +1,4 @@
-"""Tests for all 10 pydata ingress handlers via PydataIngress.convert()."""
+"""Every ingress handler through ``PydataIngress.convert``: Arrow for Python values, native for native input."""
 from __future__ import annotations
 
 from collections import namedtuple
@@ -8,6 +8,7 @@ from typing import Any
 
 import pandas as pd
 import polars as pl
+import pyarrow as pa
 import pytest
 from pydantic import BaseModel
 
@@ -15,10 +16,6 @@ from mountainash.pydata.ingress.pydata_ingress import PydataIngress
 from mountainash.pydata.ingress.pydata_ingress_factory import PydataIngressFactory
 from mountainash.typespec.spec import FieldDefinition, TableSchema
 from mountainash.typespec.universal_types import UniversalType
-
-# ---------------------------------------------------------------------------
-# Inline test types (conftest types available as fixtures but not importable)
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -41,213 +38,86 @@ SAMPLE_DICTS = [
     {"name": "Bob", "age": 25, "score": 2.0},
     {"name": "Charlie", "age": 35, "score": 3.0},
 ]
-
 SAMPLE_DICT_OF_LISTS = {
     "name": ["Alice", "Bob", "Charlie"],
     "age": [30, 25, 35],
     "score": [1.5, 2.0, 3.0],
 }
+PEOPLE = [{"name": "Alice", "age": 30, "score": 1.5}, {"name": "Bob", "age": 25, "score": 2.0}]
+PEOPLE_SCHEMA = pa.schema([("name", pa.string()), ("age", pa.int64()), ("score", pa.float64())])
 
 
-# ---------------------------------------------------------------------------
-# TestIngressFromPylist
-# ---------------------------------------------------------------------------
+class TestPythonShapesMaterializeToArrow:
+    @pytest.mark.parametrize("data, expected", [
+        pytest.param(SAMPLE_DICTS, SAMPLE_DICTS, id="list-of-dicts"),
+        pytest.param(SAMPLE_DICT_OF_LISTS, SAMPLE_DICTS, id="dict-of-lists"),
+        pytest.param([Person("Alice", 30, 1.5), Person("Bob", 25, 2.0)], PEOPLE, id="dataclasses"),
+        pytest.param(Person("Alice", 30, 1.5), PEOPLE[:1], id="dataclass"),
+        pytest.param([PersonModel(name="Alice", age=30, score=1.5), PersonModel(name="Bob", age=25, score=2.0)],
+                     PEOPLE, id="pydantics"),
+        pytest.param(PersonModel(name="Alice", age=30, score=1.5), PEOPLE[:1], id="pydantic"),
+        pytest.param([Row("Alice", 30, 1.5), Row("Bob", 25, 2.0)], PEOPLE, id="namedtuples"),
+        pytest.param(Row("Alice", 30, 1.5), PEOPLE[:1], id="namedtuple"),
+    ])
+    def test_named_shapes(self, data, expected):
+        result = PydataIngress.convert(data)
+        assert isinstance(result, pa.Table)
+        assert result.to_pylist() == expected
+        if len(expected) == 2:
+            assert result.schema == PEOPLE_SCHEMA
 
+    def test_plain_tuples_get_positional_names(self):
+        assert PydataIngress.convert([(1, "a"), (2, "b")]).to_pylist() == [
+            {"col_0": 1, "col_1": "a"}, {"col_0": 2, "col_1": "b"},
+        ]
+        assert PydataIngress.convert((1, "a")).to_pylist() == [{"col_0": 1, "col_1": "a"}]
 
-class TestIngressFromPylist:
-    def test_basic_list_of_dicts(self):
-        df = PydataIngress.convert(SAMPLE_DICTS)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape == (3, 3)
-        assert set(df.columns) == {"name", "age", "score"}
+    def test_indexed_data_carries_its_index_as_trailing_columns(self):
+        data = {"group_a": [{"x": 1}, {"x": 2}], "group_b": [{"x": 3}]}
+        assert PydataIngress.convert(data).to_pylist() == [
+            {"x": 1, "index": "group_a"}, {"x": 2, "index": "group_a"}, {"x": 3, "index": "group_b"},
+        ]
+        composite = {("2024", "Q1"): [(1,), (2,)]}
+        assert PydataIngress.convert(composite).column_names == ["col_0", "index_0", "index_1"]
 
-    def test_correct_values(self):
-        df = PydataIngress.convert(SAMPLE_DICTS)
-        assert df["name"].to_list() == ["Alice", "Bob", "Charlie"]
-        assert df["age"].to_list() == [30, 25, 35]
+    @pytest.mark.parametrize("container", [list, tuple, set, frozenset])
+    def test_scalar_collections_are_one_value_column(self, container):
+        result = PydataIngress.convert(container([1, 2, 3]) if container is not tuple else [1, 2, 3])
+        assert result.column_names == ["value"]
+        assert sorted(result.column("value").to_pylist()) == [1, 2, 3]
+
+    def test_column_and_first_seen_key_order_are_preserved(self):
+        assert PydataIngress.convert({"c": [1, 2], "a": [3, 4], "b": [5, 6]}).column_names == ["c", "a", "b"]
+        assert PydataIngress.convert([{"b": 1}, {"a": 2, "b": 3}]).column_names == ["b", "a"]
 
     def test_none_values_become_null(self):
-        data = [{"a": 1, "b": None}, {"a": 2, "b": "x"}]
-        df = PydataIngress.convert(data)
-        assert df.shape == (2, 2)
-        assert df["b"][0] is None
-
-    def test_single_dict_in_list(self):
-        df = PydataIngress.convert([{"x": 42}])
-        assert df.shape == (1, 1)
-        assert df["x"][0] == 42
+        result = PydataIngress.convert([{"a": 1, "b": None}, {"a": 2, "b": "x"}])
+        assert result.column("b").to_pylist() == [None, "x"]
 
 
-# ---------------------------------------------------------------------------
-# TestIngressFromPydict
-# ---------------------------------------------------------------------------
+class TestNativeInputBypassesPythonConstruction:
+    def test_polars_series_dictionary_stays_a_native_frame(self):
+        result = PydataIngress.convert({"a": pl.Series([1, 2, 3]), "b": pl.Series(["x", "y", "z"])})
+        assert isinstance(result, pl.DataFrame)
+        assert result.to_dict(as_series=False) == {"a": [1, 2, 3], "b": ["x", "y", "z"]}
 
+    def test_pandas_series_dictionary_keeps_pandas_alignment(self):
+        result = PydataIngress.convert({"a": pd.Series([1, 2], index=[2, 3]), "b": pd.Series([5, 6], index=[3, 4])})
+        assert isinstance(result, pl.DataFrame)
+        assert result.to_dicts() == [{"a": 1.0, "b": None}, {"a": 2.0, "b": 5.0}, {"a": None, "b": 6.0}]
 
-class TestIngressFromPydict:
-    def test_basic_dict_of_lists(self):
-        df = PydataIngress.convert(SAMPLE_DICT_OF_LISTS)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape == (3, 3)
+    def test_an_object_series_keeps_its_exact_instance(self):
+        marker = object()
+        result = PydataIngress.convert({"o": pl.Series([marker], dtype=pl.Object), "n": pl.Series([1])})
+        assert isinstance(result, pl.DataFrame)
+        assert result["o"].to_list()[0] is marker
 
-    def test_column_order_preserved(self):
-        data = {"c": [1, 2], "a": [3, 4], "b": [5, 6]}
-        df = PydataIngress.convert(data)
-        assert df.columns == ["c", "a", "b"]
-
-
-# ---------------------------------------------------------------------------
-# TestIngressFromDataclass
-# ---------------------------------------------------------------------------
-
-
-class TestIngressFromDataclass:
-    def test_single_instance(self):
-        df = PydataIngress.convert(Person("Alice", 30, 1.5))
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape[0] >= 1
-        assert "name" in df.columns
-
-    def test_list_of_instances(self):
-        persons = [Person("Alice", 30, 1.5), Person("Bob", 25, 2.0)]
-        df = PydataIngress.convert(persons)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape == (2, 3)
-        assert df["name"].to_list() == ["Alice", "Bob"]
-        assert df["age"].to_list() == [30, 25]
-
-
-# ---------------------------------------------------------------------------
-# TestIngressFromPydantic
-# ---------------------------------------------------------------------------
-
-
-class TestIngressFromPydantic:
-    def test_single_instance(self):
-        df = PydataIngress.convert(PersonModel(name="Alice", age=30, score=1.5))
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape[0] >= 1
-
-    def test_list_of_instances(self):
-        persons = [
-            PersonModel(name="Alice", age=30, score=1.5),
-            PersonModel(name="Bob", age=25, score=2.0),
-        ]
-        df = PydataIngress.convert(persons)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape == (2, 3)
-        assert df["name"].to_list() == ["Alice", "Bob"]
-
-
-# ---------------------------------------------------------------------------
-# TestIngressFromNamedTuple
-# ---------------------------------------------------------------------------
-
-
-class TestIngressFromNamedTuple:
-    def test_single_instance(self):
-        df = PydataIngress.convert(Row("Alice", 30, 1.5))
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape[0] >= 1
-
-    def test_list_of_instances(self):
-        rows = [Row("Alice", 30, 1.5), Row("Bob", 25, 2.0)]
-        df = PydataIngress.convert(rows)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape == (2, 3)
-
-    def test_field_names_become_columns(self):
-        rows = [Row("Alice", 30, 1.5), Row("Bob", 25, 2.0)]
-        df = PydataIngress.convert(rows)
-        assert set(df.columns) == {"name", "age", "score"}
-
-
-# ---------------------------------------------------------------------------
-# TestIngressFromTuple
-# ---------------------------------------------------------------------------
-
-
-class TestIngressFromTuple:
-    def test_list_of_plain_tuples(self):
-        data = [(1, "a"), (2, "b"), (3, "c")]
-        df = PydataIngress.convert(data)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape == (3, 2)
-
-
-# ---------------------------------------------------------------------------
-# TestIngressFromSeriesDict
-# ---------------------------------------------------------------------------
-
-
-class TestIngressFromSeriesDict:
-    def test_polars_series_dict(self):
-        data = {
-            "a": pl.Series([1, 2, 3]),
-            "b": pl.Series(["x", "y", "z"]),
-        }
-        df = PydataIngress.convert(data)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape == (3, 2)
-        assert set(df.columns) == {"a", "b"}
-
-    def test_pandas_series_dict(self):
-        data = {
-            "a": pd.Series([1, 2, 3]),
-            "b": pd.Series(["x", "y", "z"]),
-        }
-        df = PydataIngress.convert(data)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape == (3, 2)
-        assert set(df.columns) == {"a", "b"}
-
-
-# ---------------------------------------------------------------------------
-# TestIngressFromIndexedData
-# ---------------------------------------------------------------------------
-
-
-class TestIngressFromIndexedData:
-    def test_basic_indexed_data(self):
-        data = {
-            "group_a": [{"x": 1}, {"x": 2}],
-            "group_b": [{"x": 3}],
-        }
-        df = PydataIngress.convert(data)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape[0] == 3
-
-
-# ---------------------------------------------------------------------------
-# TestIngressFromCollection
-# ---------------------------------------------------------------------------
-
-
-class TestIngressFromCollection:
-    def test_list_of_scalars(self):
-        data = [1, 2, 3]
-        df = PydataIngress.convert(data)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape[0] == 3
-
-    def test_set_of_strings(self):
-        data = {"a", "b", "c"}
-        df = PydataIngress.convert(data)
-        assert isinstance(df, pl.DataFrame)
-        assert df.shape[0] == 3
-
-
-# ---------------------------------------------------------------------------
-# TestIngressFromDefault
-# ---------------------------------------------------------------------------
-
-
-class TestIngressFromDefault:
-    def test_polars_dataframe_falls_back_to_default(self):
-        # A pl.DataFrame is not explicitly handled by any specific ingress type,
-        # so it routes to the UNKNOWN/default strategy
-        df_input = pl.DataFrame(SAMPLE_DICT_OF_LISTS)
-        strategy = PydataIngressFactory.get_strategy(df_input)
-        assert strategy is not None
+    def test_a_polars_frame_routes_to_the_default_handler_and_stays_native(self):
+        frame = pl.DataFrame(SAMPLE_DICT_OF_LISTS)
+        assert PydataIngressFactory.get_strategy(frame) is not None
+        result = PydataIngress.convert(frame)
+        assert isinstance(result, pl.DataFrame)
+        assert result.equals(frame)
 
 
 @dataclass
@@ -280,20 +150,20 @@ class TestDeclaredIngress:
         rows = [model(amount=1.5, source_text=None) for _ in range(108)]
         rows.append(model(amount=None, source_text=late_text))
         result = PydataIngress.convert(rows)
-        assert result.schema == {"amount": pl.Float64, "source_text": pl.String}
-        assert result.to_dicts() == [
-            {"amount": 1.5, "source_text": None}
-        ] * 108 + [{"amount": None, "source_text": late_text}]
+        assert result.schema == pa.schema([("amount", pa.float64()), ("source_text", pa.string())])
+        assert result.to_pylist() == [{"amount": 1.5, "source_text": None}] * 108 + [
+            {"amount": None, "source_text": late_text}
+        ]
 
     def test_explicit_source_precedence_is_per_column(self):
         rows = [AnnotatedSource(None, None, 7)] * 100
         rows.append(AnnotatedSource("00123", "N/A", 8))
         source = TableSchema(fields={"code": FieldDefinition(type=UniversalType.STRING)})
         result = PydataIngress.convert(rows, source_table_schema=source)
-        assert result.schema == {"code": pl.String, "label": pl.String, "inferred": pl.Int64}
-        assert result.to_dicts() == [
-            {"code": None, "label": None, "inferred": 7}
-        ] * 100 + [{"code": "00123", "label": "N/A", "inferred": 8}]
+        assert result.schema == pa.schema([("code", pa.string()), ("label", pa.string()), ("inferred", pa.int64())])
+        assert result.to_pylist() == [{"code": None, "label": None, "inferred": 7}] * 100 + [
+            {"code": "00123", "label": "N/A", "inferred": 8}
+        ]
 
     def test_any_source_falls_through_to_model_and_value_evidence(self):
         source = TableSchema(fields={
@@ -301,13 +171,13 @@ class TestDeclaredIngress:
             "inferred": FieldDefinition(type=UniversalType.ANY),
         })
         result = PydataIngress.convert([AnnotatedSource(42, None, 7)], source_table_schema=source)
-        assert result.schema == {"code": pl.Int64, "label": pl.String, "inferred": pl.Int64}
-        assert result.to_dicts() == [{"code": 42, "label": None, "inferred": 7}]
+        assert result.schema == pa.schema([("code", pa.int64()), ("label", pa.string()), ("inferred", pa.int64())])
+        assert result.to_pylist() == [{"code": 42, "label": None, "inferred": 7}]
 
-    def test_multi_type_model_union_leaves_native_inference(self):
+    def test_multi_type_model_union_leaves_value_inference(self):
         result = PydataIngress.convert([MixedSource("00123"), MixedSource(None)])
-        assert result.schema == {"value": pl.String}
-        assert result.to_dicts() == [{"value": "00123"}, {"value": None}]
+        assert result.schema == pa.schema([("value", pa.string())])
+        assert result.to_pylist() == [{"value": "00123"}, {"value": None}]
 
     @pytest.mark.parametrize("columnar", [False, True])
     @pytest.mark.parametrize("inline", [False, True])
@@ -315,47 +185,41 @@ class TestDeclaredIngress:
         values = [None] * 100 + ["2026-10-12"]
         data = {"raw": values} if columnar else [{"raw": value} for value in values]
         source = TableSchema(fields={"raw": FieldDefinition(type=UniversalType.STRING)})
-        target = TableSchema(fields={
-            "day": FieldDefinition(rename_from="raw", type=UniversalType.DATE)
-        })
+        target = TableSchema(fields={"day": FieldDefinition(rename_from="raw", type=UniversalType.DATE)})
         result = PydataIngress.convert(
             data, table_schema=target, source_table_schema=source, inline_conform=inline,
         )
         if inline:
-            assert result["day"].dtype == pl.Date
-            assert result["day"].to_list() == [None] * 100 + [date(2026, 10, 12)]
+            assert result.schema == pa.schema([("day", pa.date32())])
+            assert result.column("day").to_pylist() == [None] * 100 + [date(2026, 10, 12)]
         else:
-            assert result.schema == {"raw": pl.String}
-            assert result.to_dicts() == [{"raw": value} for value in values]
+            assert result.schema == pa.schema([("raw", pa.string())])
+            assert result.to_pylist() == [{"raw": value} for value in values]
 
     def test_target_does_not_supply_source_evidence(self):
         target = TableSchema(fields={"x": FieldDefinition(type=UniversalType.DATE)})
         rows = [{"x": None}] * 101
         result = PydataIngress.convert(rows, table_schema=target, inline_conform=False)
-        assert result.schema == {"x": pl.Null}
-        assert result.to_dicts() == rows
+        assert result.schema == pa.schema([("x", pa.null())])
+        assert result.to_pylist() == rows
 
     def test_source_names_do_not_apply_target_transforms_or_drop_columns(self):
         source = TableSchema(fields={
             "renamed": FieldDefinition(rename_from="raw", type=UniversalType.STRING, null_fill="filled")
         })
         result = PydataIngress.convert([{"other": 7, "raw": None}], source_table_schema=source)
-        assert result.schema == {"other": pl.Int64, "raw": pl.String}
-        assert result.to_dicts() == [{"other": 7, "raw": None}]
+        assert result.schema == pa.schema([("other", pa.int64()), ("raw", pa.string())])
+        assert result.to_pylist() == [{"other": 7, "raw": None}]
 
     def test_source_alias_cannot_replace_another_model_column_dtype(self):
-        source = TableSchema(fields={
-            "code": FieldDefinition(rename_from="label", type=UniversalType.STRING)
-        })
+        source = TableSchema(fields={"code": FieldDefinition(rename_from="label", type=UniversalType.STRING)})
         result = PydataIngress.convert([AnnotatedSource(42, "00123", 7)], source_table_schema=source)
-        assert result.schema == {"code": pl.Int64, "label": pl.String, "inferred": pl.Int64}
-        assert result.to_dicts() == [{"code": 42, "label": "00123", "inferred": 7}]
+        assert result.schema == pa.schema([("code", pa.int64()), ("label", pa.string()), ("inferred", pa.int64())])
+        assert result.to_pylist() == [{"code": 42, "label": "00123", "inferred": 7}]
 
     @pytest.mark.parametrize("series_type", [pl.Series, pd.Series])
     def test_explicit_native_refinement_overrides_series_type(self, series_type):
-        source = TableSchema(fields={
-            "x": FieldDefinition(type=UniversalType.ANY, backend_type="Int8")
-        })
+        source = TableSchema(fields={"x": FieldDefinition(type=UniversalType.ANY, backend_type="Int8")})
         result = PydataIngress.convert({"x": series_type([1, 2])}, source_table_schema=source)
         assert result.schema == {"x": pl.Int8}
         assert result.to_dicts() == [{"x": 1}, {"x": 2}]

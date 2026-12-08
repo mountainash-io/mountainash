@@ -3,12 +3,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Optional
 import logging
 
-# Runtime imports for actual functionality
-from mountainash.core.lazy_imports import import_polars
-
-
 if TYPE_CHECKING:
     from mountainash.typespec.spec import TableSchema
+    import pyarrow as pa
     from mountainash.core.types import PolarsFrame
 
 from mountainash.core.lowering_reuse import REPEATABLE, declare_lowering
@@ -83,9 +80,9 @@ class IngressFromCollection(BasePydataIngressHandler):
                 table_schema: Optional['TableSchema'] = None,
                 column_name: Optional[str] = None, *,
                 source_table_schema: Optional['TableSchema'] = None,
-                inline_conform: bool = True) -> PolarsFrame:
+                inline_conform: bool = True) -> "pa.Table | PolarsFrame":
         """
-        Convert basic container (list/set/frozenset) to single-column Polars DataFrame.
+        Convert basic container (list/set/frozenset) to a single-column Arrow table.
 
         Args:
             data: List, set, or frozenset of scalar values
@@ -95,10 +92,9 @@ class IngressFromCollection(BasePydataIngressHandler):
             inline_conform: Whether to apply table_schema after construction.
 
         Returns:
-            pl.DataFrame: Single-column DataFrame
+            Arrow table; a Polars frame only when a column holds Arrow-unrepresentable objects
 
         Raises:
-            ImportError: If polars is not available
             ValueError: If data format is invalid
 
         Examples:
@@ -112,11 +108,10 @@ class IngressFromCollection(BasePydataIngressHandler):
             >>> df = DataframeFromContainer.convert(data, column_name='fruit')
             >>> # Columns: ['fruit']
         """
-        from .custom_type_helpers import _source_schema_overrides
-        schema_overrides = _source_schema_overrides(source_table_schema)
-        pl = import_polars()
-        if pl is None:
-            raise ImportError("polars is required for this operation")
+        from .arrow_construction import build_table
+        from .custom_type_helpers import _declared_arrow_types, ingest_columns
+
+        declared, fallback = _declared_arrow_types(source_table_schema)
 
         # Validate input type
         if not isinstance(data, (list, set, frozenset)):
@@ -139,7 +134,7 @@ class IngressFromCollection(BasePydataIngressHandler):
         # a 'value' column (right for a *populated* scalar collection) is wrong
         # for an empty one. See specs/2026-06-20-empty-resource-schema-loss-design.md.
         if not data_list:
-            return pl.DataFrame()
+            return build_table({}, 0, declared, fallback)
 
         # Validate items are scalars
         for idx, item in enumerate(data_list):
@@ -165,13 +160,8 @@ class IngressFromCollection(BasePydataIngressHandler):
                     f"Container has tuple items at index {idx}. Use TUPLE converter instead."
                 )
 
-        # Create single-column DataFrame
-        df = pl.DataFrame({column_name: data_list}, schema_overrides=schema_overrides)
-
-        # Apply column transformations if provided
-        if table_schema is not None and inline_conform:
-            from .custom_type_helpers import apply_hybrid_conversion_to_dataframe
-            df = apply_hybrid_conversion_to_dataframe(df, table_schema)
-
-        return df
+        return ingest_columns(
+            {column_name: data_list}, len(data_list), table_schema,
+            declared=declared, fallback=fallback, inline_conform=inline_conform,
+        )
 declare_lowering(IngressFromCollection.convert.__func__, REPEATABLE)

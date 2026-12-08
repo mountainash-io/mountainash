@@ -4,11 +4,9 @@ from dataclasses import is_dataclass, fields
 from typing import TYPE_CHECKING, Any, Optional
 import logging
 
-# Runtime imports for actual functionality
-from mountainash.core.lazy_imports import import_polars
-
 if TYPE_CHECKING:
     from mountainash.typespec.spec import TableSchema
+    import pyarrow as pa
     from mountainash.core.types import PolarsFrame
 
 from mountainash.core.lowering_reuse import OCCURRENCE, declare_lowering
@@ -34,15 +32,12 @@ class DataframeFromDataclass(BasePydataIngressHandler):
                 *,
                 source_table_schema: Optional['TableSchema'] = None,
                 inline_conform: bool = True,
-    ) -> PolarsFrame:
+    ) -> "pa.Table | PolarsFrame":
         """
-        Convert dataclass instance(s) to Polars DataFrame.
+        Convert dataclass instance(s) to an Arrow table.
 
-        Uses HYBRID STRATEGY for optimal performance:
-        - Custom converters: Apply at EDGES (Python layer, before DataFrame)
-        - Native conversions: Apply in CENTER (DataFrame layer, vectorized)
-
-        This is ~10x faster than applying custom conversions in DataFrame!
+        Python-only custom converters run on the raw values; everything else is the
+        shared ``Relation.conform``.
 
         Args:
             data: Single dataclass instance or list of dataclass instances
@@ -51,12 +46,8 @@ class DataframeFromDataclass(BasePydataIngressHandler):
             inline_conform: Apply table_schema conversions after source extraction.
 
         Returns:
-            Polars DataFrame with hybrid conversions applied
+            Arrow table; a Polars frame only when a column holds Arrow-unrepresentable objects
         """
-        pl = import_polars()
-        if pl is None:
-            raise ImportError("polars is required for this operation")
-
         # Convert to list of dicts
         if isinstance(data, list):
             data_dicts = [
@@ -69,15 +60,14 @@ class DataframeFromDataclass(BasePydataIngressHandler):
             }]
 
         from mountainash.typespec.extraction import extract_from_dataclass
-        from .custom_type_helpers import _source_schema_overrides, apply_hybrid_conversion
+        from .arrow_construction import rows_to_columns
+        from .custom_type_helpers import _declared_arrow_types, ingest_columns
 
         model_type = type(data[0]) if isinstance(data, list) and data else type(data)
         model_schema = extract_from_dataclass(model_type) if data_dicts else None
-        overrides = _source_schema_overrides(source_table_schema, model_table_schema=model_schema)
-        df = apply_hybrid_conversion(
-            data_dicts, table_schema, schema_overrides=overrides,
-            inline_conform=inline_conform,
+        declared, fallback = _declared_arrow_types(source_table_schema, model_table_schema=model_schema)
+        columns, count = rows_to_columns(data_dicts)
+        return ingest_columns(
+            columns, count, table_schema, declared=declared, fallback=fallback, inline_conform=inline_conform,
         )
-
-        return df
 declare_lowering(DataframeFromDataclass.convert.__func__, OCCURRENCE)

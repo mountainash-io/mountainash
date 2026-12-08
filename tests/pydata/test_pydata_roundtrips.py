@@ -70,7 +70,7 @@ SAMPLE_DICTS = [
 class TestRoundTripDictOfLists:
     def test_dict_of_lists_roundtrip(self):
         """Dict of lists → DataFrame → dict of lists matches original."""
-        df = PydataIngress.convert(SAMPLE_DICT_OF_LISTS)
+        df = pl.from_arrow(PydataIngress.convert(SAMPLE_DICT_OF_LISTS))
         result = EgressFromPolars._to_dictionary_of_lists(df)
         assert result["name"] == SAMPLE_DICT_OF_LISTS["name"]
         assert result["age"] == SAMPLE_DICT_OF_LISTS["age"]
@@ -85,7 +85,7 @@ class TestRoundTripDictOfLists:
 class TestRoundTripListOfDicts:
     def test_list_of_dicts_roundtrip(self):
         """List of dicts → DataFrame → list of dicts, first row name matches."""
-        df = PydataIngress.convert(SAMPLE_DICTS)
+        df = pl.from_arrow(PydataIngress.convert(SAMPLE_DICTS))
         result = EgressFromPolars._to_list_of_dictionaries(df)
         assert isinstance(result, list)
         assert len(result) == 2
@@ -93,7 +93,7 @@ class TestRoundTripListOfDicts:
 
     def test_list_of_dicts_roundtrip_full(self):
         """All values preserved after round-trip."""
-        df = PydataIngress.convert(SAMPLE_DICTS)
+        df = pl.from_arrow(PydataIngress.convert(SAMPLE_DICTS))
         result = EgressFromPolars._to_list_of_dictionaries(df)
         assert result[0] == {"name": "Alice", "age": 30, "score": 1.5}
         assert result[1] == {"name": "Bob", "age": 25, "score": 2.0}
@@ -109,7 +109,7 @@ class TestRoundTripDataclass:
         """Dataclass → DataFrame → list of dataclasses, field values match."""
         person1 = SamplePerson(name="Alice", age=30, score=1.5)
         person2 = SamplePerson(name="Bob", age=25, score=2.0)
-        df = PydataIngress.convert([person1, person2])
+        df = pl.from_arrow(PydataIngress.convert([person1, person2]))
         result = EgressFromPolars._to_list_of_dataclasses(df, SamplePerson)
         assert isinstance(result, list)
         assert len(result) == 2
@@ -129,7 +129,7 @@ class TestRoundTripPydantic:
         """Pydantic model → DataFrame → list of pydantic models, field values match."""
         record1 = SamplePersonModel(name="Alice", age=30, score=1.5)
         record2 = SamplePersonModel(name="Bob", age=25, score=2.0)
-        df = PydataIngress.convert([record1, record2])
+        df = pl.from_arrow(PydataIngress.convert([record1, record2]))
         result = EgressFromPolars._to_list_of_pydantic(df, SamplePersonModel)
         assert isinstance(result, list)
         assert len(result) == 2
@@ -147,7 +147,7 @@ class TestRoundTripNamedTuples:
         """Named tuples → DataFrame → list of named tuples, field values match."""
         nt1 = SampleNamedTuple(name="Alice", age=30, score=1.5)
         nt2 = SampleNamedTuple(name="Bob", age=25, score=2.0)
-        df = PydataIngress.convert([nt1, nt2])
+        df = pl.from_arrow(PydataIngress.convert([nt1, nt2]))
         result = EgressFromPolars._to_list_of_named_tuples(df)
         assert isinstance(result, list)
         assert len(result) == 2
@@ -167,7 +167,7 @@ class TestRoundTripPlainTuples:
     def test_plain_tuples_roundtrip(self):
         """List of tuples → DataFrame → list of tuples, length matches."""
         data = [(1, "a"), (2, "b")]
-        df = PydataIngress.convert(data)
+        df = pl.from_arrow(PydataIngress.convert(data))
         result = EgressFromPolars._to_list_of_tuples(df)
         assert isinstance(result, list)
         assert len(result) == 2
@@ -175,7 +175,7 @@ class TestRoundTripPlainTuples:
     def test_plain_tuples_values(self):
         """Plain tuple round-trip preserves values."""
         data = [(1, "a"), (2, "b")]
-        df = PydataIngress.convert(data)
+        df = pl.from_arrow(PydataIngress.convert(data))
         result = EgressFromPolars._to_list_of_tuples(df)
         # Values are accessible by index
         assert result[0][0] == 1
@@ -192,7 +192,7 @@ class TestRoundTripCollection:
     def test_collection_roundtrip(self):
         """List of scalars → single-column DataFrame → list matches original."""
         data = [10, 20, 30]
-        df = PydataIngress.convert(data)
+        df = pl.from_arrow(PydataIngress.convert(data))
         assert isinstance(df, pl.DataFrame)
         assert df.shape == (3, 1)
         # First (and only) column
@@ -202,6 +202,6 @@ class TestRoundTripCollection:
     def test_collection_string_values(self):
         """Collection of strings round-trips correctly."""
         data = ["alpha", "beta", "gamma"]
-        df = PydataIngress.convert(data)
+        df = pl.from_arrow(PydataIngress.convert(data))
         col_values = df[df.columns[0]].to_list()
         assert col_values == data

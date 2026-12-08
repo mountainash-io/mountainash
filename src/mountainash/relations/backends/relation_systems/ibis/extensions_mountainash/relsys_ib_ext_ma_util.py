@@ -244,9 +244,8 @@ class MountainashIbisExtensionRelationSystem(MountainashExtensionRelationSystemP
                 MountainashPolarsExtensionRelationSystem,
             )
             reader = MountainashPolarsExtensionRelationSystem()
-            lf = reader._read_inline(resource)
+            arrow = reader._read_inline_arrow(resource)
             self._resource_lowering = reader._resource_lowering
-            arrow = lf.collect().to_arrow()
             if location is None:
                 ensure_sqlite_nat_adapter()
                 return ibis.memtable(arrow)
