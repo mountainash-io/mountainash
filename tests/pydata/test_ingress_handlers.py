@@ -223,3 +223,33 @@ class TestDeclaredIngress:
         result = PydataIngress.convert({"x": series_type([1, 2])}, source_table_schema=source)
         assert result.schema == {"x": pl.Int8}
         assert result.to_dicts() == [{"x": 1}, {"x": 2}]
+
+
+class TestDefaultHandlerBuildsArrowForPythonValues:
+    def test_a_dictionary_of_scalars_is_one_arrow_row(self):
+        result = PydataIngress.convert({"a": 1, "b": "x"})
+        assert isinstance(result, pa.Table)
+        assert result.to_pylist() == [{"a": 1, "b": "x"}]
+
+    def test_numpy_arrays_are_arrow_with_their_widths(self):
+        import numpy as np
+
+        one = PydataIngress.convert(np.array([1, 2, 3], dtype=np.int32))
+        assert isinstance(one, pa.Table) and one.schema == pa.schema([("column_0", pa.int32())])
+        two = PydataIngress.convert(np.array([[1, 2], [3, 4]]))
+        assert isinstance(two, pa.Table) and two.column_names == ["column_0", "column_1"]
+        assert two.to_pylist() == [{"column_0": 1, "column_1": 2}, {"column_0": 3, "column_1": 4}]
+        named = PydataIngress.convert(np.array([(1, 2.5)], dtype=[("a", "i4"), ("b", "f8")]))
+        assert named.schema == pa.schema([("a", pa.int32()), ("b", pa.float64())])
+
+    @pytest.mark.parametrize("build", [
+        lambda: ({"a": x} for x in [1] * 200 + [2.5]),
+        lambda: ((x,) for x in [1] * 200 + [2.5]),
+        lambda: (x for x in [1] * 200 + [2.5]),
+        lambda: iter([1] * 200 + [2.5]),
+    ], ids=["dicts", "tuples", "scalars", "iterator"])
+    def test_a_late_float_in_a_generator_is_never_truncated(self, build):
+        result = PydataIngress.convert(build())
+        assert isinstance(result, pa.Table)
+        assert result.schema.types == [pa.float64()]
+        assert result.column(0).to_pylist()[-1] == 2.5

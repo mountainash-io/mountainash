@@ -30,6 +30,8 @@ _OFFSET_LIMIT = 2**31 - 1  # Arrow string/binary offsets are int32
 _INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
 _FLOAT_EXACT_INT = {16: 2**11, 32: 2**24, 64: 2**53}
 _UNIT_MICROSECONDS = {"s": 1_000_000, "ms": 1_000, "us": 1, "ns": 1}  # microseconds per declared unit step
+_EPOCH = _dt.datetime(1970, 1, 1)
+_NS_LIMIT_US = (2**63 - 1) // 1000  # microseconds an int64 of nanoseconds spans
 _ARROW_ERRORS = (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError, OverflowError)
 
 _EXACT_FAMILY: dict[type, str] = {
@@ -89,7 +91,7 @@ def _error(column: str, value: Any, row: int | None, why: str) -> PydataConstruc
 class _Checks:
     """What a declared type needs verified while its values are scanned (no later pass)."""
 
-    __slots__ = ("allowed", "int_target", "int_range", "float_bits", "unit", "decimal")
+    __slots__ = ("allowed", "int_target", "int_range", "float_bits", "unit", "unit_name", "decimal", "fixed_bytes")
 
     def __init__(self, declared: pa.DataType | None) -> None:
         kinds = pa.types
@@ -100,20 +102,22 @@ class _Checks:
             bits = declared.bit_width
             self.int_range = (0, 2**bits - 1) if kinds.is_unsigned_integer(declared) else (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1)
         self.float_bits = declared.bit_width if declared is not None and kinds.is_floating(declared) else None
-        self.unit = None
+        self.unit = self.unit_name = None
         if declared is not None and (kinds.is_timestamp(declared) or kinds.is_time(declared) or kinds.is_duration(declared)):
-            self.unit = _UNIT_MICROSECONDS[declared.unit]
+            self.unit, self.unit_name = _UNIT_MICROSECONDS[declared.unit], declared.unit
+        self.fixed_bytes = declared.byte_width if declared is not None and kinds.is_fixed_size_binary(declared) else None
         self.decimal = declared if declared is not None and kinds.is_decimal(declared) else None
 
     def any(self) -> bool:
-        return self.int_target or self.float_bits is not None or self.unit is not None or self.decimal is not None
+        return (self.int_target or self.float_bits is not None or self.unit is not None
+                or self.decimal is not None or self.fixed_bytes is not None)
 
 
 class _Scan:
     """Everything one pass over a column learns (and, for declared types, verifies and rewrites)."""
 
-    __slots__ = ("first", "kind", "native", "numpy", "hi", "hi_row", "lo", "lo_row", "big_row", "wide_row",
-                 "over_row", "size", "whole", "scale", "zones", "enum", "values")
+    __slots__ = ("first", "kind", "native", "numpy", "hi", "lo", "big_row", "wide_row",
+                 "size", "whole", "scale", "zones", "enum", "values")
 
     def __init__(self, values: Sequence[Any]) -> None:
         self.first: dict[str, int] = {}        # family -> first row (top-level position)
@@ -121,10 +125,8 @@ class _Scan:
         self.native: set[str] = set()          # families seen as plain Python values
         self.numpy: dict[str, dict[Any, int]] = {}  # family -> numpy dtypes seen
         self.hi = self.lo = 0                  # extreme ints
-        self.hi_row = self.lo_row = 0
         self.big_row: int | None = None        # first int outside int64
         self.wide_row: int | None = None       # first int beyond 2^53
-        self.over_row: int | None = None       # first int beyond the declared float's exact range
         self.size = 0                          # UTF-8 bytes of text / bytes length
         self.whole, self.scale = 0, 0          # Decimal digits left / right of the point
         self.zones: dict[Any, tuple[int, Any]] = {}  # zone identity -> (first row, value)
@@ -167,16 +169,23 @@ def _scan(name: str, values: Sequence[Any], rows: Sequence[int] | None, declared
         if family == "int":
             number = int(value)
             if number > s.hi:
-                s.hi, s.hi_row = number, row
+                s.hi = number
             elif number < s.lo:
-                s.lo, s.lo_row = number, row
+                s.lo = number
             if s.big_row is None and not _INT64_MIN <= number <= _INT64_MAX:
                 s.big_row = row
             if s.wide_row is None and abs(number) > 2**53:
                 s.wide_row = row
             if verify:
-                _check_int(name, s, checks, value, number, row)
+                _check_int(name, checks, value, number, row)
         elif family == "float":
+            if is_numpy and value.dtype.itemsize > 8:  # extended precision: Arrow has no such float; a double must hold it
+                narrowed = float(value)
+                if narrowed == narrowed and narrowed != value:
+                    raise _error(name, value, row, "the extended-precision float is not exact as a double")
+                if out is None:
+                    out = list(values)
+                out[i] = value = narrowed
             if verify:
                 if checks.int_target:
                     out = _integral_float(name, checks, values, out, i, value, row)
@@ -191,6 +200,8 @@ def _scan(name: str, values: Sequence[Any], rows: Sequence[int] | None, declared
             s.size += len(value) if value.isascii() else len(value.encode())
         elif family == "bytes":
             s.size += len(value)
+            if checks.fixed_bytes is not None and len(value) != checks.fixed_bytes:
+                raise _error(name, value, row, f"the value has {len(value)} bytes; the declared type holds {checks.fixed_bytes}")
         elif family == "decimal":
             _, digits, exponent = value.as_tuple()
             if not isinstance(exponent, int):
@@ -205,19 +216,21 @@ def _scan(name: str, values: Sequence[Any], rows: Sequence[int] | None, declared
             zone = getattr(value.tzinfo, "key", None) or getattr(value.tzinfo, "zone", None)
             s.zones.setdefault(zone if zone is not None else value.utcoffset(), (row, value))
         if checks.unit is not None and family in ("datetime", "datetime_aware", "time", "duration"):
-            _check_unit(name, checks.unit, family, value, row)
+            _check_unit(name, checks, family, value, row)
     if out is not None:
         s.values = out
     return s
 
 
-def _check_int(name: str, s: _Scan, checks: _Checks, value: Any, number: int, row: int) -> None:
+def _check_int(name: str, checks: _Checks, value: Any, number: int, row: int) -> None:
     if checks.int_range is not None and not checks.int_range[0] <= number <= checks.int_range[1]:
         raise _error(name, value, row, "the int is outside the declared integer type")
     if checks.float_bits is not None:
         limit = _FLOAT_EXACT_INT[max(checks.float_bits, 16)]
         if abs(number) > limit:
             raise _error(name, value, row, f"the int is not exact in a {checks.float_bits}-bit float")
+    if checks.decimal is not None and len(str(abs(number))) > checks.decimal.precision - checks.decimal.scale:
+        raise _error(name, value, row, f"the int does not fit {checks.decimal} exactly")
 
 
 def _integral_float(name: str, checks: _Checks, values: Sequence[Any], out: list[Any] | None, i: int,
@@ -248,11 +261,20 @@ def _check_narrow_float(name: str, bits: int, value: Any, row: int) -> None:
         raise _error(name, value, row, f"a float is not exact in {bits} bits")
 
 
-def _check_unit(name: str, step: int, family: str, value: Any, row: int) -> None:
-    """A declared temporal unit coarser than microseconds must not drop sub-unit precision."""
+def _check_unit(name: str, checks: _Checks, family: str, value: Any, row: int) -> None:
+    """A declared temporal unit must neither drop sub-unit precision nor overflow int64."""
     micro = value.microseconds if family == "duration" else value.microsecond
-    if micro % step:
+    if micro % checks.unit:
         raise _error(name, value, row, "the value has finer precision than the declared temporal unit")
+    if checks.unit_name == "ns" and family in ("datetime", "datetime_aware", "duration"):
+        try:
+            delta = value if family == "duration" else (
+                value.astimezone(_dt.timezone.utc).replace(tzinfo=None) if family == "datetime_aware" else value
+            ) - _EPOCH
+        except OverflowError:
+            delta = None
+        if delta is None or abs((delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds) > _NS_LIMIT_US:
+            raise _error(name, value, row, "the value is outside the range of a nanosecond type")
 
 
 def _mix(name: str, s: _Scan, why: str) -> PydataConstructionError:
@@ -264,14 +286,37 @@ def _mix(name: str, s: _Scan, why: str) -> PydataConstructionError:
     )
 
 
-def _children(values: Sequence[Any], rows: Sequence[int] | None) -> tuple[list[Any], list[int]]:
+def _children(name: str, values: Sequence[Any], rows: Sequence[int] | None,
+              size: int | None = None) -> tuple[list[Any], list[int]]:
     flat: list[Any] = []
     flat_rows: list[int] = []
     for i, value in enumerate(values):
         if value is not None:
+            if size is not None and len(value) != size:
+                raise _error(name, value, i if rows is None else rows[i],
+                             f"the list has {len(value)} values; the declared type holds {size}")
             flat.extend(value)
             flat_rows.extend([i if rows is None else rows[i]] * len(value))
     return flat, flat_rows
+
+
+def _entries(name: str, values: Sequence[Any], rows: Sequence[int] | None) -> tuple[list[Any], list[Any], list[int]]:
+    """Keys, items and top-level rows of map values (mappings or sequences of ``(key, value)`` pairs)."""
+    keys: list[Any] = []
+    items: list[Any] = []
+    entry_rows: list[int] = []
+    for i, value in enumerate(values):
+        if value is None:
+            continue
+        row = i if rows is None else rows[i]
+        try:
+            for key, item in (value.items() if isinstance(value, dict) else value):
+                keys.append(key)
+                items.append(item)
+                entry_rows.append(row)
+        except (TypeError, ValueError) as exc:
+            raise _error(name, value, row, "a map value must be a mapping or a sequence of (key, value) pairs") from exc
+    return keys, items, entry_rows
 
 
 def _regroup(values: Sequence[Any], flat: Sequence[Any]) -> list[Any]:
@@ -332,7 +377,8 @@ def _resolve(name: str, values: Sequence[Any], rows: Sequence[int] | None,
     One scan collects evidence and, for a declared type, verifies exactness and rewrites integral
     floats. Raises ``_NotArrow`` for an undeclared unrepresentable value.
     """
-    s = _scan(name, values, rows, declared)
+    s = _scan(name, values, rows, declared.value_type if declared is not None and pa.types.is_dictionary(declared)
+              else declared)  # a dictionary holds its values exactly as its value type does
     values = s.values
     families = set(s.first)
     if "object" in families:
@@ -365,7 +411,8 @@ def _resolve(name: str, values: Sequence[Any], rows: Sequence[int] | None,
 def _numpy_type(s: _Scan, family: str) -> pa.DataType | None:
     dtypes = s.numpy.get(family)
     if dtypes and len(dtypes) == 1 and family not in s.native and family in ("int", "float", "bool"):
-        return pa.from_numpy_dtype(next(iter(dtypes)))
+        dtype = next(iter(dtypes))
+        return pa.from_numpy_dtype(dtype) if dtype.itemsize <= 8 else None
     return None
 
 
@@ -396,6 +443,15 @@ def _infer(name: str, family: str, s: _Scan, values: Sequence[Any], rows: Sequen
     if family == "datetime":
         return pa.timestamp("us")
     if family == "datetime_aware":
+        unspellable = [item for zone, item in s.zones.items()
+                       if isinstance(zone, _dt.timedelta) and zone % _dt.timedelta(minutes=1)]
+        if unspellable:
+            row, value = min(unspellable, key=lambda item: item[0])
+            raise PydataConstructionError(
+                f"column {name!r}: a UTC offset that is not whole minutes has no Arrow time zone spelling and is "
+                f"never dropped (first {type(value).__qualname__} at row {row})",
+                column=name, python_type=type(value), row=row,
+            )
         if len(s.zones) > 1:
             row, value = sorted(s.zones.values(), key=lambda item: item[0])[1]
             raise PydataConstructionError(
@@ -422,7 +478,7 @@ def _infer(name: str, family: str, s: _Scan, values: Sequence[Any], rows: Sequen
             )
         return pa.from_numpy_dtype(next(iter(dtypes)))
     if family == "list":
-        flat, flat_rows = _children(values, rows)
+        flat, flat_rows = _children(name, values, rows)
         child, _ = _resolve(f"{name}[]", flat, flat_rows, None)
         return pa.list_(child)
     if family == "struct":
@@ -459,6 +515,10 @@ def _allowed_families(t: pa.DataType) -> set[str] | None:
         return {"list"}
     if kinds.is_struct(t):
         return {"struct"}
+    if kinds.is_map(t):
+        return {"struct", "list"}  # a mapping, or a sequence of (key, value) pairs
+    if kinds.is_dictionary(t):
+        return _allowed_families(t.value_type)
     if kinds.is_null(t):
         return set()
     return None
@@ -467,11 +527,19 @@ def _allowed_families(t: pa.DataType) -> set[str] | None:
 def _resolve_declared(name: str, s: _Scan, values: Sequence[Any], rows: Sequence[int] | None,
                       t: pa.DataType) -> tuple[pa.DataType, Sequence[Any]]:
     kinds = pa.types
-    if kinds.is_list(t) or kinds.is_large_list(t) or kinds.is_fixed_size_list(t):
-        flat, flat_rows = _children(values, rows)
+    if kinds.is_dictionary(t):
+        _, values = _resolve_declared(name, s, values, rows, t.value_type)
+    elif kinds.is_list(t) or kinds.is_large_list(t) or kinds.is_fixed_size_list(t):
+        flat, flat_rows = _children(name, values, rows, t.list_size if kinds.is_fixed_size_list(t) else None)
         _, rewritten = _resolve(f"{name}[]", flat, flat_rows, t.value_type)
         if rewritten is not flat:
             values = _regroup(values, rewritten)
+    elif kinds.is_map(t):
+        keys, items, entry_rows = _entries(name, values, rows)
+        _, new_keys = _resolve(f"{name}[key]", keys, entry_rows, t.key_type)
+        _, new_items = _resolve(f"{name}[value]", items, entry_rows, t.item_type)
+        if new_keys is not keys or new_items is not items:
+            values = _regroup(values, list(zip(new_keys, new_items)))
     elif kinds.is_struct(t):
         known = {t.field(i).name: t.field(i).type for i in range(t.num_fields)}
         for key, (row, container) in _keys(name, values, rows).items():

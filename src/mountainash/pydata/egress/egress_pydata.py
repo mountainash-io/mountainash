@@ -56,8 +56,8 @@ def _sanitize_namedtuple_fields(columns: list[str]) -> tuple[list[str], dict[str
 def _microseconds(arrow_type: "pa.DataType") -> "pa.DataType":
     """The type with nanosecond timestamp/duration/time (also nested) narrowed to microseconds.
 
-    Python ``datetime``/``timedelta``/``time`` hold microseconds; narrowing here, by truncation,
-    is what Polars ``rows()`` does, and keeps ``pandas.Timestamp`` out of the output.
+    Python ``datetime``/``timedelta``/``time`` hold microseconds; narrowing here keeps
+    ``pandas.Timestamp`` out of the output.
     """
     import pyarrow as pa
 
@@ -78,14 +78,57 @@ def _microseconds(arrow_type: "pa.DataType") -> "pa.DataType":
         return pa.struct([
             arrow_type.field(i).with_type(_microseconds(arrow_type.field(i).type)) for i in range(arrow_type.num_fields)
         ])
+    if kinds.is_map(arrow_type):
+        return pa.map_(_microseconds(arrow_type.key_type), _microseconds(arrow_type.item_type))
+    if kinds.is_dictionary(arrow_type):
+        return pa.dictionary(arrow_type.index_type, _microseconds(arrow_type.value_type), arrow_type.ordered)
     return arrow_type
+
+
+def _narrow(array: Any) -> Any:
+    """``array`` with nanosecond temporal values (also nested) in microseconds, the way Polars extracts them.
+
+    Timestamps round down (a negative nanosecond is the previous microsecond); durations and times truncate.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    kinds = pa.types
+    target = _microseconds(array.type)
+    if target == array.type:
+        return array
+    if kinds.is_timestamp(array.type) or kinds.is_duration(array.type) or kinds.is_time64(array.type):
+        nanos = array.cast(pa.int64())
+        micros = pc.divide(nanos, pa.scalar(1000, pa.int64()))  # truncates toward zero
+        if kinds.is_timestamp(array.type):
+            remainder = pc.subtract(nanos, pc.multiply(micros, pa.scalar(1000, pa.int64())))
+            micros = pc.subtract(micros, pc.cast(pc.less(remainder, 0), pa.int64()))
+        return micros.cast(target)
+    mask = array.is_null()
+    if kinds.is_map(array.type) or kinds.is_list(array.type) or kinds.is_large_list(array.type):
+        offsets = pc.add(array.offsets, pa.scalar(0, array.offsets.type))  # a fresh array: Arrow refuses a sliced one with a mask
+    if kinds.is_struct(array.type):
+        children = [_narrow(array.field(i)) for i in range(array.type.num_fields)]
+        return pa.StructArray.from_arrays(children, fields=list(target), mask=mask)
+    if kinds.is_map(array.type):
+        return pa.MapArray.from_arrays(offsets, _narrow(array.keys), _narrow(array.items), mask=mask)
+    if kinds.is_fixed_size_list(array.type):
+        size = array.type.list_size
+        values = array.values.slice(array.offset * size, len(array) * size)
+        return pa.FixedSizeListArray.from_arrays(_narrow(values), type=target, mask=mask)
+    if kinds.is_dictionary(array.type):
+        return pa.DictionaryArray.from_arrays(array.indices, _narrow(array.dictionary))
+    build = pa.LargeListArray if kinds.is_large_list(array.type) else pa.ListArray
+    return build.from_arrays(offsets, _narrow(array.values), type=target, mask=mask)
 
 
 def _arrow_values(column: Any) -> list[Any]:
     target = _microseconds(column.type)
     if target != column.type:
-        column = column.cast(target, safe=False)
-    return column.to_pylist()
+        import pyarrow as pa
+
+        column = pa.chunked_array([_narrow(chunk) for chunk in column.chunks], type=target)
+    return column.to_pylist(maps_as_pydicts="lossy")
 
 
 class PythonColumns:

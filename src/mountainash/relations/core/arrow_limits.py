@@ -10,13 +10,12 @@ def _decimal256_columns(table) -> list[str]:
     def has(dtype) -> bool:
         if pa.types.is_decimal256(dtype):
             return True
-        if pa.types.is_dictionary(dtype):
-            return has(dtype.value_type)
-        if pa.types.is_struct(dtype):
+        if pa.types.is_map(dtype):
+            return has(dtype.key_type) or has(dtype.item_type)
+        if pa.types.is_struct(dtype) or pa.types.is_union(dtype):
             return any(has(dtype.field(i).type) for i in range(dtype.num_fields))
-        if pa.types.is_list(dtype) or pa.types.is_large_list(dtype) or pa.types.is_fixed_size_list(dtype):
-            return has(dtype.value_type)
-        return False
+        value_type = getattr(dtype, "value_type", None)  # list, large/fixed-size list, list view, dictionary
+        return value_type is not None and has(value_type)
 
     return [field.name for field in table.schema if has(field.type)]
 

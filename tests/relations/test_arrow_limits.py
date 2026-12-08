@@ -96,3 +96,24 @@ def test_diagnostic_view_of_narwhals_over_polars_keeps_the_object_column_in_plac
     view = diagnostic_polars_view(native)
     assert isinstance(view, DiagnosticFrameView)
     assert view.frame["o"].to_list()[0] is marker
+
+
+@pytest.mark.parametrize("target", ["polars", "narwhals-polars"])
+@pytest.mark.parametrize("shape", ["map-value", "map-key", "fixed-size-list", "dictionary"])
+def test_decimal256_is_refused_in_every_nested_container(shape, target):
+    inner = pa.decimal256(40, 0)
+    value = Decimal(10) ** 39
+    column = {
+        "map-value": pa.array([[("a", value)]], type=pa.map_(pa.string(), inner)),
+        "map-key": pa.array([[(value, 1)]], type=pa.map_(inner, pa.int64())),
+        "fixed-size-list": pa.array([[value]], type=pa.list_(inner, 1)),
+        "dictionary": pa.DictionaryArray.from_arrays(pa.array([0]), pa.array([value], type=inner)),
+    }[shape]
+    table = pa.table({"v": column})
+    if target == "polars":
+        with pytest.raises(BackendConversionError):
+            ma.from_arrow(table)
+    else:
+        location = ExecutionLocation(CONST_BACKEND.NARWHALS, "narwhals-polars", ExecutionForm.EAGER, "bound")
+        with pytest.raises(BackendConversionError):
+            NarwhalsBaseRelationSystem().import_into(table, location=location)
