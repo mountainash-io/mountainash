@@ -12,7 +12,7 @@ reads the unchanged input, so swaps and fan-out share one source safely.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import logging
 
 
@@ -213,6 +213,7 @@ def apply_native_conversions_to_dataframe(
 def _apply_narwhals_custom_converters(
     df: "PolarsFrame",
     narwhals_custom: Dict[str, "FieldDefinition"],
+    names: Optional[Mapping[str, str]] = None,
 ) -> "PolarsFrame":
     """
     Apply Narwhals-vectorized custom converters to DataFrame.
@@ -259,7 +260,7 @@ def _apply_narwhals_custom_converters(
             continue
 
         expr_builder = narwhals_converter(source_name)
-        exprs.append(expr_builder(nw_df).alias(target_name))
+        exprs.append(expr_builder(nw_df).alias((names or {}).get(target_name, target_name)))
 
         logger.debug(
             f"Applied Narwhals custom converter '{cast_type}' to column '{source_name}' "
@@ -472,6 +473,225 @@ def apply_hybrid_conversion_to_dataframe(
         for series in outputs if series.name in result.columns
     ]
     return result.drop(row_index).with_columns(custom_outputs)
+
+
+# ---------------------------------------------------------------- shared inline conformance
+_RESERVED_PREFIX = "__ma_pydata_custom_"
+
+
+def convert_columns(
+    columns: Mapping[str, Sequence[Any]], python_only: Mapping[str, "FieldDefinition"],
+) -> Dict[str, List[Any]]:
+    """Run Python-only custom converters on the original column values, once per target.
+
+    Every target reads its own source column from the unchanged input, so a swap or a
+    fan-out shares one source. A converter that raises keeps the original value (logged).
+    Targets whose source column is absent produce no output.
+    """
+    from mountainash.typespec.custom_types import CustomTypeRegistry
+
+    outputs: Dict[str, List[Any]] = {}
+    for target, definition in python_only.items():
+        source = source_column_name(target, definition)
+        if source not in columns:
+            continue
+        converted = []
+        for value in columns[source]:
+            try:
+                converted.append(CustomTypeRegistry.convert(
+                    value, definition.custom_cast, field_name=source, raise_on_error=False,
+                ))
+            except Exception as error:
+                logger.warning(
+                    f"Custom conversion failed for field '{source}' with type "
+                    f"'{definition.custom_cast}': {error}. Using original value."
+                )
+                converted.append(value)
+        outputs[target] = converted
+    return outputs
+
+
+def _staging_names(targets: Sequence[str], occupied: set) -> Dict[str, str]:
+    """A collision-free staging column per custom target."""
+    names: Dict[str, str] = {}
+    for target in targets:
+        name = f"{_RESERVED_PREFIX}{target}"
+        while name in occupied:
+            name += "_"
+        occupied.add(name)
+        names[target] = name
+    return names
+
+
+def conform_source(source: Any, schema: "TableSchema", *, to_arrow: Optional[bool] = None) -> Any:
+    """Apply ``schema`` with the shared ``Relation.conform``.
+
+    An Arrow table is imported through ``ma.from_arrow`` (Polars location, decimal256 refused);
+    a Polars frame is read natively. The result is Arrow when the input was Arrow (override with
+    ``to_arrow``), otherwise a Polars frame.
+    """
+    import pyarrow as pa
+
+    import mountainash as ma
+
+    arrow_in = isinstance(source, pa.Table)
+    relation = ma.from_arrow(source) if arrow_in else ma.relation(source)
+    conformed = relation.conform(schema)
+    return conformed.to_pyarrow() if (arrow_in if to_arrow is None else to_arrow) else conformed.to_polars()
+
+
+def _project(table_schema: "TableSchema", custom: Mapping[str, "FieldDefinition"],
+             staging: Mapping[str, str]) -> "TableSchema":
+    """Target schema in which each custom target reads its staged output.
+
+    A custom target keeps only its rename (custom routing takes precedence over its type, as
+    before); native targets are untouched so the shared conform owns casts, fills, row filters
+    and residue for them.
+    """
+    from dataclasses import replace
+
+    from mountainash.typespec.spec import FieldDefinition
+
+    def projected(name: str, definition: "FieldDefinition") -> "FieldDefinition":
+        if name not in custom:
+            return definition
+        if name in staging:
+            return FieldDefinition(rename_from=staging[name])
+        return FieldDefinition(rename_from=definition.rename_from)
+
+    return replace(table_schema, fields={
+        name: projected(name, definition) for name, definition in table_schema.fields.items()
+    })
+
+
+def _without(source: Any, names: Sequence[str]) -> Any:
+    import pyarrow as pa
+
+    present = [name for name in names if name in (source.column_names if isinstance(source, pa.Table) else source.columns)]
+    if not present:
+        return source
+    return source.drop_columns(present) if isinstance(source, pa.Table) else source.drop(present)
+
+
+def _ordered(source: Any, order: Sequence[str]) -> Any:
+    """``source`` with ``order`` first (names it lacks are skipped), other columns after, in place."""
+    import pyarrow as pa
+
+    names = list(source.column_names if isinstance(source, pa.Table) else source.columns)
+    known = set(order)
+    final = [name for name in order if name in names] + [name for name in names if name not in known]
+    return source if final == names else source.select(final)
+
+
+def _staged_order(raw_names: Sequence[str], staging: Mapping[str, str], sources: Mapping[str, str],
+                  consumed: set) -> List[str]:
+    """Column order after staging: each target's staged output follows its source's position.
+
+    A source that nothing else reads is replaced in place by its outputs. The caller's column
+    order is kept, so ``fields_match="exact"`` still checks the order the caller gave.
+    """
+    order: List[str] = []
+    for name in raw_names:
+        if name not in consumed:
+            order.append(name)
+        order.extend(staging[target] for target in staging if sources[target] == name)
+    return order
+
+
+def ingest_columns(
+    columns: Mapping[str, Sequence[Any]],
+    num_rows: int,
+    table_schema: Optional["TableSchema"] = None,
+    *,
+    declared: Optional[Mapping[str, Any]] = None,
+    fallback: Optional[Mapping[str, Any]] = None,
+    inline_conform: bool = True,
+) -> Any:
+    """Construct columns of Python values and apply target conformance.
+
+    Returns an Arrow table (a Polars frame when a column holds Arrow-unrepresentable objects).
+    Without a target schema, or with ``inline_conform=False``, this is plain construction: source
+    typing only. Python-only converters run on the raw values first and their sources are not
+    constructed when no other target reads them, so a column no declaration can type
+    (``[1, "002"]``) is still convertible. Everything else, including row filters, is the shared
+    ``Relation.conform``.
+    """
+    import pyarrow as pa
+
+    from .arrow_construction import build_table, polars_frame
+
+    declared, fallback = dict(declared or {}), dict(fallback or {})
+    if table_schema is None or not inline_conform:
+        return build_table(columns, num_rows, declared, fallback)
+    python_only, narwhals_custom, native = separate_conversions(table_schema)
+    if not python_only and not narwhals_custom:
+        return conform_source(build_table(columns, num_rows, declared, fallback), table_schema)
+
+    custom = python_only | narwhals_custom
+    read_by_native = {source_column_name(name, definition) for name, definition in native.items()}
+    read_by_vectorized = {source_column_name(name, definition) for name, definition in narwhals_custom.items()}
+    outputs = convert_columns(columns, python_only)
+    unread = {source_column_name(name, python_only[name]) for name in outputs} - read_by_native - read_by_vectorized
+    occupied = set(columns) | set(table_schema.fields) | {
+        source_column_name(name, definition) for name, definition in table_schema.fields.items()
+    }
+    staging = _staging_names([*outputs, *narwhals_custom], occupied)
+    sources = {target: source_column_name(target, custom[target]) for target in staging}
+    consumed = set(sources.values()) - read_by_native
+    staged = {name: values for name, values in columns.items() if name not in unread}
+    staged.update({staging[target]: values for target, values in outputs.items()})
+    source = build_table(
+        staged, num_rows,
+        {name: kind for name, kind in declared.items() if name in staged},
+        {name: kind for name, kind in fallback.items() if name in staged},
+    )
+    arrow_origin = isinstance(source, pa.Table)
+    if narwhals_custom:
+        # Vectorized converters run on Polars, as before: their casts are strict and differ on Arrow.
+        frame = polars_frame(source) if arrow_origin else source
+        source = _apply_narwhals_custom_converters(frame, narwhals_custom, names=staging)
+    source = _ordered(_without(source, sorted(consumed)), _staged_order(list(columns), staging, sources, consumed))
+    return conform_source(source, _project(table_schema, custom, staging), to_arrow=arrow_origin)
+
+
+def ingest_frame(frame: Any, table_schema: Optional["TableSchema"] = None, *, inline_conform: bool = True) -> Any:
+    """Apply target conformance to a native Polars frame (Series dictionaries, unknown carriers).
+
+    The frame is already constructed natively; Python-only converters read the constructed values
+    of their source columns, then everything follows the same shared conform as ``ingest_columns``.
+    """
+    import pyarrow as pa
+
+    from .arrow_construction import build_table, polars_frame
+
+    if table_schema is None or not inline_conform:
+        return frame
+    python_only, narwhals_custom, native = separate_conversions(table_schema)
+    custom = python_only | narwhals_custom
+    if not custom:
+        return conform_source(frame, table_schema)
+
+    read_by_native = {source_column_name(name, definition) for name, definition in native.items()}
+    present = {
+        name: definition for name, definition in python_only.items()
+        if frame.height and source_column_name(name, definition) in frame.columns
+    }
+    occupied = set(frame.columns) | set(table_schema.fields) | {
+        source_column_name(name, definition) for name, definition in table_schema.fields.items()
+    }
+    staging = _staging_names([*present, *narwhals_custom], occupied)
+    staged = frame
+    if present:
+        source_names = dict.fromkeys(source_column_name(name, definition) for name, definition in present.items())
+        outputs = convert_columns({name: frame.get_column(name).to_list() for name in source_names}, present)
+        built = build_table({staging[target]: values for target, values in outputs.items()}, frame.height)
+        staged = frame.hstack(polars_frame(built) if isinstance(built, pa.Table) else built)
+    if narwhals_custom:
+        staged = _apply_narwhals_custom_converters(staged, narwhals_custom, names=staging)
+    sources = {target: source_column_name(target, custom[target]) for target in staging}
+    consumed = set(sources.values()) - read_by_native
+    staged = _ordered(_without(staged, sorted(consumed)), _staged_order(list(frame.columns), staging, sources, consumed))
+    return conform_source(staged, _project(table_schema, custom, staging), to_arrow=False)
 
 
 __all__ = [
