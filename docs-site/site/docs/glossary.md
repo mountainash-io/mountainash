@@ -599,7 +599,7 @@ See [Values, identity and checkpoints](chapters/15-pipelines/index.md#values-ide
 
 ### Ingress
 
-The conversion of Python data (dicts, lists of records, dataclasses, Pydantic models, tuples and similar) into a Polars frame, with the input's shape picking the conversion. `ma.relation` uses it for Python inputs; `ma.PydataIngress` exposes it with schemas.
+The conversion of Python data (dicts, lists of records, dataclasses, Pydantic models, tuples and similar) into an Arrow table (a Polars frame only for native input or Python objects Arrow cannot represent), with the input's shape picking the conversion. `ma.relation` uses it for Python inputs; `ma.PydataIngress` exposes it with schemas.
 
 See [Relations from Python data](chapters/07-relations/index.md#relations-from-python-data).
 

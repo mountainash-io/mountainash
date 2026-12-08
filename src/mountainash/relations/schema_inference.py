@@ -439,7 +439,7 @@ def _schema_from_source_data(
 
     Dataclass instances and homogeneous lists use declarations without reading
     row values. Mixed-class lists do not have a complete-schema guarantee.
-    Dictionary inputs use pl.DataFrame(data, strict=False), matching ingress,
+    Dictionary and row inputs use the PyData constructor (every value scanned), matching ingress,
     with names-only (UNKNOWN) fallback if construction fails.
     """
     instance = data[0] if isinstance(data, list) and data else data

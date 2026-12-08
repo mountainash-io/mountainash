@@ -150,7 +150,7 @@ UnresolvedExecutionLocationError Selected execution location at root has unresol
 
 <!-- concept:480 -->
 
-When `ma.relation` receives a list, a dict, a dataclass instance or a Pydantic model instance, it records the data and its detected shape. Compiling the plan converts the data to a Polars `DataFrame`, and from then on the relation runs on Polars like any other Polars source. Column types come from the type annotations of dataclasses and Pydantic models where there are any, and are inferred from the values otherwise:
+When `ma.relation` receives a list, a dict, a dataclass instance or a Pydantic model instance, it records the data and its detected shape. Compiling the plan builds the data as Arrow (a Polars frame only when a column holds Python objects Arrow cannot represent) and imports it into Polars, and from then on the relation runs on Polars like any other Polars source. Column types come from the type annotations of dataclasses and Pydantic models where there are any, and are inferred from the values otherwise:
 
 ```python
 import datetime as dt
@@ -187,7 +187,7 @@ shape: (2, 3)
 
 The `value` field holds Python integers but is annotated `float`, so the column is `f64`. A dict or list of dicts carries no annotations, so the dtypes come from the values.
 
-`ma.PydataIngress` does the conversion. Calling `ma.PydataIngress.convert(data)` directly returns the Polars `DataFrame` itself. Both accept a target schema that renames and casts columns during conversion, covered in [Typed Python data ingress](../10-table-schemas-and-datapackage/index.md#typed-python-data-ingress). The reverse direction, relation rows back to Python objects, is [Python data egress](../08-collecting-results/index.md#egress-formats).
+`ma.PydataIngress` does the conversion. Calling `ma.PydataIngress.convert(data)` directly returns the Arrow table itself (a Polars frame for dictionaries of Series, native frames and Object columns). Both accept a target schema that renames and casts columns during conversion, covered in [Typed Python data ingress](../10-table-schemas-and-datapackage/index.md#typed-python-data-ingress). The reverse direction, relation rows back to Python objects, is [Python data egress](../08-collecting-results/index.md#egress-formats).
 
 <!-- concept:481 -->
 

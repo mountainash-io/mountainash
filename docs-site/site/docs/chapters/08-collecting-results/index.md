@@ -102,7 +102,7 @@ to_narwhals DataFrame
 to_ibis Table
 ```
 
-The Python data terminals all convert the Polars frame from `to_polars()`, so they behave the same whichever backend ran the plan, and temporal values arrive as Python `date` and `datetime` objects. The conversion code lives in `mountainash.pydata.egress`; the relation terminals are the supported way to reach it.
+The Python data terminals read the result's own Arrow export (a Polars-native result is read as Polars, so `Object` columns return the original instances), so they behave the same whichever backend ran the plan, and temporal values arrive as Python `date` and `datetime` objects. The conversion code lives in `mountainash.pydata.egress`; the relation terminals are the supported way to reach it.
 
 <!-- concept:483 -->
 
