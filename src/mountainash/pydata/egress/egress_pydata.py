@@ -117,7 +117,7 @@ def _narrow(array: Any) -> Any:
         values = array.values.slice(array.offset * size, len(array) * size)
         return pa.FixedSizeListArray.from_arrays(_narrow(values), type=target, mask=mask)
     if kinds.is_dictionary(array.type):
-        return pa.DictionaryArray.from_arrays(array.indices, _narrow(array.dictionary))
+        return pa.DictionaryArray.from_arrays(array.indices, _narrow(array.dictionary), ordered=array.type.ordered)
     build = pa.LargeListArray if kinds.is_large_list(array.type) else pa.ListArray
     return build.from_arrays(offsets, _narrow(array.values), type=target, mask=mask)
 

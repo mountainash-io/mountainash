@@ -253,3 +253,53 @@ class TestDefaultHandlerBuildsArrowForPythonValues:
         assert isinstance(result, pa.Table)
         assert result.schema.types == [pa.float64()]
         assert result.column(0).to_pylist()[-1] == 2.5
+
+
+class TestDefaultHandlerKeepsItsEstablishedShapes:
+    def test_tuple_iterators_keep_the_default_handler_column_names_so_declarations_still_bind(self):
+        result = PydataIngress.convert(iter([(1, "a")]))
+        assert isinstance(result, pa.Table) and result.column_names == ["column_0", "column_1"]
+        source = TableSchema(fields={"column_0": FieldDefinition(type=UniversalType.INTEGER)})
+        from mountainash.core.errors import PydataConstructionError
+
+        with pytest.raises(PydataConstructionError):
+            PydataIngress.convert(iter([(1.5,)]), source_table_schema=source)
+
+    def test_multidimensional_numpy_column_values_are_array_valued_rows(self):
+        import numpy as np
+
+        result = PydataIngress.convert({"v": np.array([[1, 2], [3, 4]])})
+        assert isinstance(result, pa.Table)
+        assert result.to_pylist() == [{"v": [1, 2]}, {"v": [3, 4]}]
+
+    def test_a_zero_width_numpy_matrix_keeps_its_rows(self):
+        import numpy as np
+
+        result = PydataIngress.convert(np.empty((2, 0)))
+        assert isinstance(result, pa.Table)
+        assert (result.num_rows, result.num_columns) == (2, 0)
+        assert result.to_pylist() == [{}, {}]
+
+    @pytest.mark.parametrize("build, expected", [
+        pytest.param(lambda: range(3), [0, 1, 2], id="range"),
+        pytest.param(lambda: __import__("collections").deque([1, 2.5]), [1.0, 2.5], id="deque"),
+        pytest.param(lambda: memoryview(b"ab"), [97, 98], id="memoryview"),
+        pytest.param(lambda: {"a": 1, "b": 2}.values(), [1, 2], id="dict-values"),
+        pytest.param(lambda: __import__("array").array("d", [1.5, 2.5]), [1.5, 2.5], id="array-array"),
+        pytest.param(lambda: type("Rows", (), {"__iter__": lambda self: iter([1, 2.5])})(), [1.0, 2.5],
+                     id="custom-iterable"),
+    ])
+    def test_every_python_iterable_goes_through_the_arrow_constructor(self, build, expected):
+        result = PydataIngress.convert(build())
+        assert isinstance(result, pa.Table)
+        assert result.column_names == ["column_0"]
+        assert result.column(0).to_pylist() == expected
+
+    @pytest.mark.parametrize("build", [
+        lambda: pl.DataFrame({"a": [1]}),
+        lambda: pd.DataFrame({"a": [1]}),
+        lambda: pa.table({"a": [1]}),
+        lambda: pl.Series("a", [1]),
+    ], ids=["polars-frame", "pandas-frame", "arrow-table", "polars-series"])
+    def test_native_carriers_stay_polars_frames(self, build):
+        assert isinstance(PydataIngress.convert(build()), pl.DataFrame)

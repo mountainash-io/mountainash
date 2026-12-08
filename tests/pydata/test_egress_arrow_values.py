@@ -79,3 +79,8 @@ def test_sliced_nested_columns_narrow_only_their_own_values(kind):
     }[kind]
     values = [row["v"] for row in ma.relation(pa.table({"v": column}).slice(1)).to_dicts()]
     assert values == [None, expected]
+
+
+def test_an_ordered_dictionary_of_nanosecond_timestamps_keeps_its_ordering_flag():
+    column = pa.DictionaryArray.from_arrays(pa.array([0]), pa.array([-1], type=pa.timestamp("ns")), ordered=True)
+    assert ma.relation(pa.table({"v": column})).to_dicts() == [{"v": dt.datetime(1969, 12, 31, 23, 59, 59, 999999)}]

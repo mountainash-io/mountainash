@@ -101,3 +101,11 @@ def test_declared_widths_that_hold_the_values_exactly_still_build():
     assert convert([[1, 2]], pa.list_(pa.int64(), 2)).column("v").to_pylist() == [[1, 2]]
     assert convert([dt.datetime(2262, 1, 1)], pa.timestamp("ns")).column("v").to_pylist()
     assert convert([Decimal("1"), 99], pa.decimal128(2, 0)).column("v").to_pylist() == [Decimal(1), Decimal(99)]
+
+
+def test_integer_zero_fits_a_fractional_only_decimal():
+    table = convert([0, None], pa.decimal128(2, 2))
+    assert table.column("v").to_pylist() == [Decimal("0.00"), None]
+    with pytest.raises(PydataConstructionError) as caught:
+        convert([0, 1], pa.decimal128(2, 2))
+    assert (caught.value.column, caught.value.python_type, caught.value.row) == ("v", int, 1)

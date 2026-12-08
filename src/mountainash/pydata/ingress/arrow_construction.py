@@ -229,7 +229,7 @@ def _check_int(name: str, checks: _Checks, value: Any, number: int, row: int) ->
         limit = _FLOAT_EXACT_INT[max(checks.float_bits, 16)]
         if abs(number) > limit:
             raise _error(name, value, row, f"the int is not exact in a {checks.float_bits}-bit float")
-    if checks.decimal is not None and len(str(abs(number))) > checks.decimal.precision - checks.decimal.scale:
+    if checks.decimal is not None and number and len(str(abs(number))) > checks.decimal.precision - checks.decimal.scale:
         raise _error(name, value, row, f"the int does not fit {checks.decimal} exactly")
 
 
