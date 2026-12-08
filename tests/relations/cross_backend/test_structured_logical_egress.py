@@ -28,6 +28,7 @@ from mountainash.typespec.universal_types import UniversalType
 from ibis.common.exceptions import UnsupportedBackendType
 
 from mountainash.conform.errors import ConformTransformError
+from mountainash.core.errors import BackendConversionError
 from fixtures.backend_registry import ALL_BACKENDS
 from fixtures.call_expectations import expect_call_failure
 
@@ -407,8 +408,8 @@ class TestCompleteLogicalEgressOpaqueNative:
         rel = _opaque_relation(backend_name)
         with expect_call_failure(
             when=backend_name == "narwhals-polars",
-            errors=(ConformTransformError,),
-            reason="an opaque-carrier structured field (no schema evidence, already-native Python container) fails to decode through logical egress when the source is a Narwhals-wrapped Polars frame",
+            errors=(ConformTransformError, BackendConversionError),
+            reason="an opaque-carrier structured field (no schema evidence, already-native Python container) is a Polars Object column with no Arrow form, so logical egress refuses it when the source is a Narwhals-wrapped Polars frame",
         ):
             result = rel.to_polars()
             assert result["payload"].dtype == pl.Object
@@ -418,8 +419,8 @@ class TestCompleteLogicalEgressOpaqueNative:
         rel = _opaque_relation(backend_name)
         with expect_call_failure(
             when=backend_name == "narwhals-polars",
-            errors=(ConformTransformError,),
-            reason="an opaque-carrier structured field (no schema evidence, already-native Python container) fails to decode through logical egress when the source is a Narwhals-wrapped Polars frame",
+            errors=(ConformTransformError, BackendConversionError),
+            reason="an opaque-carrier structured field (no schema evidence, already-native Python container) is a Polars Object column with no Arrow form, so logical egress refuses it when the source is a Narwhals-wrapped Polars frame",
         ):
             result = rel.to_pandas()
             assert result["payload"].tolist() == [[1, 2], [3]]

@@ -459,7 +459,7 @@ def _schema_from_source_data(
         # the existing unconstrained status, not a fabricated concrete dtype.
         scalar_types = {
             U.STRING, U.INTEGER, U.NUMBER, U.BOOLEAN, U.DATE, U.DATETIME,
-            U.TIME, U.DURATION, U.YEAR, U.YEARMONTH, U.ANY,
+            U.DURATION, U.YEAR, U.YEARMONTH, U.ANY,
         }
         for name, field in spec.fields.items():
             if name in schema and field.type in scalar_types:
@@ -470,23 +470,22 @@ def _schema_from_source_data(
         from mountainash.pydata.ingress.pydata_ingress import schema_literal_ingress_safe
         if not schema_literal_ingress_safe(data):
             return {k: SchemaTypeStatus.UNKNOWN for k in keys}
-        import polars as pl
+        from mountainash.pydata.ingress.arrow_construction import build_table, rows_to_columns
         try:
-            frame = pl.DataFrame(data, strict=False)
+            return _schema_from_dataframe(build_table(*rows_to_columns(data)))
         except Exception:
             return {k: SchemaTypeStatus.UNKNOWN for k in keys}
-        return _schema_from_dataframe(frame)
     if isinstance(data, dict):
         keys = list(data.keys())
         from mountainash.pydata.ingress.pydata_ingress import schema_literal_ingress_safe
         if not schema_literal_ingress_safe(data):
             return {k: SchemaTypeStatus.UNKNOWN for k in keys}
-        import polars as pl
+        from mountainash.pydata.ingress.arrow_construction import build_table
         try:
-            frame = pl.DataFrame(data, strict=False)
+            columns = {name: list(values) for name, values in data.items()}
+            return _schema_from_dataframe(build_table(columns, len(next(iter(columns.values()), ()))))
         except Exception:
             return {k: SchemaTypeStatus.UNKNOWN for k in keys}
-        return _schema_from_dataframe(frame)
     return {}
 
 
