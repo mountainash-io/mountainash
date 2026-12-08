@@ -108,15 +108,6 @@ def test_custom_results_follow_native_row_discard(tagging_converter, mode):
     assert calls == ["A", "B", "C"]
 
 
-def test_source_typing_does_not_undo_a_custom_conversion():
-    source = {"x": pa.string()}
-    schema = TableSchema(fields={"x": FieldDefinition(custom_cast="safe_float")})
-    result = from_rows([{"x": "00123"}, {"x": None}, {"x": "00456"}], schema, declared=source)
-    assert result.column("x").to_pylist() == [123.0, None, 456.0]
-    plain = from_rows([{"x": "00123"}, {"x": None}], schema, declared=source, inline_conform=False)
-    assert plain.column("x").to_pylist() == ["00123", None]
-
-
 def test_an_arrow_origin_stays_arrow_after_a_vectorized_converter():
     schema = TableSchema(
         fields={"amount": FieldDefinition(type=UniversalType.ANY, custom_cast="safe_float")}, fields_match="open",

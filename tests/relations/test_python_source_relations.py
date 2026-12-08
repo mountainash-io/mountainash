@@ -82,10 +82,25 @@ def test_dataclass_sources_with_aware_datetimes_and_aware_times():
     assert frame["id"].to_list() == [1, 2]
 
 
-def test_schema_inspection_does_not_construct_or_evaluate_the_source():
-    relation = ma.relation([{"id": 1, "label": "a"}])
+def test_schema_inspection_of_a_dataclass_source_never_reads_its_row_values():
+    reads: list[str] = []
+
+    @dataclass
+    class Spy:
+        id: int
+        label: str
+
+        def __getattribute__(self, name):
+            if name in ("id", "label"):
+                reads.append(name)
+            return object.__getattribute__(self, name)
+
+    relation = ma.relation([Spy(1, "a")])
     assert list(relation.schema) == ["id", "label"]
     assert relation.columns == ["id", "label"]
+    assert reads == []
+    assert relation.to_dicts() == [{"id": 1, "label": "a"}]
+    assert reads  # the values are read only when the plan executes
 
 
 def test_relation_over_an_arrow_table_keeps_a_supplied_connection():
