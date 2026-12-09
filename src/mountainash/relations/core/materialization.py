@@ -231,12 +231,9 @@ def materialize_native(
 
     target = execution_context.target
     if purpose in _IBIS_FORCE_COPY_PURPOSES:
-        from mountainash.relations.core.execution.observation import record_if_forced
+        from mountainash.relations.core.execution.observation import record
 
-        record_if_forced(
-            "source_prepare", value, compiler_identity.family, compiler_identity.dialect,
-            deferred_executes=True,
-        )
+        record("source_prepare", compiler_identity.family, compiler_identity.dialect)
 
     if is_polars_dataframe(value):
         return NativeExecutionValue(value, compiler_identity, compiler_identity, ExecutionForm.EAGER, target=target)
@@ -298,12 +295,10 @@ def diagnostic_polars_view(native: NativeExecutionValue) -> DiagnosticFrameView:
     )
 
     value: Any = native.value
-    from mountainash.relations.core.execution.observation import record_if_forced
+    from mountainash.relations.core.execution.observation import is_unexecuted, record
 
-    record_if_forced(
-        "diagnostic_view", value, native.value_identity.family, native.value_identity.dialect,
-        deferred_executes=True,
-    )
+    if is_unexecuted(value):
+        record("diagnostic_view", native.value_identity.family, native.value_identity.dialect)
     if is_narwhals_lazyframe(value):
         value = value.collect()
     if is_polars_lazyframe(value):

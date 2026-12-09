@@ -233,17 +233,12 @@ class TransportSession:
 
     @staticmethod
     def _observe_transfer(source: CompiledSubtree) -> None:
-        """Record a forced move as ``transfer``; a terminal egress move is the
-        terminal's ``result_fetch`` instead (item 375)."""
-        from mountainash.relations.core.execution.observation import (
-            in_terminal_egress, record_if_forced,
-        )
+        """Record a move's evaluation of its source as ``transfer``; a terminal
+        egress move is the terminal's ``result_fetch`` instead (item 375)."""
+        from mountainash.relations.core.execution.observation import in_terminal_egress, record
 
         if not in_terminal_egress():
-            record_if_forced(
-                "transfer", source.value, source.location.family, source.location.dialect,
-                deferred_executes=True,
-            )
+            record("transfer", source.location.family, source.location.dialect)
 
     def _move(self, source: CompiledSubtree, requirement: TransferRequirement) -> Imported:
         src, destination, value = source.location, requirement.destination, source.value

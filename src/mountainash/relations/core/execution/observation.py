@@ -1,18 +1,23 @@
 """Logical execution observation (item 375).
 
-An execution event is recorded exactly when Mountainash forces a backend to
-produce data:
+An execution event is one evaluation of a plan on a backend, recorded where
+Mountainash makes it happen:
 
 * ``source_prepare``: ``materialize_native`` with a forcing purpose
   (validation source, DAG canonical, logical terminal).
-* ``result_fetch``: a terminal turning a lazy/deferred result into data.
-* ``transfer``: moving a lazy/deferred subtree to another location.
-* ``diagnostic_view``: a diagnostic Polars view forcing its source.
+* ``result_fetch``: a terminal producing data from its compiled plan.
+* ``transfer``: exporting a compiled subtree to move it to another location.
+* ``diagnostic_view``: a diagnostic Polars view forcing a lazy/deferred value.
+
+Eager backends (pandas, eager Narwhals) evaluate while compiling; that
+evaluation is attributed to the terminal, preparation or transfer that
+compiled it, so they count like lazy backends. A terminal that hands its
+plan back unexecuted (Ibis ``collect()``/``to_ibis()``,
+``to_narwhals(as_lazy=True)``) records nothing.
 
 Counts are logical: one event may be several native statements (an Ibis
 owned copy is DDL plus insert). Schema/metadata introspection and statements
-issued internally by Ibis or the database are not counted. Ibis ``collect()``
-returns a deferred table and records nothing.
+issued internally by Ibis or the database are not counted.
 """
 from __future__ import annotations
 
@@ -74,20 +79,12 @@ def record(kind: str, family: "CONST_BACKEND", dialect: str | None) -> None:
             observer._events.append(event)
 
 
-def record_if_forced(
-    kind: str, value: Any, family: "CONST_BACKEND", dialect: str | None, *, deferred_executes: bool,
-) -> None:
-    """Record *kind* iff producing data from *value* executes a backend.
-
-    ``deferred_executes`` is False for terminals that hand back an Ibis table
-    still deferred (``collect``, ``to_ibis``): no query runs there.
-    """
+def is_unexecuted(value: Any) -> bool:
+    """Whether *value* is a plan not yet executed: a Polars/Narwhals lazy frame
+    or an Ibis table."""
     from mountainash.core.types import is_ibis_table, is_narwhals_lazyframe, is_polars_lazyframe
 
-    if is_polars_lazyframe(value) or is_narwhals_lazyframe(value) or (
-        deferred_executes and is_ibis_table(value)
-    ):
-        record(kind, family, dialect)
+    return is_polars_lazyframe(value) or is_narwhals_lazyframe(value) or is_ibis_table(value)
 
 
 @contextmanager

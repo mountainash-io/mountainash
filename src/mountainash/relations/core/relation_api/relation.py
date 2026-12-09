@@ -130,14 +130,20 @@ def _compiler_identity(visitor: "Any") -> "BackendIdentity":
     return BackendIdentity(visitor.backend.backend_type, visitor.backend.dialect)
 
 
-def _record_fetch(result: Any, compiler_identity: Any, *, deferred_executes: bool) -> None:
-    """Record a terminal's ``result_fetch`` iff producing it executes a backend (item 375)."""
-    from mountainash.relations.core.execution.observation import record_if_forced
+def _record_fetch(
+    result: Any, compiler_identity: Any, *, returns_unexecuted: Literal["ibis", "plan"] | None = None,
+) -> None:
+    """Record a terminal's ``result_fetch`` (item 375) unless the terminal hands
+    *result* back unexecuted: ``"ibis"`` when it returns an Ibis table as is,
+    ``"plan"`` when it returns any lazy/deferred plan as is."""
+    from mountainash.core.types import is_ibis_table
+    from mountainash.relations.core.execution.observation import is_unexecuted, record
 
-    record_if_forced(
-        "result_fetch", result, compiler_identity.family, compiler_identity.dialect,
-        deferred_executes=deferred_executes,
-    )
+    if returns_unexecuted == "ibis" and is_ibis_table(result):
+        return
+    if returns_unexecuted == "plan" and is_unexecuted(result):
+        return
+    record("result_fetch", compiler_identity.family, compiler_identity.dialect)
 
 
 def _finish_terminal(visitor: Any, thunk: Callable[[], Any], *, release_owned_on_success: bool = False) -> Any:
@@ -834,7 +840,7 @@ class Relation(RelationBase):
         compiler_identity = _compiler_identity(visitor)
 
         def _materialize_thunk() -> Any:
-            _record_fetch(result, compiler_identity, deferred_executes=False)
+            _record_fetch(result, compiler_identity, returns_unexecuted="ibis")
             _guard_native_terminal(visitor.structured_field_plans)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.NATIVE_COLLECT,
@@ -881,7 +887,7 @@ class Relation(RelationBase):
         compiler_identity = _compiler_identity(visitor)
 
         def _materialize_thunk() -> Any:
-            _record_fetch(result, compiler_identity, deferred_executes=False)
+            _record_fetch(result, compiler_identity, returns_unexecuted="ibis")
             _guard_native_terminal(visitor.structured_field_plans)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.NATIVE_COLLECT,
@@ -1102,7 +1108,7 @@ class Relation(RelationBase):
         )
 
         def _egress_thunk() -> Any:
-            _record_fetch(result, compiler_identity, deferred_executes=True)
+            _record_fetch(result, compiler_identity)
             if _blocking_structured_plans(visitor.structured_field_plans):
                 from mountainash.relations.core.logical_snapshot import (
                     resolved_snapshot_to_polars,
@@ -1159,7 +1165,7 @@ class Relation(RelationBase):
         compiler_identity = _compiler_identity(visitor)
 
         def _egress_thunk() -> Any:
-            _record_fetch(result, compiler_identity, deferred_executes=True)
+            _record_fetch(result, compiler_identity)
             if _blocking_structured_plans(visitor.structured_field_plans):
                 from mountainash.relations.core.logical_snapshot import (
                     resolved_snapshot_to_pandas,
@@ -1305,7 +1311,7 @@ class Relation(RelationBase):
         )
 
         def _egress_thunk() -> Any:
-            _record_fetch(result, compiler_identity, deferred_executes=True)
+            _record_fetch(result, compiler_identity)
             if _blocking_structured_plans(visitor.structured_field_plans):
                 return _resolve_logical_egress(
                     result, visitor, compiler_identity,
@@ -1359,7 +1365,7 @@ class Relation(RelationBase):
         via_transport = compiler_identity.family is CONST_BACKEND.IBIS and not structured
 
         def _egress_thunk() -> Any:
-            _record_fetch(result, compiler_identity, deferred_executes=not as_lazy)
+            _record_fetch(result, compiler_identity, returns_unexecuted="plan" if as_lazy else None)
             if structured:
                 frame = nw.from_native(_resolve_logical_egress(
                     result, visitor, compiler_identity,
@@ -1409,7 +1415,7 @@ class Relation(RelationBase):
         native = not structured and compiler_identity.family is CONST_BACKEND.IBIS
 
         def _egress_thunk() -> Any:
-            _record_fetch(result, compiler_identity, deferred_executes=False)
+            _record_fetch(result, compiler_identity, returns_unexecuted="ibis")
             if structured:
                 arrow = _resolve_logical_egress(
                     result, visitor, compiler_identity,
