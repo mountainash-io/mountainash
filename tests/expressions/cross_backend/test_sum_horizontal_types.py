@@ -40,6 +40,10 @@ DECIMAL_AND_INT = pa.table({
     "a": pa.array([Decimal("1.25"), None, None], pa.decimal128(10, 2)),
     "b": pa.array([3, 4, None], pa.int64()),
 })
+DECIMAL_AND_FLOAT = pa.table({
+    "a": pa.array([Decimal("1.25"), None, None], pa.decimal128(10, 2)),
+    "f": pa.array([1.234, 2.5, None], pa.float64()),
+})
 UINT64 = pa.table({
     "a": pa.array([2**63 + 5, None, None], pa.uint64()),
     "b": pa.array([1, 2, None], pa.uint64()),
@@ -164,6 +168,28 @@ class TestSumHorizontalTypes:
                 errors=(AssertionError,),
             ):
                 _assert_dtype(actual, oracle)
+
+    @pytest.mark.parametrize("ignore_nulls", [True, False])
+    @pytest.mark.parametrize("operands", ["column", "literal-last", "literal-first"])
+    def test_decimal_with_float_operands_sum_as_float64(self, backend_name, typed_frame, operands, ignore_nulls):
+        """Polars promotes decimal + float to Float64; the decimal scale must not truncate the float."""
+        make = {
+            "column": (lambda: (ma.col("a"), ma.col("f")), lambda: (pl.col("a"), pl.col("f"))),
+            "literal-last": (lambda: (ma.col("a"), ma.lit(1.234)), lambda: (pl.col("a"), pl.lit(1.234))),
+            "literal-first": (lambda: (ma.lit(1.234), ma.col("a")), lambda: (pl.lit(1.234), pl.col("a"))),
+        }[operands]
+        oracle = pl.from_arrow(DECIMAL_AND_FLOAT).select(
+            pl.sum_horizontal(*make[1](), ignore_nulls=ignore_nulls).alias("r")
+        )["r"]
+        with expect_call_failure(
+            when=backend_name == "ibis-sqlite",
+            reason="SQLite cannot store fixed-precision Decimal (sqlite3.ProgrammingError binding decimal.Decimal)",
+            errors=(sqlite3.ProgrammingError,),
+        ):
+            expr = ma.sum_horizontal(*make[0](), ignore_nulls=ignore_nulls)
+            actual = ma.relation(typed_frame(DECIMAL_AND_FLOAT)).select(expr.name.alias("r")).to_polars()["r"]
+            _assert_values(actual, oracle)
+            _assert_dtype(actual, oracle)
 
     def test_uint64_above_the_int64_range(self, backend_name, typed_frame):
         with expect_call_failure(
