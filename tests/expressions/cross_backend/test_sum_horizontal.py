@@ -55,6 +55,11 @@ class TestSumHorizontal:
         expr = ma.sum_horizontal(ma.col("a"), ma.col("b"), ignore_nulls=False)
         assert collect_expr(frame, expr) == [11, None, None, None]
 
+    def test_null_literal_operand_with_ignore_nulls_false_nulls_every_row(self, backend_name, typed_frame, collect_expr):
+        frame = typed_frame(INTS)
+        expr = ma.sum_horizontal(ma.col("a"), ma.lit(None), ma.col("b"), ignore_nulls=False)
+        assert collect_expr(frame, expr) == [None, None, None, None]
+
     def test_output_name_is_first_operand_and_alias_overrides_it(self, backend_name, typed_frame):
         frame = typed_frame(INTS)
         plain = ma.relation(frame).select(ma.sum_horizontal(ma.col("a"), ma.col("b"))).to_polars()

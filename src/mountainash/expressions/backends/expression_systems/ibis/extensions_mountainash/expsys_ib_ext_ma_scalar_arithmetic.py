@@ -95,7 +95,8 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
         """Return ``(term, dtype)`` ready for the fold; ``dtype`` None = literal with no native dtype.
 
         Boolean operands are cast to int64 (Polars sums Booleans as integers) in BOTH
-        modes; a bare Ibis ``bool + bool`` would stay Boolean.
+        modes; Decimal operands are widened to precision 38 like Polars when the resolver
+        reports a precision (the scale is kept).
         """
         import ibis.expr.datatypes as dt
 
@@ -107,6 +108,9 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
         native = dt.dtype(native)
         if native.is_boolean():
             return term.cast("int64"), dt.int64
+        if native.is_decimal() and native.precision is not None and native.precision < 38:
+            wide = dt.Decimal(38, native.scale)
+            return term.cast(wide), wide
         return term, native
 
     def _sum_zero_dtype(self, dtypes, resolved):
@@ -157,7 +161,21 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
         import ibis
 
         if not ignore_nulls:
-            prepared = [self._sum_operand(o.native, o.resolved) for o in operands]
+            if all(o.resolved.descriptor.logical_kind == "null" for o in operands):
+                # Only null literals: the row is null (and ``NullScalar + NullScalar`` is not defined in Ibis).
+                return operands[0].native
+            prepared = [
+                (None, None) if o.resolved.descriptor.logical_kind == "null" else self._sum_operand(o.native, o.resolved)
+                for o in operands
+            ]
+            if any(term is None for term, _ in prepared):
+                # ``column + NullScalar`` is not defined in Ibis: type each null literal from its siblings.
+                typed = [(o, p) for o, p in zip(operands, prepared) if p[0] is not None]
+                null_dtype = self._sum_zero_dtype([d for _, (_, d) in typed], [o.resolved for o, _ in typed])
+                prepared = [
+                    (ibis.literal(None, type=null_dtype), null_dtype) if term is None else (term, dtype)
+                    for term, dtype in prepared
+                ]
             return self._plus_fold(self._lift_terms([term for term, _ in prepared]))
 
         # A literal NULL operand contributes nothing (its kind is "null").

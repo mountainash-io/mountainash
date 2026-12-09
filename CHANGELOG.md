@@ -19,6 +19,12 @@
 ### Added
 - `PydataConstructionError`.
 
+### Fixed
+- `ma.sum_horizontal` now matches `pl.sum_horizontal` (backlog 397): nulls are skipped (a row of only nulls sums to `0`), it returns the full expression builder so `.alias()` works, and `ignore_nulls=False` restores null propagation. It is a dedicated `FKEY_MOUNTAINASH_SCALAR_ARITHMETIC.SUM_HORIZONTAL` node instead of a nested `+` fold. On Ibis, operand dtypes come from the input table's schema (both option values; Booleans are cast to integers); text and `ma.native(...)` operands, or compiling without an input table, raise `BackendCapabilityError`.
+
+### Changed
+- Known differences from Polars, as strict expected failures with capability facts: Boolean operands return `int64` (not `uint32`) and `Int32` sums return `Int64` on Ibis; SQLite returns `inf` for `-inf + inf` rows and has no UInt64/decimal/duration; Narwhals has no native `ignore_nulls`, fails on Arrow-backed Booleans (both option values) and (PyArrow) null literals, and treats pandas NaN as null.
+
 ### Known limits
 - Conversions `conform` lacks on some backends (text to datetime on Ibis-DuckDB/SQLite and every Narwhals backend, text to Boolean on SQLite, UTF-8 bytes to text on DuckDB, float to int with a chosen rounding mode) raise the existing typed capability error. They are tracked as backlog 432.
 - Pandas destinations keep their NumPy-backed import policy (NaN and null collapse, nullable large ints widen to float).
