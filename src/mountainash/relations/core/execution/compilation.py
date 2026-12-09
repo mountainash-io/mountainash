@@ -132,6 +132,7 @@ class CompilationSession:
         from mountainash.core.constants import CONST_BACKEND
         from mountainash.relations.core.execution.location import ExecutionLocation as _Location
         from mountainash.relations.core.execution.metadata import CompilationMetadata, CompiledSubtree
+        from mountainash.relations.core.execution.observation import terminal_egress
         from mountainash.relations.core.execution.preparation import TransferRequirement
         from mountainash.relations.core.materialization import ExecutionForm
 
@@ -142,14 +143,16 @@ class CompilationSession:
             envelope = CompiledSubtree(
                 arrow, source, self.prepared.tokens.token(arrow), CompilationMetadata(),
             )
-            return self.transport.transfer(envelope, terminal).value
+            with terminal_egress():
+                return self.transport.transfer(envelope, terminal).value
         envelope = self._root_envelope
         if envelope is None:
             envelope, _ = self.compile(root_key)
         requirement = self.prepared.transfers.get(root_key)
         if requirement is not None:
             envelope = self.transport.transfer(envelope, requirement)
-        return self.transport.transfer(envelope, terminal).value
+        with terminal_egress():
+            return self.transport.transfer(envelope, terminal).value
 
     def _compile_once(self, key: str):
         from mountainash.core.constants import CONST_BACKEND
