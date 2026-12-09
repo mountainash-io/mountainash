@@ -158,6 +158,23 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
             return i128
         return dt.dtype(f"int{unsigned.nbytes * 16}")
 
+    def _literal_supertype(self, result, kind, value):
+        """Fold one untyped literal into the running result, in operand order (as Polars does).
+
+        A float literal makes an integer/decimal result Float64 and leaves a float result
+        alone (Float32 stays Float32); an integer literal leaves a float or decimal result
+        alone and otherwise takes part by its value (``_literal_int_supertype``).
+        """
+        import ibis.expr.datatypes as dt
+
+        if result is not self._INT128 and (result.is_floating() or result.is_decimal() and kind != "float"):
+            return result
+        if kind == "float":
+            return dt.float64
+        if value is None:  # an integer literal that is not a plain Python int: adopt the column dtype
+            return result
+        return self._literal_int_supertype(result, value)
+
     def _literal_int_supertype(self, result, value):
         """Supertype of an integer result and an untyped integer literal, by the literal's value range.
 
@@ -211,10 +228,23 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
             "boolean" if d is not None else k for d, k in zip(dtypes, kinds) if d is None or d.is_boolean()
         }
         if typed:
-            result = typed[0]
-            for other in typed[1:]:
-                result = self._sum_supertype(result, other)
-            if result is not self._INT128:
+            i128 = self._INT128
+            result = None
+            pending = []  # literals before the first column adopt that column's dtype
+            for dtype, kind, value in zip(dtypes, kinds, literals):
+                if dtype is not None and dtype.is_boolean() or dtype is None and kind == "boolean":
+                    continue  # a Boolean adopts the others' dtype
+                if dtype is not None:
+                    result = dtype if result is None else self._sum_supertype(result, dtype)
+                    if pending:
+                        for pending_kind, pending_value in pending:
+                            result = self._literal_supertype(result, pending_kind, pending_value)
+                        pending = []
+                elif result is None:
+                    pending.append((kind, value))
+                else:
+                    result = self._literal_supertype(result, kind, value)
+            if result is not i128:
                 if not (result.is_integer() or result.is_floating() or result.is_decimal()):
                     if result.is_interval() and not literal_kinds:
                         return result  # durations of one type
@@ -223,12 +253,7 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
                     if result.scale is None:
                         raise self._no_typed_zero(f"dtype {result} (no scale)")
                     result = dt.Decimal(38, result.scale)
-            if "float" in literal_kinds and (result is self._INT128 or not result.is_floating()):
-                return dt.float64
-            if result is self._INT128 or result.is_integer():
-                for value in (v for d, v in zip(dtypes, literals) if d is None and v is not None):
-                    result = self._literal_int_supertype(result, value)
-            if result is self._INT128:
+            if result is i128:
                 raise self._no_typed_zero("an Int128 result (Polars widens a signed integer with UInt64 to Int128), which Ibis does not have")
             return result
         if literal_kinds <= {"integer", "boolean"}:

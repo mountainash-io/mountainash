@@ -44,6 +44,10 @@ DECIMAL_AND_FLOAT = pa.table({
     "a": pa.array([Decimal("1.25"), None, None], pa.decimal128(10, 2)),
     "f": pa.array([1.234, 2.5, None], pa.float64()),
 })
+INT8_FLOAT32 = pa.table({
+    "i": pa.array([2, None, None], pa.int8()),
+    "f": pa.array([1.5, 2.5, None], pa.float32()),
+})
 UINT64 = pa.table({
     "a": pa.array([2**63 + 5, None, None], pa.uint64()),
     "b": pa.array([1, 2, None], pa.uint64()),
@@ -190,6 +194,33 @@ class TestSumHorizontalTypes:
             actual = ma.relation(typed_frame(DECIMAL_AND_FLOAT)).select(expr.name.alias("r")).to_polars()["r"]
             _assert_values(actual, oracle)
             _assert_dtype(actual, oracle)
+
+    @pytest.mark.parametrize("ignore_nulls", [True, False])
+    @pytest.mark.parametrize("placement", ["between", "first", "last"])
+    def test_large_integer_literal_beside_int8_and_float32(self, backend_name, typed_frame, placement, ignore_nulls):
+        """Polars folds left to right: Int8 + 1000000001 is Int32, and Int32 + Float32 is Float64."""
+        order = {
+            "between": lambda i, v, f: (i, v, f),
+            "first": lambda i, v, f: (v, i, f),
+            "last": lambda i, v, f: (i, f, v),
+        }[placement]
+        oracle = pl.from_arrow(INT8_FLOAT32).select(
+            pl.sum_horizontal(*order(pl.col("i"), pl.lit(1000000001), pl.col("f")), ignore_nulls=ignore_nulls).alias("r")
+        )["r"]
+        with expect_call_failure(
+            when=backend_name in {"pandas", "narwhals-pandas", "narwhals-pyarrow"},
+            reason="Arrow-backed Narwhals casts the integer literal to the Float32 column's type and fails (ArrowInvalid: Integer value not in range -16777216 to 16777216) instead of promoting to Float64",
+            errors=(pa.ArrowInvalid,),
+        ):
+            expr = ma.sum_horizontal(*order(ma.col("i"), ma.lit(1000000001), ma.col("f")), ignore_nulls=ignore_nulls)
+            actual = ma.relation(typed_frame(INT8_FLOAT32)).select(expr.name.alias("r")).to_polars()["r"]
+            _assert_values(actual, oracle)
+            with expect_call_failure(
+                when=backend_name == "ibis-sqlite" and placement == "last",
+                reason="SQLite stores Float32 as a double, so a Float32 result reads back as Float64 (a plain ma.col('f') select returns Float64 too)",
+                errors=(AssertionError,),
+            ):
+                _assert_dtype(actual, oracle)
 
     def test_uint64_above_the_int64_range(self, backend_name, typed_frame):
         with expect_call_failure(

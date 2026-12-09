@@ -272,3 +272,76 @@ def test_end_to_end_three_operands_with_a_final_float_survive_an_int128_intermed
                 assert_series_equal(actual, expected)
     finally:
         connection.disconnect()
+
+
+# --- literals fold at their position (Polars folds the supertype left to right) -----------------
+
+LITERAL_VALUES_IN_MIX = [2, 300, 70000, 1000000001, 2**40, -1, -300, 1.5]
+COLUMN_PAIRS_IN_MIX = [
+    ("i8", "f32"), ("u8", "f32"), ("i8", "u8"), ("u64", "f32"), ("i64", "f64"), ("d10_2", "f32"),
+    ("i8", "d10_2"), ("i16", "u16"), ("f32", "f64"), ("i32", "f32"),
+]
+
+
+def _mix_oracle(operands):
+    """Polars' result dtype for operands given as column names or literal values; None where Polars raises."""
+    frame = pl.DataFrame({n: _series(n, POLARS_TO_IBIS[n][0]) for n in POLARS_TO_IBIS if n != "bool"})
+    expressions = [pl.col(o) if isinstance(o, str) else pl.lit(o) for o in operands]
+    try:
+        return frame.select(pl.sum_horizontal(*expressions).alias("r"))["r"].dtype
+    except Exception:
+        return None
+
+
+def _mix_cases():
+    cases = []
+    for first, second in COLUMN_PAIRS_IN_MIX:
+        for value in LITERAL_VALUES_IN_MIX:
+            for operands in sorted(
+                {(value, first, second), (first, value, second), (first, second, value),
+                 (value, second, first), (second, value, first), (second, first, value)},
+                key=repr,
+            ):
+                expected = _mix_oracle(operands)
+                if expected is not None:
+                    cases.append((operands, expected))
+    return cases
+
+
+MIX_CASES = _mix_cases()
+
+
+@pytest.mark.parametrize("operands, expected", MIX_CASES, ids=[",".join(map(str, o)) for o, _ in MIX_CASES])
+def test_literal_placement_in_a_three_operand_mix_matches_polars(operands, expected):
+    dtypes = [_ibis(o) if isinstance(o, str) else None for o in operands]
+    kinds = ["other" if isinstance(o, str) else ("float" if isinstance(o, float) else "integer") for o in operands]
+    literals = [None if isinstance(o, str) else o for o in operands]
+    if str(expected) == "Int128":
+        with pytest.raises(BackendCapabilityError, match="Int128"):
+            _system()._sum_result_dtype(dtypes, kinds, literals)
+        return
+    result = _system()._sum_result_dtype(dtypes, kinds, literals)
+    assert ibis.dtype(result) == ibis.dtype(_polars_to_ibis_dtype(expected)), f"{result} != {expected}"
+
+
+def test_end_to_end_a_large_integer_literal_between_an_int8_and_a_float32_column():
+    import mountainash as ma
+    from polars.testing import assert_series_equal
+
+    table = pl.DataFrame({
+        "i": pl.Series([2, None], dtype=pl.Int8),
+        "f": pl.Series([1.5, None], dtype=pl.Float32),
+    })
+    connection = ibis.duckdb.connect()
+    try:
+        frame = connection.create_table("t", table.to_arrow())
+        for ignore_nulls in (True, False):
+            expected = table.select(
+                pl.sum_horizontal("i", pl.lit(1000000001), "f", ignore_nulls=ignore_nulls).alias("r")
+            )["r"]
+            actual = ma.relation(frame).select(
+                ma.sum_horizontal(ma.col("i"), ma.lit(1000000001), ma.col("f"), ignore_nulls=ignore_nulls).name.alias("r")
+            ).to_polars()["r"]
+            assert_series_equal(actual, expected)  # values AND dtype (Float64)
+    finally:
+        connection.disconnect()
