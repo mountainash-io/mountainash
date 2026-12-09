@@ -1249,11 +1249,14 @@ class Relation(RelationBase):
         """Execute and return rows as a list of named tuples."""
         return self._egress_strategy()._to_list_of_named_tuples(self._python_source())
 
-    def to_typed_named_tuples(self, *, preserve_dates: bool = False) -> Sequence[tuple]:
-        """Execute and return rows as typed named tuples with __annotations__."""
-        return self._egress_strategy()._to_list_of_typed_named_tuples(
-            self._python_source(), preserve_dates=preserve_dates,
-        )
+    def to_typed_named_tuples(self) -> Sequence[tuple]:
+        """Execute and return rows as typed named tuples.
+
+        ``__annotations__`` names, for every column, the Python type of its values from the
+        canonical dtype mapping (``date`` is ``datetime.date``, a list column ``list[int]``,
+        a struct ``dict``); a column with no scalar type is ``Any``.
+        """
+        return self._egress_strategy()._to_list_of_typed_named_tuples(self._python_source())
 
     def to_pyarrow(self) -> Any:
         """Execute and return a PyArrow Table.
@@ -1447,12 +1450,10 @@ class Relation(RelationBase):
     def to_index_of_typed_named_tuples(
         self,
         index_fields: Union[str, list[str]],
-        *,
-        preserve_dates: bool = False,
     ) -> dict[Any, list]:
         """Execute and return rows grouped by index_fields as typed named tuples."""
         return self._egress_strategy()._to_index_of_typed_named_tuples(
-            self._python_source(), index_fields=index_fields, preserve_dates=preserve_dates,
+            self._python_source(), index_fields=index_fields,
         )
 
     # --- Introspection ---

@@ -117,23 +117,11 @@ class TestEgressNamedTuples:
         assert hasattr(row, "name")
         assert row.name == "Alice"
 
-    def test_to_list_of_typed_named_tuples_with_date_preserve_false(self, test_df_with_date):
-        result = EgressPydata._to_list_of_typed_named_tuples(
-            test_df_with_date, preserve_dates=False
-        )
+    def test_to_list_of_typed_named_tuples_annotates_dates_as_dates(self, test_df_with_date):
+        result = EgressPydata._to_list_of_typed_named_tuples(test_df_with_date)
         assert len(result) == 2
         row = result[0]
-        assert hasattr(row, "birth_date")
-
-    def test_to_list_of_typed_named_tuples_with_date_preserve_true(self, test_df_with_date):
-        result = EgressPydata._to_list_of_typed_named_tuples(
-            test_df_with_date, preserve_dates=True
-        )
-        assert len(result) == 2
-        row = result[0]
-        assert hasattr(row, "birth_date")
-        # preserve_dates=True maps date column annotation to datetime.date
-        # The actual row values are native Python dates from df.rows()
+        assert type(row).__annotations__["birth_date"] is datetime.date
         assert isinstance(row.birth_date, datetime.date)
 
     def test_typed_named_tuples_annotations_set(self, test_df):

@@ -125,7 +125,7 @@ These are the reverse of [Relations from Python data](../07-relations/index.md#r
 
 <!-- concept:484 -->
 
-`to_dataclasses(cls, *, spec=None, auto_derive_schema=True, apply_defaults=False)` builds one dataclass instance per row, and `to_pydantic(cls, *, spec=None, auto_derive_schema=True)` one Pydantic model per row. Columns match fields by name, and columns with no field are dropped from the output. A field with no matching column receives `None`; `apply_defaults=True` gives it the dataclass default. Pydantic validation applies its usual coercion. A [TableSchema](../10-table-schemas-and-datapackage/index.md#tableschema-and-fields) passed as `spec` can rename columns on the way out with `rename_from`:
+`to_dataclasses(cls, *, spec=None, auto_derive_schema=True, apply_defaults=False)` builds one dataclass instance per row, and `to_pydantic(cls, *, spec=None, auto_derive_schema=True)` one Pydantic model per row. Columns match fields by name, and columns with no field are dropped from the output. A field with a default and no matching column keeps that default; `apply_defaults=True` also replaces a null value with the field's default. Pydantic validation applies its usual coercion. A [TableSchema](../10-table-schemas-and-datapackage/index.md#tableschema-and-fields) passed as `spec` can rename columns on the way out with `rename_from`:
 
 ```python
 from dataclasses import dataclass
@@ -151,28 +151,37 @@ class Payment:
     total: float
 
 
+@dataclass
+class Shipment:
+    order_id: int
+    carrier: str
+
+
 print(ordered.to_dataclasses(Order)[0])
-print(ordered.to_dataclasses(Order, apply_defaults=True)[0])
 print(ordered.to_pydantic(OrderModel)[0])
 spec = ma.TableSchema(fields={
     "id": ma.FieldDefinition(type="integer", rename_from="order_id"),
     "total": ma.FieldDefinition(type="number", rename_from="amount"),
 })
 print(ordered.to_dataclasses(Payment, spec=spec)[0])
+try:
+    ordered.to_dataclasses(Shipment)
+except ma.MountainashError as exc:
+    print(type(exc).__name__, exc)
 ```
 
 ```text
-Order(order_id=1, amount=25.0, note=None)
 Order(order_id=1, amount=25.0, note='none')
 order_id='1' amount=25.0
 Payment(id=1, total=25.0)
+MissingModelFieldsError Shipment requires field(s) 'carrier' but the result has no such column (columns: ['order_id', 'customer_id', 'amount']); give the field a default or select/rename the column
 ```
 
-A missing required field also receives `None`, silently, so check the model against the relation's [columns](../07-relations/index.md#schema-and-columns) when that matters. With `auto_derive_schema=True` and no `spec`, the terminal derives a schema from the class to guide conversion.
+A required field (one with no default) that has no matching column raises `MissingModelFieldsError` before any row is built, naming the missing fields and the relation's [columns](../07-relations/index.md#schema-and-columns); a field with a default keeps it. With `auto_derive_schema=True` and no `spec`, the terminal derives a schema from the class to guide conversion.
 
 <!-- concept:485 -->
 
-`to_named_tuples()` returns rows as named tuples of a generated `Row` type. The terminal turns column names into valid identifiers: other characters become `_`, dots become `__`, a leading digit gets an `f` prefix, a Python keyword gets a trailing `_`, and duplicates get `_2`, `_3`. `to_typed_named_tuples(*, preserve_dates=False)` also sets `Row.__annotations__` from the column dtypes.
+`to_named_tuples()` returns rows as named tuples of a generated `Row` type. The terminal turns column names into valid identifiers: other characters become `_`, dots become `__`, a leading digit gets an `f` prefix, a Python keyword gets a trailing `_`, and duplicates get `_2`, `_3`. `to_typed_named_tuples()` also sets `Row.__annotations__` from the column dtypes.
 
 The indexed terminals group rows by one or more key columns: `to_index_of_dicts(index_fields)` returns a dict from key value to the list of row dicts with that key, and `to_index_of_tuples`, `to_index_of_named_tuples` and `to_index_of_typed_named_tuples` do the same with the other row types. Each grouped row keeps the key column.
 
@@ -189,11 +198,11 @@ print({key: [row["order_id"] for row in rows] for key, rows in by_customer.items
 
 ```text
 Row(order_id=1, class_='a', placed=datetime.date(2026, 1, 1))
-{'order_id': <class 'int'>, 'class_': <class 'str'>, 'placed': <class 'str'>}
+{'order_id': <class 'int'>, 'class_': <class 'str'>, 'placed': <class 'datetime.date'>}
 {10: [1, 3], 20: [2]}
 ```
 
-By default, `to_typed_named_tuples()` annotates date and time columns as `str`, while the values themselves are `date` and `datetime` objects. `preserve_dates=True` makes the annotations match the values and leaves the values as they are.
+Every annotation names the Python type of the column's values, from the canonical dtype mapping: `int`, `float`, `bool`, `str`, `bytes`, `datetime.date`, `datetime.datetime`, `datetime.time`, `datetime.timedelta`, `decimal.Decimal`, `list[...]` with the element's annotation, `dict` for structs and maps, and `Any` for a column with no scalar type.
 
 ## Scalar terminals
 

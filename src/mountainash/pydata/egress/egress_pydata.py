@@ -8,7 +8,8 @@ dataclasses and Pydantic models from those columns; nothing here knows which eng
 """
 from __future__ import annotations
 
-import datetime
+import dataclasses
+import decimal
 import keyword as _keyword
 import logging
 import re as _re
@@ -200,28 +201,39 @@ class PythonColumns:
         return [dict(zip(self.names, row)) for row in self.rows()]
 
 
-def _annotation(arrow_type: Any, preserve_dates: bool) -> Any:
-    """Typed-named-tuple annotation of one column (``Any`` where no scalar type is stated)."""
+def _annotation(arrow_type: Any) -> Any:
+    """Typed-named-tuple annotation of one column: the Python type its values have.
+
+    Scalars come from the canonical dtype mapping (``SCHEMA_TYPES`` of the Python target);
+    lists nest their element annotation and structs/maps are ``dict``. ``Any`` where no Python
+    type is stated (a natively read column, a null type, an interval or any unrecognised type).
+    """
     import pyarrow as pa
+
+    from mountainash.core.dtypes.canonical import dtype_family
+    from mountainash.core.dtypes.errors import UnknownDtypeError
+    from mountainash.core.dtypes.registry import registry
+    from mountainash.core.dtypes.target_python import SCHEMA_TYPES
+    from mountainash.core.dtypes.targets import TypeTarget
 
     if arrow_type is None:
         return Any
     kinds = pa.types
-    if kinds.is_integer(arrow_type):
-        return int
-    if kinds.is_floating(arrow_type):
-        return float
-    if kinds.is_boolean(arrow_type):
-        return bool
-    if kinds.is_string(arrow_type) or kinds.is_large_string(arrow_type):
-        return str
-    if kinds.is_date(arrow_type):
-        return datetime.date if preserve_dates else str
-    if kinds.is_timestamp(arrow_type):
-        return datetime.datetime if preserve_dates else str
-    if kinds.is_time(arrow_type):
-        return datetime.time if preserve_dates else str
-    return Any
+    if kinds.is_dictionary(arrow_type):
+        return _annotation(arrow_type.value_type)
+    if kinds.is_list(arrow_type) or kinds.is_large_list(arrow_type) or kinds.is_fixed_size_list(arrow_type):
+        return list[_annotation(arrow_type.value_type)]
+    if kinds.is_struct(arrow_type) or kinds.is_map(arrow_type):
+        return dict
+    if kinds.is_decimal(arrow_type):
+        return decimal.Decimal
+    if kinds.is_null(arrow_type) or kinds.is_interval(arrow_type):
+        return Any
+    try:
+        family = dtype_family(registry.from_native(arrow_type, TypeTarget.PYARROW))
+    except UnknownDtypeError:
+        return Any
+    return SCHEMA_TYPES.get(family, Any)
 
 
 class EgressPydata:
@@ -245,12 +257,12 @@ class EgressPydata:
         return PythonColumns.of(source).rows()
 
     @classmethod
-    def _record_class(cls, columns: PythonColumns, *, typed: bool = False, preserve_dates: bool = False):
+    def _record_class(cls, columns: PythonColumns, *, typed: bool = False):
         sanitized, _ = _sanitize_namedtuple_fields(list(columns.names))
         record = namedtuple("Row", sanitized)
         if typed:
             record.__annotations__ = {
-                name: _annotation(arrow_type, preserve_dates) for name, arrow_type in zip(sanitized, columns.types)
+                name: _annotation(arrow_type) for name, arrow_type in zip(sanitized, columns.types)
             }
         return record
 
@@ -261,9 +273,9 @@ class EgressPydata:
         return [record(*row) for row in columns.rows()]
 
     @classmethod
-    def _to_list_of_typed_named_tuples(cls, source: Any, /, preserve_dates: Optional[bool] = False) -> Sequence[Tuple]:
+    def _to_list_of_typed_named_tuples(cls, source: Any, /) -> Sequence[Tuple]:
         columns = PythonColumns.of(source)
-        record = cls._record_class(columns, typed=True, preserve_dates=bool(preserve_dates))
+        record = cls._record_class(columns, typed=True)
         return [record(*row) for row in columns.rows()]
 
     # ======================
@@ -298,10 +310,10 @@ class EgressPydata:
 
     @classmethod
     def _to_index_of_typed_named_tuples(
-        cls, source: Any, /, index_fields: "str | List[str]", preserve_dates: Optional[bool] = False,
+        cls, source: Any, /, index_fields: "str | List[str]",
     ) -> Dict[str, List]:
         columns = PythonColumns.of(source)
-        record = cls._record_class(columns, typed=True, preserve_dates=bool(preserve_dates))
+        record = cls._record_class(columns, typed=True)
         return cls._grouped(columns, index_fields, lambda row: record(*row))
 
     # ======================
@@ -322,15 +334,29 @@ class EgressPydata:
 
         ``spec`` (or, with ``auto_derive_schema``, the dataclass's own declarations) is applied by the
         shared ``Relation.conform`` first; custom converters run on the extracted values.
+        A required field (no default, no default factory) without a column raises
+        ``MissingModelFieldsError``; a defaulted field without a column keeps its default.
+        ``apply_defaults`` additionally replaces a null value by the field's default.
         """
-        from mountainash.pydata.mappers.dataclass_mapping import map_list_of_namedtuples_to_dataclasses
+        from mountainash.pydata.mappers.dataclass_mapping import _apply_field_defaults
         from mountainash.typespec.extraction import extract_schema_from_dataclass
 
         if spec is None and auto_derive_schema:
             spec = extract_schema_from_dataclass(dataclass_type, use_cache=True)
-        return map_list_of_namedtuples_to_dataclasses(
-            cls._conformed_named_tuples(source, spec), dataclass_type, mapping=None, apply_defaults=apply_defaults,
-        )
+        init_fields = [f for f in dataclasses.fields(dataclass_type) if f.init]
+        required = [
+            f.name for f in init_fields
+            if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
+        ]
+        names, rows = cls._conformed_named_tuples(source, spec, dataclass_type, required)
+        present = [f.name for f in init_fields if f.name in names]
+        instances = []
+        for row in rows:
+            values = {name: getattr(row, name) for name in present}
+            if apply_defaults:
+                values = _apply_field_defaults(dataclass_type, values)
+            instances.append(dataclass_type(**values))
+        return instances
 
     @classmethod
     def _to_list_of_pydantic(
@@ -347,15 +373,40 @@ class EgressPydata:
 
         if spec is None and auto_derive_schema:
             spec = extract_schema_from_pydantic(model_class, use_cache=True)
-        return map_list_of_namedtuples_to_pydantic(cls._conformed_named_tuples(source, spec), model_class, mapping=None)
+        required = [
+            name for name, model_field in getattr(model_class, "model_fields", {}).items()
+            if model_field.is_required()
+        ]
+        _, rows = cls._conformed_named_tuples(source, spec, model_class, required)
+        return map_list_of_namedtuples_to_pydantic(rows, model_class, mapping=None)
 
     @classmethod
-    def _conformed_named_tuples(cls, source: Any, spec: Optional["TableSchema"]) -> Sequence[Tuple]:
+    def _conformed_named_tuples(
+        cls, source: Any, spec: Optional["TableSchema"], model: Type, required: Sequence[str],
+    ) -> Tuple[List[str], Sequence[Tuple]]:
+        """The conformed result's (named-tuple field names, rows) for rebuilding ``model``.
+
+        Raises ``MissingModelFieldsError`` before any row is built when a ``required`` model
+        field has no column, so the outcome does not depend on the row count.
+        """
+        from mountainash.core.errors import MissingModelFieldsError
+
         from .egress_helpers import apply_custom_converters_to_python_data, apply_native_conversions_for_egress
 
-        if spec is None:
-            return cls._to_list_of_named_tuples(source)
-        converted, custom = apply_native_conversions_for_egress(source, spec)
-        return apply_custom_converters_to_python_data(
-            cls._to_list_of_named_tuples(converted), custom, data_format="namedtuple",
+        custom: Dict[str, Any] = {}
+        if spec is not None:
+            source, custom = apply_native_conversions_for_egress(source, spec)
+        columns = PythonColumns.of(source)
+        names, _ = _sanitize_namedtuple_fields(list(columns.names))
+        missing = [name for name in required if name not in names]
+        if missing:
+            raise MissingModelFieldsError(
+                f"{model.__qualname__} requires field(s) {', '.join(repr(name) for name in missing)} "
+                f"but the result has no such column (columns: {list(columns.names)}); "
+                "give the field a default or select/rename the column",
+                model=model, missing_fields=missing, columns=list(columns.names),
+            )
+        rows = apply_custom_converters_to_python_data(
+            cls._to_list_of_named_tuples(columns), custom, data_format="namedtuple",
         )
+        return names, rows

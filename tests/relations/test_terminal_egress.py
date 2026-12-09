@@ -126,11 +126,11 @@ class TestToTypedNamedTuples:
         assert len(result) == 3
         assert hasattr(result[0], "__annotations__")
 
-    def test_preserve_dates_parameter(self):
+    def test_date_columns_are_annotated_as_dates(self):
         import datetime
         df = pl.DataFrame({"dt": [datetime.date(2024, 1, 1)]})
         rel = ma.relation(df)
-        result = rel.to_typed_named_tuples(preserve_dates=True)
+        result = rel.to_typed_named_tuples()
         assert result[0].__class__.__annotations__["dt"] is datetime.date
 
 
