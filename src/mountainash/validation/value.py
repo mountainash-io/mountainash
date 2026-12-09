@@ -327,7 +327,8 @@ def _type_format_execute(value: Any, options: Mapping[str, Any]) -> bool | None:
     if type_name == "yearmonth":
         return parse_partial_date_value(value, kind="yearmonth") is not INVALID_VALUE
     if type_name == "geojson":
-        return isinstance(value, Mapping)
+        decoded = decode_geo_text(value)
+        return decoded is not INVALID_VALUE and isinstance(decoded, Mapping)
     if type_name == "geopoint":
         return isinstance(value, (list, tuple)) and len(value) in {2, 3}
     from datetime import date, datetime, time
@@ -677,11 +678,38 @@ def nested_unique_occurrences(
     return found
 
 
+_GEO_TEXT_VALIDATORS = frozenset(
+    {ValueValidatorKey.GEOJSON, ValueValidatorKey.GEOJSON_WINDING, ValueValidatorKey.TOPOJSON}
+)
+
+
+def decode_geo_text(value: Any) -> Any:
+    """The decoded object of a GeoJSON/TopoJSON text value; ``INVALID_VALUE`` if it cannot be.
+
+    Conform emits GEOJSON fields as JSON text. Text goes through conform's strict structured
+    loader (unique object keys, finite numbers, object root); an already-decoded value
+    (a mapping) is returned unchanged.
+    """
+    if not isinstance(value, str):
+        return value
+    from mountainash.conform.structured_transport import (
+        INVALID_STRUCTURED_VALUE,
+        StructuredRoot,
+        decode_structured_value,
+    )
+
+    decoded = decode_structured_value(value, expected_root=StructuredRoot.OBJECT)
+    return INVALID_VALUE if decoded is INVALID_STRUCTURED_VALUE else decoded
+
+
 def _geojson_execute(value: Any, options: Mapping[str, Any]) -> bool | None:
     if value is INVALID_VALUE:
         return None
     if value is None:
         return True
+    value = decode_geo_text(value)
+    if value is INVALID_VALUE:
+        return None
     from mountainash.validation.geospatial import validate_geojson
 
     return not validate_geojson(value)
@@ -692,6 +720,9 @@ def _geojson_winding_execute(value: Any, options: Mapping[str, Any]) -> bool | N
         return None
     if value is None:
         return True
+    value = decode_geo_text(value)
+    if value is INVALID_VALUE:
+        return None
     from mountainash.validation.geospatial import validate_geojson_winding
 
     return not validate_geojson_winding(value)
@@ -702,6 +733,9 @@ def _topojson_execute(value: Any, options: Mapping[str, Any]) -> bool | None:
         return None
     if value is None:
         return True
+    value = decode_geo_text(value)
+    if value is INVALID_VALUE:
+        return None
     from mountainash.validation.geospatial import validate_topojson
 
     return not validate_topojson(value)
@@ -724,6 +758,10 @@ def structured_value_diagnostics(
     """Return every nested diagnostic for an already-failed logical value."""
     if value is INVALID_VALUE or value is None:
         return ()
+    if validator in _GEO_TEXT_VALIDATORS:
+        value = decode_geo_text(value)
+        if value is INVALID_VALUE:
+            return ()
     if validator is ValueValidatorKey.NESTED:
         return tuple(
             StructuredValueDiagnostic(

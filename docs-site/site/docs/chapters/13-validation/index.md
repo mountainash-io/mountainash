@@ -186,8 +186,7 @@ shape: (1, 4)
 └──────────────┴────────────────┴─────────────────────┴────────────────────────────┘
 ```
 
-!!! warning "GeoJSON fields declared in a schema"
-    A field declared with `type=UniversalType.GEOJSON` currently conforms to JSON text and stays as text, so the compiled `<field>_type_format` and `<field>_geojson` checks fail on every non-null row, valid or not. Until that is fixed, validate GeoJSON with a `ValueRule` over a column that already holds GeoJSON objects (a struct column, as above), and declare the column in the contract with a type other than `geojson`.
+GeoJSON, GeoJSON winding, TopoJSON and `TYPE_FORMAT` with `type="geojson"` checks accept either a decoded object or JSON text. Text is decoded with the same strict loader conform uses (object root, unique keys, finite numbers): a field declared with `type=UniversalType.GEOJSON` conforms to JSON text, and its compiled `<field>_type_format` and `<field>_geojson` checks decode it. Text that does not decode fails `TYPE_FORMAT` and is unknown to the other geospatial validators.
 
 !!! warning "Backend limit"
     Conforming GeoJSON text works on Polars only; on other backends the conform step fails and the GeoJSON checks report `error` (`tests/validation/cross_backend/test_typespec_constraints.py`).

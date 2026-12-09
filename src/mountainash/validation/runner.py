@@ -592,6 +592,10 @@ class ValidationRunner:
             )
         elif len(check.fields) == 1:
             values = frame[check.fields[0]].to_list()
+            if check.validator.name in {"GEOJSON", "GEOJSON_WINDING", "TOPOJSON"}:
+                from mountainash.validation.value import decode_geo_text
+
+                values = [decode_geo_text(value) for value in values]
             if check.validator.name in {
                 "JSON_SCHEMA",
                 "GEOJSON",
