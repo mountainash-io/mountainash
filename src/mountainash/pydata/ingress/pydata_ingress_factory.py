@@ -10,6 +10,7 @@ from .base_pydata_ingress_handler import BasePydataIngressHandler
 
 if TYPE_CHECKING:
     from enum import Enum
+    import pyarrow as pa
     from mountainash.core.types import PolarsFrame
     from mountainash.typespec.spec import TableSchema
 
@@ -25,9 +26,9 @@ class PydataIngressFactory(BaseStrategyFactory[Any, BasePydataIngressHandler]):
                 *,
                 source_table_schema: Optional['TableSchema'] = None,
                 inline_conform: bool = True,
-    ) -> PolarsFrame:
+    ) -> "pa.Table | PolarsFrame":
         """
-        Convert Python data structure to Polars DataFrame.
+        Convert Python data structure to Arrow (or a native frame).
 
         This is the main public interface for data conversion.
 
@@ -38,16 +39,18 @@ class PydataIngressFactory(BaseStrategyFactory[Any, BasePydataIngressHandler]):
             inline_conform: Apply target conversions, independently of source typing.
 
         Returns:
-            pl.DataFrame: Converted DataFrame
+            Arrow table for Python values; a Polars frame for native Series dictionaries, native
+            frames and any column holding Arrow-unrepresentable objects.
 
         Raises:
+            PydataConstructionError: If a column cannot be held exactly (a ``ValueError``).
             ValueError: If no suitable strategy is found or conversion fails
 
         Example:
             # >>> factory = PydataConverterFactory()
-            >>> df = PydataConverter.convert([{"id": 1, "name": "Alice"}])
-            >>> isinstance(df, pl.DataFrame)
-            True
+            >>> table = PydataIngressFactory.convert([{"id": 1, "name": "Alice"}])
+            >>> table.column_names
+            ['id', 'name']
         """
         strategy = cls.get_strategy(data)
         return strategy.convert(
@@ -181,58 +184,3 @@ class PydataIngressFactory(BaseStrategyFactory[Any, BasePydataIngressHandler]):
 
         # Fallback to default strategy
         return CONST_PYTHON_DATAFORMAT.UNKNOWN
-
-    # @classmethod
-    # def _select_strategy(cls, strategy_key: str, data: Any, **kwargs):
-    #     """Select conversion strategy with intelligent fallbacks."""
-    #     # Direct strategy mapping
-    #     if strategy_key in cls._strategies:
-    #         return cls._strategies.get(strategy_key)
-
-    #     # Fallback to compatible strategies
-    #     if strategy_key == "pydantic" and "dataclass" in cls._strategies:
-    #         logger.debug("Pydantic not available, falling back to dataclass converter")
-    #         return cls._strategies.get("dataclass")
-
-    #     # Fallback to default strategy
-    #     if "default" in cls._strategies:
-    #         logger.debug(f"No specific strategy for {strategy_key}, using default converter")
-    #         return cls._strategies.get("default")
-
-    #     return super()._select_strategy(strategy_key, data, **kwargs)
-
-
-
-    # @classmethod
-    # def _register_strategies(cls, backends: Dict[str, bool]) -> None:
-    #     """Register available conversion strategies."""
-    #     # Core strategies always available
-    #     try:
-    #         from .dataframe_from_pydict import DataframeFromPydict
-    #         from .dataframe_from_pylist import DataframeFromPylist
-    #         cls._strategies["pydict"] = DataframeFromPydict
-    #         cls._strategies["pylist"] = DataframeFromPylist
-    #     except ImportError as e:
-    #         logger.debug(f"Could not import core conversion strategies: {e}")
-
-    #     # Optional strategies based on available backends
-    #     if backends.get("pydantic", False):
-    #         try:
-    #             from .dataframe_from_pydantic import DataframeFromPydantic
-    #             cls._strategies["pydantic"] = DataframeFromPydantic
-    #         except ImportError as e:
-    #             logger.debug(f"Could not import Pydantic converter: {e}")
-
-    #     # Dataclass support (standard library)
-    #     try:
-    #         from .dataframe_from_dataclass import DataframeFromDataclass
-    #         cls._strategies["dataclass"] = DataframeFromDataclass
-    #     except ImportError as e:
-    #         logger.debug(f"Could not import dataclass converter: {e}")
-
-    #     # Default strategy if available
-    #     try:
-    #         from .dataframe_from_default import DataframeFromDefault
-    #         cls._strategies["default"] = DataframeFromDefault
-    #     except ImportError as e:
-    #         logger.debug(f"Could not import default converter: {e}")

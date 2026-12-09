@@ -16,6 +16,7 @@ from.pydata_ingress_factory import PydataIngressFactory
 # from .base_pydata_converter import BasePydataConverter
 
 if TYPE_CHECKING:
+    import pyarrow as pa
     from mountainash.core.types import PolarsFrame
     from mountainash.typespec.spec import TableSchema
 
@@ -97,12 +98,12 @@ class PydataIngress():
                 *,
                 source_table_schema: Optional['TableSchema'] = None,
                 inline_conform: bool = True,
-    ) -> PolarsFrame:
+    ) -> "pa.Table | PolarsFrame":
         """
-        Convert Python data structure to Polars DataFrame.
+        Convert Python data structure to Arrow (or a native frame).
 
-        Source dtypes resolve per column: explicit source_table_schema, then model
-        annotations, then bounded native inference. Unrefined ANY is no override.
+        Source dtypes resolve per column: explicit source_table_schema, then supported model
+        annotations, then full-scan value inference. Unrefined ANY is no override.
         table_schema is a conversion target, never source-type evidence.
 
         Args:
@@ -113,15 +114,17 @@ class PydataIngress():
                 applies source typing during construction.
 
         Returns:
-            pl.DataFrame: Converted DataFrame
+            Arrow table for Python values; a Polars frame for native Series dictionaries,
+            native frames and any column holding Arrow-unrepresentable objects.
 
         Raises:
+            PydataConstructionError: If a column cannot be held exactly (a ``ValueError``).
             ValueError: If no suitable strategy is found or conversion fails
 
         Example:
-            >>> df = PydataIngress.convert([{"id": 1, "name": "Alice"}])
-            >>> isinstance(df, pl.DataFrame)
-            True
+            >>> table = PydataIngress.convert([{"id": 1, "name": "Alice"}])
+            >>> table.column_names
+            ['id', 'name']
         """
         strategy = PydataIngressFactory.get_strategy(data)
         return strategy.convert(

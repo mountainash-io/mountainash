@@ -155,14 +155,23 @@ class MaterializationScope:
 def rows_to_arrow(rows: Sequence[Mapping[str, Any]]) -> "pa.Table":
     """Arrow table from row dicts with every key any row carries (first-seen order).
 
-    ``pa.Table.from_pylist`` takes its columns from the first row only and
-    silently drops keys that first appear later; here a key missing from a
-    row becomes null, matching Polars and Narwhals row ingress.
+    Built by the shared PyData constructor (``pydata.ingress.arrow_construction``): a key missing
+    from a row becomes null, every value is scanned, and a column that cannot be held exactly
+    raises ``PydataConstructionError``. ``pa.Table.from_pylist`` is never used: it takes its
+    columns from the first row only and silently drops later keys.
     """
-    import pyarrow as pa
+    from mountainash.pydata.ingress.arrow_construction import build_table, rows_to_columns
 
-    names = list(dict.fromkeys(name for row in rows for name in row))
-    return pa.table({name: [row.get(name) for row in rows] for name in names})
+    columns, count = rows_to_columns(rows)
+    return build_table(columns, count, allow_objects=False)
+
+
+def columns_to_arrow(columns: Mapping[str, Sequence[Any]]) -> "pa.Table":
+    """Arrow table from a mapping of column name to values, by the same constructor."""
+    from mountainash.pydata.ingress.arrow_construction import build_table
+
+    lists = {name: list(values) for name, values in columns.items()}
+    return build_table(lists, len(next(iter(lists.values()), ())), allow_objects=False)
 
 
 def _assert_declared_family(
@@ -303,6 +312,10 @@ def diagnostic_polars_view(native: NativeExecutionValue) -> DiagnosticFrameView:
         return DiagnosticFrameView(arrow_frame, native.value_identity)
 
     if is_narwhals_dataframe(value):
+        wrapped = value.to_native()
+        if is_polars_dataframe(wrapped):
+            # Read in place: a Polars Object column has no Arrow form.
+            return DiagnosticFrameView(wrapped, native.value_identity)
         arrow_native = value.to_arrow()
         arrow_frame = cast("pl.DataFrame", pl.from_arrow(arrow_native))
         return DiagnosticFrameView(arrow_frame, native.value_identity)

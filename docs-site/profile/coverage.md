@@ -97,7 +97,6 @@ Modules not referenced by any facet: none.
 - `pipelines` module docstring links `docs/guides/pipelines.md`, which does not exist.
 - The `expressions/__init__.py` docstring still lists Pandas as a supported backend, and the `expression_nodes` docstring says "6 core node types". Both are stale.
 - The relational-ast principle says "10 core nodes", but the code has 8 Substrait nodes plus Mountainash extension nodes.
-- `pydata.egress` still uses legacy aliases (`EgressPydataFromPolars`, `BaseEgressStrategy`).
 - No `examples/` directory exists. Executive and hype facets need runnable, test-backed demos.
 - Dependency/dependent lists come from import scans, including lazy and `TYPE_CHECKING` imports. `core` and `typespec` show non-eager back-edges, which are recorded as cycle risks.
 

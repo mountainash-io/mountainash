@@ -52,6 +52,9 @@ class NarwhalsBaseRelationSystem(BaseRelationSystem):
         frame = nw.from_native(native)
         if isinstance(frame, nw.LazyFrame):
             frame = frame.collect()
+        from mountainash.relations.core.arrow_limits import refuse_object_export
+
+        refuse_object_export(frame, source_family="narwhals", source_dialect=source.dialect, route="export")
         if frame.implementation.is_pandas():
             # An index is not data; to_arrow() would emit a named index as a column.
             # Pandas schema metadata is not data either: consumers that rebuild a
@@ -81,6 +84,10 @@ class NarwhalsBaseRelationSystem(BaseRelationSystem):
             raise ValueError(
                 f"eager Arrow import unsupported for lazy-only narwhals implementation {location.dialect!r}"
             )
+        if impl in ("polars", "lazy") and not callable(arrow):  # a deferred payload is checked at import
+            from mountainash.relations.core.arrow_limits import refuse_decimal256_import
+
+            refuse_decimal256_import(arrow, destination_family="narwhals", destination_dialect=location.dialect)
 
     def import_into(
         self, arrow: pa.Table, *, location: ExecutionLocation, owned: bool = False,

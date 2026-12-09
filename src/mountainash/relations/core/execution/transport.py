@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-import pyarrow as pa
-
 from mountainash.conform.diagnostics import OperationDiagnosticTrace
 from mountainash.core.capabilities.policy import (
     _prepare_capability_context, _resolve_policy,
@@ -17,10 +15,14 @@ from mountainash.core.errors import BackendConversionError
 from mountainash.relations.core.errors import UnsupportedRelationTransportError
 from mountainash.relations.core.execution.location import ExecutionLocation, LocationResolver
 from mountainash.relations.core.execution.metadata import CompilationMetadata, CompiledSubtree, Imported
-from mountainash.relations.core.materialization import ExecutionForm, MaterializationScope, rows_to_arrow
+from mountainash.relations.core.materialization import (
+    ExecutionForm, MaterializationScope, columns_to_arrow, rows_to_arrow,
+)
 from mountainash.relations.core.relation_protocols.relsys_base import get_relation_system
 
 if TYPE_CHECKING:
+    import pyarrow as pa
+
     from mountainash.relations.core.execution.location import IdentityTokens
     from mountainash.relations.core.execution.preparation import TransferRequirement
 
@@ -232,7 +234,7 @@ class TransportSession:
     def _move(self, source: CompiledSubtree, requirement: TransferRequirement) -> Imported:
         src, destination, value = source.location, requirement.destination, source.value
         if _is_raw(value):
-            arrow = rows_to_arrow(list(value)) if isinstance(value, (list, tuple)) else pa.table(value)
+            arrow = rows_to_arrow(list(value)) if isinstance(value, (list, tuple)) else columns_to_arrow(value)
         elif (not requirement.owned and src.key == destination.key
                 and not source.metadata.owned_checks and self._physically_bound(source)):
             return Imported(value)

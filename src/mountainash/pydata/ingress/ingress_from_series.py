@@ -95,8 +95,9 @@ class DataframeFromSeriesDict(BasePydataIngressHandler):
             ... }
             >>> df = DataframeFromSeriesDict.convert(data)
         """
-        from .custom_type_helpers import _source_schema_overrides
-        schema_overrides = _source_schema_overrides(source_table_schema)
+        from .custom_type_helpers import _declared_polars_types, ingest_frame
+
+        schema_overrides = _declared_polars_types(source_table_schema)
         pl = import_polars()
         if pl is None:
             raise ImportError("polars is required for this operation")
@@ -150,10 +151,5 @@ class DataframeFromSeriesDict(BasePydataIngressHandler):
         else:
             raise ValueError(f"Unsupported Series type from module: {module_name}")
 
-        # Apply column transformations if provided
-        if table_schema is not None and inline_conform:
-            from .custom_type_helpers import apply_hybrid_conversion_to_dataframe
-            df = apply_hybrid_conversion_to_dataframe(df, table_schema)
-
-        return df
+        return ingest_frame(df, table_schema, inline_conform=inline_conform)
 declare_lowering(DataframeFromSeriesDict.convert.__func__, REPEATABLE)

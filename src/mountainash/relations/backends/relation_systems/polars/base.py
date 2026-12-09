@@ -41,12 +41,18 @@ class PolarsBaseRelationSystem(BaseRelationSystem):
     def export(self, native: Any, *, source: ExecutionLocation) -> pa.Table:
         if hasattr(native, "collect"):
             native = native.collect()
+        from mountainash.relations.core.arrow_limits import refuse_object_export
+
+        refuse_object_export(native, source_family="polars", source_dialect="polars", route="export")
         return native.to_arrow()
 
     def check_import(
         self, arrow: pa.Table | Callable[[], pa.Table], *, location: ExecutionLocation,
     ) -> None:
-        return None
+        from mountainash.relations.core.arrow_limits import refuse_decimal256_import
+
+        if not callable(arrow):  # preparation passes a deferred payload; the import checks the real table
+            refuse_decimal256_import(arrow, destination_family="polars", destination_dialect="polars")
 
     def import_into(
         self, arrow: pa.Table, *, location: ExecutionLocation, owned: bool = False,

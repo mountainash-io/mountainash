@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — 2026-12-07 (PyData Arrow boundary, backlog 121, 126, 127, 388)
+
+### Breaking
+- `PydataIngress.convert` (and the factory and every handler) returns an Arrow table for Python values instead of a Polars frame. Dictionaries of existing native Series, native frames and any result holding a column of Python objects Arrow cannot represent (UUID, `Path`, `Enum`, arbitrary objects, timezone-aware `time`) stay Polars frames; those columns are Polars `Object` columns holding the original instances and are Polars-only. `ma.relation(python_data)` keeps its Polars location and its API.
+- Construction no longer samples: undeclared columns are typed from every value, so a late float turns an int column into `double`, sparse row keys and struct fields are never dropped, and an undeclared `Decimal` column is the smallest `decimal(p, s)` instead of `decimal(38, s)`.
+- Construction only represents values. These succeeded before and now raise `PydataConstructionError` (a `ValueError`, importable from `mountainash.exceptions`, naming the column, the offending value's type and its first row): a column mixing text and numbers, Booleans and numbers, bytes and text, naive and aware datetimes, dates and datetimes, several time zones, `Decimal` and float, an int above 2^53 beside floats, an int at or above 2^63; a declared String holding numbers, Booleans, dates or bytes; a declared Integer holding fractional floats or text; a declared Boolean/Date/Datetime holding numbers or text. Convert with `conform` (or a Python custom converter) instead. `Decimal` NaN/Infinity and a 77-digit `Decimal` are errors too.
+- Target conformance of Python data is the shared `Relation.conform` for every input shape. A field with `rename_from` now replaces its source (`raw` → `new` gives `new` plus the untouched columns, not `raw, new`), the target schema's `fields_match` applies (the former augmenting behaviour of list-of-dict, dict-of-list, dataclass and Pydantic input needs `fields_match="open"`), and row filters and failure policies are the shared ones. Python-only custom converters still see the original values once per target, and a column read only by such converters is no longer constructed.
+- Declared columns are exact at every depth: a declared integer accepts integral floats (`[[2.0]]` into `list<int64>`), a declared timestamp/time/duration unit or float width that would drop precision raises, and empty inputs keep their declared typed zero-length columns (`()` and `[{}]` stay one row with no columns).
+- Declared exactness also holds inside `map` and `dictionary` declarations (a fractional float into a declared integer map value or dictionary raises instead of truncating); a declared decimal, fixed-size binary, fixed-size list or nanosecond timestamp/duration that a value overflows names the offending value's type and row; an extended-precision NumPy float (`longdouble`) that a double cannot hold exactly, and a UTC offset that is not whole minutes, raise `PydataConstructionError`.
+- The default ingress handler (scalar dictionaries, NumPy arrays, generators and iterators) builds Arrow like every other handler and reads a generator completely, so a late float no longer truncates earlier integers. Native frames stay Polars frames.
+- Python egress reads map columns as dictionaries, rounds negative nanosecond timestamps down (as Polars rows do), and narrows nanosecond values inside maps and dictionaries. Importing a `decimal256` column nested in a map (or a union) into Polars is a `BackendConversionError`, not a panic.
+- Model annotations of `datetime`/`time` no longer fix the Arrow type of a column that has values (they only type an all-null column), and `categories`-only or duration/year/geo declarations no longer constrain construction.
+- Arrow export of a Polars `Object` column (`to_pyarrow`, `to_pandas`, `to_ibis`, a transfer to another backend, Narwhals over Polars, the logical snapshot) raises `BackendConversionError` instead of producing pointer bytes; importing a `decimal256` column into Polars or Narwhals over Polars raises `BackendConversionError` instead of panicking.
+- Python outputs (`to_dict(s)`, `to_tuples`, `to_named_tuples`, `to_typed_named_tuples`, `to_index_of_*`, `to_dataclasses`, `to_pydantic`) read the result's own Arrow export; Polars-native results are read as Polars so `Object` columns return the original objects. Python values are unchanged (timestamps stay `datetime`, nanoseconds truncated to microseconds). `to_narwhals` keeps a pandas, Polars or Arrow result's native implementation; `to_dict_of_series_pandas` keeps the pandas index.
+- Internal modules removed with no replacement: `EgressFromPolars`/`EgressPydataFromPolars` (now `mountainash.pydata.egress.egress_pydata.EgressPydata`), `DataFrameEgressFactory`, `BaseEgressDataFrame`, `EgressToPythonData`, `apply_hybrid_egress_conversion`, and the Polars-specific ingress helpers `apply_hybrid_conversion*`, `apply_native_conversions_to_dataframe`, `apply_custom_converters_to_dict(s)`.
+
+### Added
+- `PydataConstructionError`.
+
+### Known limits
+- Conversions `conform` lacks on some backends (text to datetime on Ibis-DuckDB/SQLite and every Narwhals backend, text to Boolean on SQLite, UTF-8 bytes to text on DuckDB, float to int with a chosen rounding mode) raise the existing typed capability error. They are tracked as backlog 432.
+- Pandas destinations keep their NumPy-backed import policy (NaN and null collapse, nullable large ints widen to float).
+
 ## Unreleased
 
 ### Changed

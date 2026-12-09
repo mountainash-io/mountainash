@@ -16,6 +16,7 @@ from mountainash.core.errors import (
     CapabilityResidueInvariantError,
     InvalidOptionValueError,
     MountainashError,
+    PydataConstructionError,
 )
 from mountainash.conform.errors import (
     ConformError,
@@ -88,6 +89,7 @@ from mountainash.validation.errors import (
 __all__ = [
     "MountainashError",
     "BackendConversionError",
+    "PydataConstructionError",
     "InvalidOptionValueError",
     "InvalidSampleArgumentsError",
     "IncompleteSchemaError",

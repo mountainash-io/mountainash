@@ -294,6 +294,11 @@ def visit_source(node: Any, visitor: Any) -> Any:
 
         df, lowering = PydataIngress._convert_for_compilation(node.data)
         fold_lowering(visitor, lowering, deferred=deferred_value(df))
+    from mountainash.core.types import is_pyarrow_table
+
+    if is_pyarrow_table(df):
+        # Arrow-only construction results enter the Polars location through the family import.
+        df = visitor.backend.import_into(df, location=visitor.location).value
     from mountainash.core.lowering_reuse import REPEATABLE
 
     visitor.record_lowering(visitor.backend.read, REPEATABLE)
