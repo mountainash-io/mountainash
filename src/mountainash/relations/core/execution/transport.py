@@ -231,6 +231,20 @@ class TransportSession:
         """Whether the value itself, not merely its prepared label, lives on a connection."""
         return LocationResolver(self.tokens)._read(source.value).binding == "bound"
 
+    @staticmethod
+    def _observe_transfer(source: CompiledSubtree) -> None:
+        """Record a forced move as ``transfer``; a terminal egress move is the
+        terminal's ``result_fetch`` instead (item 375)."""
+        from mountainash.relations.core.execution.observation import (
+            in_terminal_egress, record_if_forced,
+        )
+
+        if not in_terminal_egress():
+            record_if_forced(
+                "transfer", source.value, source.location.family, source.location.dialect,
+                deferred_executes=True,
+            )
+
     def _move(self, source: CompiledSubtree, requirement: TransferRequirement) -> Imported:
         src, destination, value = source.location, requirement.destination, source.value
         if _is_raw(value):
@@ -240,6 +254,7 @@ class TransportSession:
             return Imported(value)
         elif not requirement.owned and _same_implementation(src, destination):
             if source.metadata.owned_checks or source.metadata.diagnostic_records:
+                self._observe_transfer(source)
                 # Source-owned residue is evaluated on the rows before its markers
                 # are removed, as on the Arrow path; the data stays native.
                 value = self._source_export(
@@ -247,6 +262,7 @@ class TransportSession:
                 )
             return Imported(_native_move(value, destination))
         else:
+            self._observe_transfer(source)
             arrow = self._export(source)
         try:
             return get_relation_system(destination.family)().import_into(

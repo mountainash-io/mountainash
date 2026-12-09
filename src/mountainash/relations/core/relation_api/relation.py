@@ -130,6 +130,16 @@ def _compiler_identity(visitor: "Any") -> "BackendIdentity":
     return BackendIdentity(visitor.backend.backend_type, visitor.backend.dialect)
 
 
+def _record_fetch(result: Any, compiler_identity: Any, *, deferred_executes: bool) -> None:
+    """Record a terminal's ``result_fetch`` iff producing it executes a backend (item 375)."""
+    from mountainash.relations.core.execution.observation import record_if_forced
+
+    record_if_forced(
+        "result_fetch", result, compiler_identity.family, compiler_identity.dialect,
+        deferred_executes=deferred_executes,
+    )
+
+
 def _finish_terminal(visitor: Any, thunk: Callable[[], Any], *, release_owned_on_success: bool = False) -> Any:
     """Keep transfer dependencies alive through egress, then hand off or roll back.
 
@@ -824,6 +834,7 @@ class Relation(RelationBase):
         compiler_identity = _compiler_identity(visitor)
 
         def _materialize_thunk() -> Any:
+            _record_fetch(result, compiler_identity, deferred_executes=False)
             _guard_native_terminal(visitor.structured_field_plans)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.NATIVE_COLLECT,
@@ -870,6 +881,7 @@ class Relation(RelationBase):
         compiler_identity = _compiler_identity(visitor)
 
         def _materialize_thunk() -> Any:
+            _record_fetch(result, compiler_identity, deferred_executes=False)
             _guard_native_terminal(visitor.structured_field_plans)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.NATIVE_COLLECT,
@@ -1090,6 +1102,7 @@ class Relation(RelationBase):
         )
 
         def _egress_thunk() -> Any:
+            _record_fetch(result, compiler_identity, deferred_executes=True)
             if _blocking_structured_plans(visitor.structured_field_plans):
                 from mountainash.relations.core.logical_snapshot import (
                     resolved_snapshot_to_polars,
@@ -1146,6 +1159,7 @@ class Relation(RelationBase):
         compiler_identity = _compiler_identity(visitor)
 
         def _egress_thunk() -> Any:
+            _record_fetch(result, compiler_identity, deferred_executes=True)
             if _blocking_structured_plans(visitor.structured_field_plans):
                 from mountainash.relations.core.logical_snapshot import (
                     resolved_snapshot_to_pandas,
@@ -1291,6 +1305,7 @@ class Relation(RelationBase):
         )
 
         def _egress_thunk() -> Any:
+            _record_fetch(result, compiler_identity, deferred_executes=True)
             if _blocking_structured_plans(visitor.structured_field_plans):
                 return _resolve_logical_egress(
                     result, visitor, compiler_identity,
@@ -1344,6 +1359,7 @@ class Relation(RelationBase):
         via_transport = compiler_identity.family is CONST_BACKEND.IBIS and not structured
 
         def _egress_thunk() -> Any:
+            _record_fetch(result, compiler_identity, deferred_executes=not as_lazy)
             if structured:
                 frame = nw.from_native(_resolve_logical_egress(
                     result, visitor, compiler_identity,
@@ -1393,6 +1409,7 @@ class Relation(RelationBase):
         native = not structured and compiler_identity.family is CONST_BACKEND.IBIS
 
         def _egress_thunk() -> Any:
+            _record_fetch(result, compiler_identity, deferred_executes=False)
             if structured:
                 arrow = _resolve_logical_egress(
                     result, visitor, compiler_identity,

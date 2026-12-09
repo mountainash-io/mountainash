@@ -31,6 +31,7 @@ _log = logging.getLogger("mountainash.relations.execution")
 _active: ContextVar[tuple["ExecutionObservation", ...]] = ContextVar(
     "mountainash_execution_observers", default=()
 )
+_terminal_egress: ContextVar[bool] = ContextVar("mountainash_terminal_egress", default=False)
 
 
 @dataclass(frozen=True)
@@ -98,3 +99,18 @@ def observe_executions() -> Iterator[ExecutionObservation]:
         yield observation
     finally:
         _active.reset(token)
+
+
+@contextmanager
+def terminal_egress() -> Iterator[None]:
+    """Mark a terminal's own egress move: the terminal records it as
+    ``result_fetch``, so the transport must not also record ``transfer``."""
+    token = _terminal_egress.set(True)
+    try:
+        yield
+    finally:
+        _terminal_egress.reset(token)
+
+
+def in_terminal_egress() -> bool:
+    return _terminal_egress.get()
