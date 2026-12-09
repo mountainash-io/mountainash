@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — 2026-12-09 (correctness sweep P0, backlog 434)
+
+### Fixed
+- `Relation.remove(predicate)` keeps rows whose predicate is NULL, as Polars `remove` does; it dropped them because it was lowered as `filter(~predicate)` (backlog 407).
+
 ## Unreleased — 2026-12-07 (PyData Arrow boundary, backlog 121, 126, 127, 388)
 
 ### Breaking

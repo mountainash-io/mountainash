@@ -724,9 +724,12 @@ class Relation(RelationBase):
         return self.tail(1)
 
     def remove(self, predicate: Any) -> Relation:
-        """Remove rows matching predicate. Polars-compatible inverse of filter()."""
-        inverted = predicate.not_()
-        return self.filter(inverted)
+        """Remove rows matching predicate. Polars-compatible complement of filter().
+
+        Rows whose predicate is NULL are kept: ``filter`` keeps only TRUE rows and
+        ``remove`` drops only TRUE rows, so together they partition the relation.
+        """
+        return self.filter(predicate.not_().or_(predicate.is_null()))
 
     # --- Pipe ---
 
