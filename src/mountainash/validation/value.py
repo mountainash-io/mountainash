@@ -253,6 +253,7 @@ class ValueRuleRegistryEntry:
     evaluate: ValueExecutor
     diagnostic_prefix: str
     scope: ValueScope
+    accepted_options: frozenset[str]
 
 
 def _mapping_only(options: Mapping[str, Any]) -> None:
@@ -793,36 +794,93 @@ def _entry(
     evaluate: ValueExecutor,
     prefix: str,
     scope: ValueScope,
+    accepted_options: Sequence[str],
 ) -> ValueRuleRegistryEntry:
-    return ValueRuleRegistryEntry(validator, evaluate, prefix, scope)
+    return ValueRuleRegistryEntry(
+        validator, evaluate, prefix, scope, frozenset(accepted_options)
+    )
 
 
 VALUE_RULE_REGISTRY = MappingProxyType(
     {
-        ValueValidatorKey.TYPE_FORMAT: _entry(_mapping_only, _type_format_execute, "type", "column"),
-        ValueValidatorKey.LENGTH: _entry(_length_options, _length_execute, "length", "row"),
-        ValueValidatorKey.RANGE: _entry(_range_options, _range_execute, "range", "row"),
-        ValueValidatorKey.STRING_FORMAT: _entry(_mapping_only, _string_format_execute, "format", "row"),
-        ValueValidatorKey.XSD_PATTERN: _entry(_pattern_options, _pattern_execute, "pattern", "row"),
-        ValueValidatorKey.MEMBERSHIP: _entry(_membership_options, _membership_execute, "membership", "row"),
-        ValueValidatorKey.UNIQUE: _entry(_unique_options, _unavailable_execute, "unique", "column"),
-        ValueValidatorKey.NESTED: _entry(_nested_options, _nested_execute, "nested", "row"),
-        ValueValidatorKey.JSON_SCHEMA: _entry(_json_schema_options, _json_schema_execute, "json_schema", "row"),
-        ValueValidatorKey.GEOJSON: _entry(_mapping_only, _geojson_execute, "geojson", "row"),
-        ValueValidatorKey.GEOJSON_WINDING: _entry(_mapping_only, _geojson_winding_execute, "geojson_winding", "row"),
-        ValueValidatorKey.TOPOJSON: _entry(_mapping_only, _topojson_execute, "topojson", "row"),
+        ValueValidatorKey.TYPE_FORMAT: _entry(
+            _mapping_only, _type_format_execute, "type", "column", ("type", "format")
+        ),
+        ValueValidatorKey.LENGTH: _entry(
+            _length_options, _length_execute, "length", "row", ("min_length", "max_length")
+        ),
+        ValueValidatorKey.RANGE: _entry(
+            _range_options,
+            _range_execute,
+            "range",
+            "row",
+            ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum"),
+        ),
+        ValueValidatorKey.STRING_FORMAT: _entry(
+            _mapping_only, _string_format_execute, "format", "row", ("format",)
+        ),
+        ValueValidatorKey.XSD_PATTERN: _entry(
+            _pattern_options, _pattern_execute, "pattern", "row", ("pattern",)
+        ),
+        ValueValidatorKey.MEMBERSHIP: _entry(
+            _membership_options, _membership_execute, "membership", "row", ("allowed",)
+        ),
+        ValueValidatorKey.UNIQUE: _entry(
+            _unique_options, _unavailable_execute, "unique", "column", ("path",)
+        ),
+        ValueValidatorKey.NESTED: _entry(
+            _nested_options, _nested_execute, "nested", "row", ("definition", "severity")
+        ),
+        ValueValidatorKey.JSON_SCHEMA: _entry(
+            _json_schema_options, _json_schema_execute, "json_schema", "row", ("schema",)
+        ),
+        ValueValidatorKey.GEOJSON: _entry(
+            _mapping_only, _geojson_execute, "geojson", "row", ("format",)
+        ),
+        ValueValidatorKey.GEOJSON_WINDING: _entry(
+            _mapping_only, _geojson_winding_execute, "geojson_winding", "row", ()
+        ),
+        ValueValidatorKey.TOPOJSON: _entry(
+            _mapping_only, _topojson_execute, "topojson", "row", ()
+        ),
     }
 )
+
+
+def _reject_unknown_option_keys(
+    validator: ValueValidatorKey,
+    entry: ValueRuleRegistryEntry,
+    options: Mapping[str, Any],
+) -> None:
+    unknown = sorted((key for key in options if key not in entry.accepted_options), key=repr)
+    if not unknown:
+        return
+    named = ", ".join(repr(key) for key in unknown)
+    noun = "option key" if len(unknown) == 1 else "option keys"
+    if entry.accepted_options:
+        accepted = ", ".join(repr(key) for key in sorted(entry.accepted_options))
+        detail = f"accepted keys are {accepted}"
+    else:
+        detail = "it accepts no options"
+    raise CheckDeclarationError(
+        f"{validator.name.lower()} value rule has unknown {noun} {named}; {detail}"
+    )
 
 
 def validate_value_rule_options(
     validator: ValueValidatorKey, options: Mapping[str, Any]
 ) -> None:
-    """Validate options through the closed registry; unknown keys never default."""
+    """Validate options through the closed registry; unknown keys never default.
+
+    Every key outside the validator's declared vocabulary is rejected, so a
+    misspelt option cannot silently change a rule's meaning.
+    """
     try:
         entry = VALUE_RULE_REGISTRY[validator]
     except KeyError:
         raise CheckDeclarationError(f"unknown logical validator {validator!r}") from None
+    _mapping_only(options)
+    _reject_unknown_option_keys(validator, entry, options)
     entry.validate_options(options)
 
 
