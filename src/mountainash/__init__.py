@@ -71,6 +71,7 @@ __getattr__, _lazy_dir, _LAZY_EXPORTS = lazy_loader.attach(
         ],
         "pydata.ingress": ["PydataIngress"],
         "relations": ["concat", "relation", "from_arrow"],
+        "relations.core.execution.observation": ["observe_executions"],
         "relations.dag": ["RelationDAG"],
         "relations.core.relation_api.materialization_scope": ["materialization_scope", "CheckpointPolicy"],
     },
@@ -220,6 +221,7 @@ __all__ = [
     "from_arrow",
     "RelationDAG",
     "materialization_scope",
+    "observe_executions",
     "CheckpointPolicy",
 ]
 
