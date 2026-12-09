@@ -13,6 +13,11 @@
 
 ### Breaking
 - The `preserve_dates` keyword of `to_typed_named_tuples` and `to_index_of_typed_named_tuples` is removed: annotations always name the value type, so `preserve_dates=False` (the default) existed only to mislabel date, timestamp and time columns as `str` (backlog 411).
+## Unreleased — 2026-12-09 (execution observability, backlog 375)
+
+### Added
+- `ma.observe_executions()` reports the logical backend executions performed inside a block: forced source preparations, terminal result fetches (including `snapshot()`, scoped `capture()` and `fingerprint()`), cross-backend transfers and diagnostic views, on every backend. Ibis `collect()` and `to_ibis()` return the Ibis plan unexecuted and count nothing. One count may be several native statements; schema introspection is not counted. Each event is also logged at DEBUG on `mountainash.relations.execution`.
+- `ValidationResult.execution_counts`: the counts for a `validate_relation` run, and per resource and for the foreign-key pass in `validate_dag`. A run of N row checks of which F fail is one source preparation plus N + F result fetches.
 
 ## Unreleased — 2026-12-07 (PyData Arrow boundary, backlog 121, 126, 127, 388)
 

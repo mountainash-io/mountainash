@@ -98,15 +98,19 @@ class ValidationRunner:
         fk_resolver: Any = None,
     ) -> ValidationResult:
         from mountainash.core.capabilities.policy import _resolve_policy
+        from mountainash.relations.core.execution.observation import observe_executions
 
-        return self._validate_relation(
-            relation, checks, plan=plan, apply_value_transforms=apply_value_transforms,
-            conform_contract=conform_contract, identity=identity,
-            allow_imperfect_key=allow_imperfect_key, context=context, fail_fast=fail_fast,
-            failure_sample=failure_sample, backend=backend, validator_name=validator_name,
-            datacontract_name=datacontract_name, fk_resolver=fk_resolver,
-            execution_policy=_resolve_policy(),
-        )
+        with observe_executions() as observed:
+            result = self._validate_relation(
+                relation, checks, plan=plan, apply_value_transforms=apply_value_transforms,
+                conform_contract=conform_contract, identity=identity,
+                allow_imperfect_key=allow_imperfect_key, context=context, fail_fast=fail_fast,
+                failure_sample=failure_sample, backend=backend, validator_name=validator_name,
+                datacontract_name=datacontract_name, fk_resolver=fk_resolver,
+                execution_policy=_resolve_policy(),
+            )
+        result.execution_counts = observed.counts
+        return result
 
     def _validate_relation(
         self,
@@ -948,6 +952,7 @@ class ValidationRunner:
         from mountainash.relations.dag.validation_context import DAGValidationContext
         from mountainash.validation.checks import ForeignKeyRule
         from mountainash.validation.plan import thaw_table_schema
+        from mountainash.relations.core.execution.observation import KINDS, observe_executions
 
         identity_by_resource = identity_by_resource or {}
         plans_by_resource = plans_by_resource or {}
@@ -981,107 +986,105 @@ class ValidationRunner:
         results: dict[str, ValidationResult] = {}
         fk_rules: list[Any] = []
 
+        def _resource_result(name: str, checks: Any) -> ValidationResult:
+            plan = plans_by_resource.get(name)
+            local_checks = [
+                *(plan.checks if plan is not None else ()),
+                *checks,
+            ]
+            intra = [c for c in local_checks if not isinstance(c, ForeignKeyRule)]
+            fk_rules.extend(c for c in local_checks if isinstance(c, ForeignKeyRule))
+            resource_identity = identity_by_resource.get(name) or RowIdentity("none")
+            try:
+                prepared = validation_context.prepare(name)
+            except Exception as exc:  # noqa: BLE001 — isolation is the contract
+                # A resource's own preparation failure (most commonly a
+                # conform cast failure) isolates to that resource's own
+                # failing result, same as validate_relation()'s
+                # equivalent plan-level isolation (Task 6) — it must not
+                # abort unrelated resources in this batch.
+                summaries = [
+                    self._error_summary(c, check_kind(c), exc) for c in local_checks
+                ]
+                return ValidationResult(
+                    passes=passes_from_summaries(summaries),
+                    validator_name=name,
+                    datacontract_name=None,
+                    context=dict(context or {}),
+                    check_summaries=summaries_frame(summaries),
+                    failure_cases=combine_failure_frames([], resource_identity),
+                    identity=resource_identity,
+                    identity_diagnostics={},
+                )
+            try:
+                return self._validate_prepared_relation(
+                    prepared,
+                    intra,
+                    identity=resource_identity,
+                    allow_imperfect_key=allow_imperfect_key,
+                    context=context,
+                    fail_fast=fail_fast,
+                    failure_sample=failure_sample,
+                    validator_name=name,
+                    datacontract_name=None,
+                    fk_resolver=_resolver,
+                )
+            except IdentityInvalidError as exc:
+                # spec item 8j §3.2: a resource's invalid keyed identity never
+                # aborts the batch — isolate it into that resource's own failing
+                # result, same as a preparation failure above. "__identity__"
+                # mirrors the existing "__fk__" synthetic-result naming.
+                summary = CheckSummary(
+                    check_id="__identity__",
+                    check_kind=None,
+                    status="error",
+                    severity="blocking",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+                return ValidationResult(
+                    passes=False,
+                    validator_name=name,
+                    datacontract_name=None,
+                    context=dict(context or {}),
+                    check_summaries=summaries_frame([summary]),
+                    failure_cases=combine_failure_frames([], resource_identity),
+                    identity=resource_identity,
+                    identity_diagnostics={},
+                )
+
         try:
             for name, checks in checks_by_resource.items():
-                plan = plans_by_resource.get(name)
-                local_checks = [
-                    *(plan.checks if plan is not None else ()),
-                    *checks,
-                ]
-                intra = [c for c in local_checks if not isinstance(c, ForeignKeyRule)]
-                fk_rules.extend(c for c in local_checks if isinstance(c, ForeignKeyRule))
-                resource_identity = identity_by_resource.get(name) or RowIdentity("none")
-                try:
-                    prepared = validation_context.prepare(name)
-                except Exception as exc:  # noqa: BLE001 — isolation is the contract
-                    # A resource's own preparation failure (most commonly a
-                    # conform cast failure) isolates to that resource's own
-                    # failing result, same as validate_relation()'s
-                    # equivalent plan-level isolation (Task 6) — it must not
-                    # abort unrelated resources in this batch.
-                    summaries = [
-                        self._error_summary(c, check_kind(c), exc) for c in local_checks
-                    ]
-                    result = ValidationResult(
-                        passes=passes_from_summaries(summaries),
-                        validator_name=name,
-                        datacontract_name=None,
-                        context=dict(context or {}),
-                        check_summaries=summaries_frame(summaries),
-                        failure_cases=combine_failure_frames([], resource_identity),
-                        identity=resource_identity,
-                        identity_diagnostics={},
-                    )
-                    results[name] = result
-                    if fail_fast and not result.passes:
-                        return DAGValidationResult(
-                            passes=False,
-                            results=results,
-                            fk_result=ValidationResult(
-                                passes=True, validator_name="__fk__", context=dict(context or {})
-                            ),
-                        )
-                    continue
-
-                try:
-                    result = self._validate_prepared_relation(
-                        prepared,
-                        intra,
-                        identity=resource_identity,
-                        allow_imperfect_key=allow_imperfect_key,
-                        context=context,
-                        fail_fast=fail_fast,
-                        failure_sample=failure_sample,
-                        validator_name=name,
-                        datacontract_name=None,
-                        fk_resolver=_resolver,
-                    )
-                except IdentityInvalidError as exc:
-                    # spec item 8j §3.2: a resource's invalid keyed identity never
-                    # aborts the batch — isolate it into that resource's own failing
-                    # result, same as a preparation failure above. "__identity__"
-                    # mirrors the existing "__fk__" synthetic-result naming.
-                    summary = CheckSummary(
-                        check_id="__identity__",
-                        check_kind=None,
-                        status="error",
-                        severity="blocking",
-                        error=f"{type(exc).__name__}: {exc}",
-                    )
-                    result = ValidationResult(
-                        passes=False,
-                        validator_name=name,
-                        datacontract_name=None,
-                        context=dict(context or {}),
-                        check_summaries=summaries_frame([summary]),
-                        failure_cases=combine_failure_frames([], resource_identity),
-                        identity=resource_identity,
-                        identity_diagnostics={},
-                    )
+                # Per-resource counts: what this resource's validation executed.
+                # A dependency already materialized by an earlier resource in the
+                # shared session is reused, so it is counted where it ran.
+                with observe_executions() as observed:
+                    result = _resource_result(name, checks)
+                result.execution_counts = observed.counts
                 results[name] = result
                 if fail_fast and not result.passes:
                     return DAGValidationResult(
                         passes=False,
                         results=results,
                         fk_result=ValidationResult(
-                            passes=True, validator_name="__fk__", context=dict(context or {})
+                            passes=True, validator_name="__fk__", context=dict(context or {}),
+                            execution_counts=dict.fromkeys(KINDS, 0),
                         ),
                     )
-
 
             identity = RowIdentity("none")
             fk_summaries: list[CheckSummary] = list(fk_error_summaries or [])
             fk_frames: list[pl.DataFrame] = []
-            for fk in fk_rules:
-                summary, failures = self._guarded(
-                    functools.partial(self._run_foreign_key_rule, fk_resolver=_resolver),
-                    None, fk, "foreign_key", identity, failure_sample,
-                )
-                fk_summaries.append(summary)
-                if failures.height:
-                    fk_frames.append(failures)
-                if fail_fast and is_blocking(summary):
-                    break  # same definition passes_from_summaries penalises (spec §8)
+            with observe_executions() as observed:
+                for fk in fk_rules:
+                    summary, failures = self._guarded(
+                        functools.partial(self._run_foreign_key_rule, fk_resolver=_resolver),
+                        None, fk, "foreign_key", identity, failure_sample,
+                    )
+                    fk_summaries.append(summary)
+                    if failures.height:
+                        fk_frames.append(failures)
+                    if fail_fast and is_blocking(summary):
+                        break  # same definition passes_from_summaries penalises (spec §8)
 
             fk_result = ValidationResult(
                 passes=passes_from_summaries(fk_summaries),
@@ -1090,6 +1093,7 @@ class ValidationRunner:
                 check_summaries=summaries_frame(fk_summaries),
                 failure_cases=combine_failure_frames(fk_frames, identity),
                 identity=identity,
+                execution_counts=observed.counts,
             )
             passes = all(r.passes for r in results.values()) and fk_result.passes
             return DAGValidationResult(passes=passes, results=results, fk_result=fk_result)
