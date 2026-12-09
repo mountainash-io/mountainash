@@ -309,13 +309,40 @@ def len() -> BaseExpressionAPI:
     return count_records()
 
 
-def sum_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
-    """Element-wise sum across expressions. Polars-compatible horizontal sum."""
+def sum_horizontal(
+    *exprs: Union[BaseExpressionAPI, ExpressionNode, Any],
+    ignore_nulls: bool = True,
+) -> BaseExpressionAPI:
+    """Element-wise sum across expressions. Polars-compatible horizontal sum.
+
+    Args:
+        *exprs: Two or more expressions or values
+        ignore_nulls: With ``True`` (the default, as in Polars) a null operand
+            counts as 0, so a row of only nulls sums to 0. With ``False`` a null
+            operand makes that row's sum null.
+
+    Returns:
+        BooleanExpressionAPI (the full builder, so ``.alias()`` and the
+        namespaces are available). An unaliased result keeps the first
+        operand's name.
+
+    Raises:
+        ValueError: If fewer than 2 arguments provided
+    """
     if _builtin_len(exprs) < 2:
         raise ValueError("sum_horizontal requires at least 2 arguments")
-    from ..expression_api import BaseExpressionAPI as _BaseAPI
+    from ..expression_api import BooleanExpressionAPI
 
     operands = [_to_substrait_node(e) for e in exprs]
+    if ignore_nulls:
+        zero = _to_substrait_node(0)
+        operands = [
+            ScalarFunctionNode(
+                function_key=FKEY_SUBSTRAIT_SCALAR_COMPARISON.COALESCE,
+                arguments=[operand, zero],
+            )
+            for operand in operands
+        ]
     # Left-fold into nested binary ADD nodes
     result = operands[0]
     for operand in operands[1:]:
@@ -323,7 +350,7 @@ def sum_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> Bas
             function_key=FKEY_SUBSTRAIT_SCALAR_ARITHMETIC.ADD,
             arguments=[result, operand],
         )
-    return _BaseAPI(result)
+    return BooleanExpressionAPI(result)
 
 
 # ============================================================================

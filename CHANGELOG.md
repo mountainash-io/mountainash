@@ -4,6 +4,7 @@
 
 ### Fixed
 - `Relation.remove(predicate)` keeps rows whose predicate is NULL, as Polars `remove` does; it dropped them because it was lowered as `filter(~predicate)` (backlog 407).
+- `ma.sum_horizontal` follows Polars: nulls are skipped by default (a row of only nulls sums to 0), the new `ignore_nulls=False` keeps them propagating, and the result is a full expression builder that supports `.alias()` and further operations. It previously propagated nulls and returned a builder without `.alias()` (backlog 397).
 
 ## Unreleased — 2026-12-07 (PyData Arrow boundary, backlog 121, 126, 127, 388)
 
