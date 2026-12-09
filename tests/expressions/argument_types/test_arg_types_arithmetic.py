@@ -59,6 +59,7 @@ TESTED_PARAMS: list[tuple] = [
     ("factorial", "n"),
     (FK_MA_ARITH.FLOOR_DIVIDE, "x"),
     (FK_MA_ARITH.FLOOR_DIVIDE, "y"),
+    (FK_MA_ARITH.SUM_HORIZONTAL, "operands"),
     (FK_ARITH.MODULO, "x"),
     (FK_ARITH.MODULO, "y"),
     (FK_ARITH.MULTIPLY, "x"),
@@ -678,7 +679,47 @@ def test_power_overflow_probe_uses_pinned_int64_boundary() -> None:
     assert spec.schema == {"v": pl.Int64, "w": pl.Int64}
 
 
+_MA_ARITH_PROTOCOL = "MountainAshScalarArithmeticExpressionSystemProtocol"
+_SUM_HORIZONTAL_NULLS = OptionSpec(
+    FK_MA_ARITH.SUM_HORIZONTAL,
+    "ignore_nulls",
+    "False",
+    "int64",
+    lambda: ma.sum_horizontal(ma.col("v"), ma.col("w"), ignore_nulls=False),
+    lambda: ma.sum_horizontal(ma.col("v"), ma.col("w")),
+    {"v": [1, None], "w": [2, 3]},
+)
+OPTION_DISPOSITIONS.extend(
+    OptionCell(
+        FK_MA_ARITH.SUM_HORIZONTAL,
+        _MA_ARITH_PROTOCOL,
+        "sum_horizontal",
+        "ignore_nulls",
+        backend,
+        "False",
+        "int64",
+        "honored",
+        "native backend honors ignore_nulls=False (null propagates)",
+    )
+    for backend in ALL_BACKENDS
+)
+
+
+@pytest.mark.parametrize("backend", ALL_BACKENDS)
+def test_sum_horizontal_ignore_nulls_is_honored_and_discriminates(backend):
+    spec = _SUM_HORIZONTAL_NULLS
+    df = make_df(spec.data, backend)
+    assert option_result(df, spec.build_expr(), backend) == [3, None]
+    assert option_result(df, spec.reference_expr(), backend) == [3, 3]
+
+
 TESTED_OPTION_PARAMS = [
+    (
+        _MA_ARITH_PROTOCOL,
+        "sum_horizontal",
+        "ignore_nulls",
+        param_taxonomy(_MA_ARITH_PROTOCOL, "sum_horizontal", "ignore_nulls"),
+    ),
     (
         _ARITH_PROTOCOL,
         "abs",
@@ -1006,6 +1047,39 @@ OP_SPECS: list[OpSpec] = [
             "lit": [3, 6, 10],
             "col": [3, 2, 7],
             "complex": [3, 2, 7],
+        },
+    ),
+    OpSpec(
+        function_key=FK_MA_ARITH.SUM_HORIZONTAL,
+        op_name="sum_horizontal",
+        build=lambda col, arg: ma.sum_horizontal(col, arg),
+        raw_arg=5,
+        arg_col_name="b",
+        param_name="operands",
+        input_col="a",
+        data={"a": [1, None, 3], "b": [10, 20, None]},
+        expected_by_input={
+            "raw": [6, 5, 8],
+            "lit": [6, 5, 8],
+            "col": [11, 20, 3],
+            "complex": [11, 20, 3],
+        },
+    ),
+    OpSpec(
+        function_key=FK_MA_ARITH.SUM_HORIZONTAL,
+        op_name="sum_horizontal_literal_first",
+        build=lambda col, arg: ma.sum_horizontal(col, arg),
+        raw_arg=5,
+        arg_col_name="a",
+        param_name="operands",
+        input_col="a",
+        matrix_arg_is_input=True,
+        data={"a": [1, None, 3]},
+        expected_by_input={
+            "raw": [10],
+            "lit": [10],
+            "col": [2, 0, 6],
+            "complex": [2, 0, 6],
         },
     ),
     OpSpec(

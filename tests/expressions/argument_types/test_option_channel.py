@@ -76,3 +76,10 @@ def test_flag_options_reject_non_boolean(build):
     silently coerced to an enum through truthiness (arguments-vs-options.md)."""
     with pytest.raises(TypeError):
         build()
+
+
+@pytest.mark.parametrize("bad", [ma.col("flag"), 1, "no", None])
+def test_sum_horizontal_ignore_nulls_rejects_non_boolean(bad):
+    """ignore_nulls is a raw literal option: expression/truthy/None values are refused at build time."""
+    with pytest.raises(TypeError, match="ignore_nulls"):
+        ma.sum_horizontal(ma.col("a"), ma.col("b"), ignore_nulls=bad)

@@ -572,6 +572,7 @@ class FKEY_MOUNTAINASH_SCALAR_ARITHMETIC(Enum):
     """Mountainash arithmetic extensions not in Substrait."""
 
     FLOOR_DIVIDE = "floor_divide"
+    SUM_HORIZONTAL = "sum_horizontal"
 
 
 class FKEY_MOUNTAINASH_SCALAR_COMPARISON(Enum):

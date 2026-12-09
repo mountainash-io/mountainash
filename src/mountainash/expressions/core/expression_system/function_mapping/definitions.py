@@ -1818,6 +1818,15 @@ def _builtin_function_definitions() -> tuple[ExpressionFunctionDef, ...]:
             is_extension=True,
             protocol_method=MountainAshScalarArithmeticExpressionSystemProtocol.floor_divide,
         ),
+        ExpressionFunctionDef(
+            function_key=FKEY_MOUNTAINASH_SCALAR_ARITHMETIC.SUM_HORIZONTAL,
+            projection_rule=PROPAGATE_FIRST,
+            substrait_uri=MountainashExtension.ARITHMETIC,
+            substrait_name="sum_horizontal",
+            is_extension=True,
+            options=("ignore_nulls",),
+            protocol_method=MountainAshScalarArithmeticExpressionSystemProtocol.sum_horizontal,
+        ),
     ]
 
     # ========================================
