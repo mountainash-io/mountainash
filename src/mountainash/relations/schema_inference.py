@@ -432,39 +432,97 @@ def assess_drift(
 
 
 
+def _is_pydantic_instance(value: Any) -> bool:
+    return hasattr(value, "__pydantic_core_schema__") and not isinstance(value, type)
+
+
+def _declared_model_source(data: Any) -> bool:
+    """Whether ``data`` is dataclass or Pydantic instance(s) of one class.
+
+    Such a source's schema is its class declaration; no row value is read to establish it.
+    """
+    model = data[0] if isinstance(data, list) and data else data
+    if isinstance(model, type) or not (is_dataclass(model) or _is_pydantic_instance(model)):
+        return False
+    return not isinstance(data, list) or all(type(item) is type(model) for item in data)
+
+
+def _pydantic_source_names(items: list[Any]) -> tuple[str, ...]:
+    """Output column names of Pydantic instances, from their declarations and held extras.
+
+    ``model_dump`` (what ingress reads) emits declared fields not marked ``exclude``, then
+    computed fields, then ``extra="allow"`` members. Declarations and the extras mapping
+    are metadata; no field value is read and no serializer runs.
+    """
+    names: dict[str, None] = {}
+    seen: set[type] = set()
+    for item in items:
+        model_type = type(item)
+        if model_type not in seen:
+            seen.add(model_type)
+            names.update(dict.fromkeys(
+                name for name, info in model_type.model_fields.items() if not info.exclude
+            ))
+            names.update(dict.fromkeys(model_type.model_computed_fields))
+        names.update(dict.fromkeys(getattr(item, "model_extra", None) or ()))
+    return tuple(names)
+
+
+def _declared_schema(
+    names: Any, extract: Callable[[], Any],
+) -> dict[str, _DetailedDtype | SchemaTypeStatus]:
+    """Names with the declared dtype of each scalar field; everything else stays UNKNOWN."""
+    from mountainash.typespec.universal_types import UniversalType as U
+
+    schema = {name: SchemaTypeStatus.UNKNOWN for name in names}
+    try:
+        spec = extract()
+    except Exception:
+        # Hint resolution is best-effort metadata; names remain usable.
+        return schema
+    declared = _schema_from_declaration(spec)
+    # Match the flat model evidence honored by PyData ingress. ANY retains
+    # the existing unconstrained status, not a fabricated concrete dtype.
+    scalar_types = {
+        U.STRING, U.INTEGER, U.NUMBER, U.BOOLEAN, U.DATE, U.DATETIME,
+        U.DURATION, U.YEAR, U.YEARMONTH, U.ANY,
+    }
+    for name, field in spec.fields.items():
+        if name in schema and field.type in scalar_types:
+            schema[name] = declared[name]
+    return schema
+
+
 def _schema_from_source_data(
     data: Any,
 ) -> dict[str, _DetailedDtype | SchemaTypeStatus]:
     """Extract column names and infer types from Python source data.
 
-    Dataclass instances and homogeneous lists use declarations without reading
-    row values. Mixed-class lists do not have a complete-schema guarantee.
-    Dictionary and row inputs use the PyData constructor (every value scanned), matching ingress,
-    with names-only (UNKNOWN) fallback if construction fails.
+    Dataclass and Pydantic instances use declarations without reading row values (a list of
+    one class declares scalar dtypes; a mixed-class list has names only, so no complete-schema
+    guarantee). Named tuples carry names only. Dictionary and row inputs use the PyData
+    constructor (every value scanned), matching ingress, with names-only (UNKNOWN) fallback
+    if construction fails.
     """
     instance = data[0] if isinstance(data, list) and data else data
     if is_dataclass(instance) and not isinstance(instance, type):
         from mountainash.typespec.extraction import extract_from_dataclass
-        from mountainash.typespec.universal_types import UniversalType as U
 
         model_type = type(instance)
-        schema = {field.name: SchemaTypeStatus.UNKNOWN for field in fields(model_type)}
-        try:
-            spec = extract_from_dataclass(model_type)
-        except Exception:
-            # Hint resolution is best-effort metadata; names remain usable.
-            return schema
-        declared = _schema_from_declaration(spec)
-        # Match the flat model evidence honored by PyData ingress. ANY retains
-        # the existing unconstrained status, not a fabricated concrete dtype.
-        scalar_types = {
-            U.STRING, U.INTEGER, U.NUMBER, U.BOOLEAN, U.DATE, U.DATETIME,
-            U.DURATION, U.YEAR, U.YEARMONTH, U.ANY,
-        }
-        for name, field in spec.fields.items():
-            if name in schema and field.type in scalar_types:
-                schema[name] = declared[name]
-        return schema
+        return _declared_schema(
+            (field.name for field in fields(model_type)), lambda: extract_from_dataclass(model_type),
+        )
+    if _is_pydantic_instance(instance):
+        from mountainash.typespec.extraction import extract_from_pydantic
+
+        items = data if isinstance(data, list) else [data]
+        names = _pydantic_source_names(items)
+        if not _declared_model_source(data):
+            return {name: SchemaTypeStatus.UNKNOWN for name in names}
+        model_type = type(instance)
+        return _declared_schema(names, lambda: extract_from_pydantic(model_type))
+    if isinstance(getattr(instance, "_fields", None), tuple):
+        return {name: SchemaTypeStatus.UNKNOWN for name in instance._fields}
     if isinstance(data, list) and data and isinstance(data[0], dict):
         keys = list(data[0].keys())
         from mountainash.pydata.ingress.pydata_ingress import schema_literal_ingress_safe

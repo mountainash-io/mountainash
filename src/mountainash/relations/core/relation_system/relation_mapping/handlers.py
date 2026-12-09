@@ -248,12 +248,8 @@ def visit_source(node: Any, visitor: Any) -> Any:
     if visitor.execution_phase is not None and visitor.execution_phase.name == "SCHEMA":
         from mountainash.relations.core.errors import CompileRequiresExecutionError
         from mountainash.core.types import is_narwhals_lazyframe, is_polars_lazyframe
-        from dataclasses import is_dataclass
-
-        model = node.data[0] if isinstance(node.data, list) and node.data else node.data
-        declared = is_dataclass(model) and not isinstance(model, type)
-        if declared and isinstance(node.data, list):
-            declared = all(type(item) is type(model) for item in node.data)
+        from mountainash.relations.schema_inference import _declared_model_source
+        declared = _declared_model_source(node.data)
 
         if declared:
             import polars as pl
