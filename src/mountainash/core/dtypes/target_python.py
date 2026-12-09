@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
-from typing import Any, Optional, get_args, get_origin
+from typing import Any, Literal, Optional, get_args, get_origin
 
 from ._lowering import lower_scalar, native_refinement, reject_bare_container_cast
 from .canonical import (
@@ -54,6 +54,9 @@ _FROM_NAME: dict[str, D] = {
 }
 
 _UNTYPED_NAMES = {"Any"}
+
+
+_LITERAL_SCALARS: frozenset[type] = frozenset({str, int, float, bool, bytes})
 
 
 class PythonTypeAdapter(
@@ -133,6 +136,18 @@ class PythonTypeAdapter(
             args = get_args(value)
             return ListDtype(
                 element=self.from_native(args[0]) if args else SchemaTypeStatus.UNKNOWN,
+            )
+        if origin is Literal:
+            # One exact value type names the scalar dtype (bool is not int). Mixed types,
+            # Enum members and None have no single scalar type; none is guessed.
+            value_types = {type(argument) for argument in get_args(value)}
+            if len(value_types) == 1:
+                (value_type,) = value_types
+                if value_type in _LITERAL_SCALARS:
+                    return _FROM_TYPE[value_type]
+            raise UnknownDtypeError(
+                f"Literal {value!r} does not have values of one scalar type "
+                "(str, int, float, bool or bytes)"
             )
         if isinstance(value, type):
             for py_type, dtype in _FROM_TYPE.items():
