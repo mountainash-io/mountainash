@@ -52,7 +52,7 @@ SEGMENT = CapabilitySegment(
             layer=InformationLayer.NATIVE,
             level=CapabilityLevel.EXPR_CAPABLE,
             message=(
-                "Ibis promotes Int32 + Int32 to Int64 from operand bounds, so narrow-integer sums return int64 where Polars preserves the operand dtype; the typed zero cannot narrow the result back."
+                "Ibis widens the sum of two same-width integer operands (DuckDB: Int8 to Int16, Int16 to Int32, Int32 to Int64, unsigned likewise; SQLite: always Int64), so narrow-integer sums return a wider dtype where Polars preserves the operand dtype; the typed zero cannot narrow the result back."
             ),
             kinds=frozenset({CapabilityIssueClass.TYPE_INFERENCE}),
             applicability=unbounded,

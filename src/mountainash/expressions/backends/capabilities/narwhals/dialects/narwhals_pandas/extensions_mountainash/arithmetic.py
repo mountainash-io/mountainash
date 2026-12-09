@@ -32,7 +32,7 @@ SEGMENT = CapabilitySegment(
             layer=InformationLayer.NATIVE,
             level=CapabilityLevel.EXPR_CAPABLE,
             message=(
-                "pandas treats NaN as the missing-value marker, so NaN operands are skipped instead of propagated as in Polars."
+                "pandas treats NaN as the missing-value marker, so an Arrow float NaN operand makes the sum null (even beside a non-null value) where Polars propagates NaN."
             ),
             kinds=frozenset({CapabilityIssueClass.SEMANTICS}),
             applicability=unbounded,

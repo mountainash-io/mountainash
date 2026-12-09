@@ -32,6 +32,14 @@ DECIMAL_NEAR_MAX = pa.table({
     "a": pa.array([Decimal("9" * 35 + ".99"), None], pa.decimal128(37, 2)),
     "b": pa.array([Decimal("1.00"), None], pa.decimal128(37, 2)),
 })
+DECIMAL_MIXED_SCALE = pa.table({
+    "a": pa.array([Decimal("1.25"), Decimal("2.50"), None], pa.decimal128(10, 2)),
+    "b": pa.array([Decimal("1.234"), Decimal("-0.155"), None], pa.decimal128(10, 3)),
+})
+DECIMAL_AND_INT = pa.table({
+    "a": pa.array([Decimal("1.25"), None, None], pa.decimal128(10, 2)),
+    "b": pa.array([3, 4, None], pa.int64()),
+})
 UINT64 = pa.table({
     "a": pa.array([2**63 + 5, None, None], pa.uint64()),
     "b": pa.array([1, 2, None], pa.uint64()),
@@ -44,10 +52,13 @@ DURATION = pa.table({
     "a": pa.array([datetime.timedelta(seconds=1), None, None], pa.duration("us")),
     "b": pa.array([datetime.timedelta(seconds=2), datetime.timedelta(seconds=3), None], pa.duration("us")),
 })
-NARROW_INT = pa.table({
-    "a": pa.array([1, None, 3, None], pa.int32()),
-    "b": pa.array([10, 20, None, None], pa.int32()),
-})
+def _narrow_int_table(width):
+    return pa.table({
+        "a": pa.array([1, None, 3, None], width),
+        "b": pa.array([10, 20, None, None], width),
+    })
+
+
 
 
 # Arrow-backed Narwhals cannot sum Booleans natively; the exact native error differs by mode.
@@ -83,13 +94,15 @@ def _assert_parity(frame, table, *names, ignore_nulls=True):
 
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestSumHorizontalTypes:
-    def test_narrow_integer_columns_keep_their_dtype(self, backend_name, typed_frame):
-        frame = typed_frame(NARROW_INT)
-        actual, oracle = _actual(frame, "a", "b"), _oracle(NARROW_INT, "a", "b")
+    @pytest.mark.parametrize("width", [pa.int8(), pa.int16(), pa.int32()], ids=["int8", "int16", "int32"])
+    def test_narrow_integer_columns_keep_their_dtype(self, backend_name, typed_frame, width):
+        table = _narrow_int_table(width)
+        frame = typed_frame(table)
+        actual, oracle = _actual(frame, "a", "b"), _oracle(table, "a", "b")
         _assert_values(actual, oracle)
         with expect_call_failure(
             when=backend_name.startswith("ibis"),
-            reason="Ibis promotes Int32 + Int32 to Int64 from operand bounds, and the Int32 typed zero cannot narrow it back; Polars keeps Int32",
+            reason="Ibis widens the sum of two same-width signed integers by one step (DuckDB Int8->Int16, Int16->Int32, Int32->Int64; SQLite always Int64) and the typed zero cannot narrow it back; Polars keeps the operand dtype",
             errors=(AssertionError,),
         ):
             _assert_dtype(actual, oracle)
@@ -133,6 +146,25 @@ class TestSumHorizontalTypes:
             ):
                 _assert_dtype(actual, oracle)
 
+    @pytest.mark.parametrize("ignore_nulls", [True, False])
+    @pytest.mark.parametrize("table", [DECIMAL_MIXED_SCALE, DECIMAL_AND_INT], ids=["mixed-scale", "decimal-and-integer"])
+    def test_mixed_decimal_operands_keep_every_digit(self, backend_name, typed_frame, table, ignore_nulls):
+        """Operands of different scale (or decimal with integer) must not round to the first operand's scale."""
+        with expect_call_failure(
+            when=backend_name == "ibis-sqlite",
+            reason="SQLite cannot store fixed-precision Decimal (sqlite3.ProgrammingError binding decimal.Decimal)",
+            errors=(sqlite3.ProgrammingError,),
+        ):
+            actual = _actual(typed_frame(table), "a", "b", ignore_nulls=ignore_nulls)
+            oracle = _oracle(table, "a", "b", ignore_nulls=ignore_nulls)
+            _assert_values(actual, oracle)
+            with expect_call_failure(
+                when=backend_name in {"pandas", "narwhals-pandas", "narwhals-pyarrow"},
+                reason="Narwhals nw.sum_horizontal on Arrow-backed decimals returns decimal(p+1, s) (not widened to decimal(38, s)); the values are right",
+                errors=(AssertionError,),
+            ):
+                _assert_dtype(actual, oracle)
+
     def test_uint64_above_the_int64_range(self, backend_name, typed_frame):
         with expect_call_failure(
             when=backend_name == "ibis-sqlite",
@@ -144,7 +176,7 @@ class TestSumHorizontalTypes:
     def test_infinities_and_nan_follow_ieee(self, backend_name, typed_frame):
         with expect_call_failure(
             when=backend_name in {"pandas", "narwhals-pandas"},
-            reason="pandas-backed Narwhals treats NaN as missing, so NaN rows are skipped instead of propagated",
+            reason="pandas-backed Narwhals treats a NaN operand as missing, so the sum of an Arrow float NaN is null where Polars returns NaN",
             errors=(AssertionError,),
         ):
             with expect_call_failure(

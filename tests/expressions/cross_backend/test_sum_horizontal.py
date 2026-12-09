@@ -19,10 +19,6 @@ INTS = pa.table({
 
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestSumHorizontal:
-    def test_nulls_are_skipped_and_an_all_null_row_sums_to_zero(self, backend_name, typed_frame, collect_expr):
-        frame = typed_frame(INTS)
-        assert collect_expr(frame, ma.sum_horizontal(ma.col("a"), ma.col("b"))) == [11, 20, 3, 0]
-
     def test_int_and_float_operands_promote_like_polars(self, backend_name, typed_frame, collect_expr):
         frame = typed_frame(pa.table({
             "a": pa.array([1, None, 3, None], pa.int64()),
@@ -60,11 +56,12 @@ class TestSumHorizontal:
         expr = ma.sum_horizontal(ma.col("a"), ma.lit(None), ma.col("b"), ignore_nulls=False)
         assert collect_expr(frame, expr) == [None, None, None, None]
 
-    def test_output_name_is_first_operand_and_alias_overrides_it(self, backend_name, typed_frame):
+    def test_nulls_are_skipped_and_output_name_is_first_operand_and_alias_overrides_it(self, backend_name, typed_frame):
         frame = typed_frame(INTS)
         plain = ma.relation(frame).select(ma.sum_horizontal(ma.col("a"), ma.col("b"))).to_polars()
         named = ma.relation(frame).select(ma.sum_horizontal(ma.col("a"), ma.col("b")).alias("total")).to_polars()
         assert plain.columns == ["a"]
+        assert plain["a"].to_list() == [11, 20, 3, 0]  # nulls skipped; the all-null row sums to 0
         assert named.columns == ["total"]
         assert named["total"].to_list() == [11, 20, 3, 0]
 

@@ -75,28 +75,16 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
             for index in range(len(operands))
         ]
 
-    @staticmethod
-    def _plus_fold(terms):
-        result = terms[0]
-        for term in terms[1:]:
-            result = result + term
-        return result
-
-    @staticmethod
-    def _lift_terms(terms):
-        """Concrete values must be deferred when any sibling is Deferred (Ibis #11742)."""
-        from ibis.common.deferred import Deferred, deferred
-
-        if any(isinstance(term, Deferred) for term in terms):
-            return [term if isinstance(term, Deferred) else deferred(term) for term in terms]
-        return terms
+    def _plus(self, left, right):
+        left_lifted, right_lifted = self._lift_deferred(left, right)
+        return left_lifted + right_lifted
 
     def _sum_operand(self, term, resolved):
         """Return ``(term, dtype)`` ready for the fold; ``dtype`` None = literal with no native dtype.
 
         Boolean operands are cast to int64 (Polars sums Booleans as integers) in BOTH
-        modes; Decimal operands are widened to precision 38 like Polars when the resolver
-        reports a precision (the scale is kept).
+        modes. Decimal operands are normalised later by ``_widen_decimals``, which needs
+        every operand's scale.
         """
         import ibis.expr.datatypes as dt
 
@@ -108,10 +96,25 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
         native = dt.dtype(native)
         if native.is_boolean():
             return term.cast("int64"), dt.int64
-        if native.is_decimal() and native.precision is not None and native.precision < 38:
-            wide = dt.Decimal(38, native.scale)
-            return term.cast(wide), wide
         return term, native
+
+    @staticmethod
+    def _widen_decimals(prepared):
+        """Cast every decimal operand to ``(38, max scale)`` like Polars (no scale is ever lost).
+
+        Folding decimals of different scales in Ibis rounds to the first operand's scale,
+        so the scale is unified from the resolved metadata before any ``+``.
+        """
+        import ibis.expr.datatypes as dt
+
+        decimals = [d for _, d in prepared if d is not None and d.is_decimal() and d.scale is not None]
+        if not decimals:
+            return prepared
+        wide = dt.Decimal(38, max(d.scale for d in decimals))
+        return [
+            (term.cast(wide), wide) if d is not None and d.is_decimal() and d.scale is not None else (term, d)
+            for term, d in prepared
+        ]
 
     def _sum_zero_dtype(self, dtypes, resolved):
         """Zero dtype from the operands' native dtypes; literal-only calls use the literal kinds."""
@@ -164,10 +167,10 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
             if all(o.resolved.descriptor.logical_kind == "null" for o in operands):
                 # Only null literals: the row is null (and ``NullScalar + NullScalar`` is not defined in Ibis).
                 return operands[0].native
-            prepared = [
+            prepared = self._widen_decimals([
                 (None, None) if o.resolved.descriptor.logical_kind == "null" else self._sum_operand(o.native, o.resolved)
                 for o in operands
-            ]
+            ])
             if any(term is None for term, _ in prepared):
                 # ``column + NullScalar`` is not defined in Ibis: type each null literal from its siblings.
                 typed = [(o, p) for o, p in zip(operands, prepared) if p[0] is not None]
@@ -176,16 +179,18 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
                     (ibis.literal(None, type=null_dtype), null_dtype) if term is None else (term, dtype)
                     for term, dtype in prepared
                 ]
-            return self._plus_fold(self._lift_terms([term for term, _ in prepared]))
+            result = prepared[0][0]
+            for term, _ in prepared[1:]:
+                result = self._plus(result, term)
+            return result
 
         # A literal NULL operand contributes nothing (its kind is "null").
         kept = [(o.native, o.resolved) for o in operands if o.resolved.descriptor.logical_kind != "null"]
         if not kept:
             return operands[0].native
-        prepared = [self._sum_operand(term, r) for term, r in kept]
+        prepared = self._widen_decimals([self._sum_operand(term, r) for term, r in kept])
         zero_dtype = self._sum_zero_dtype([d for _, d in prepared], [r for _, r in kept])
-        terms = self._lift_terms([term for term, _ in prepared])
-        result = terms[0]
-        for term in terms[1:]:
-            result = ibis.coalesce(result + term, result, term)
+        result = prepared[0][0]
+        for term, _ in prepared[1:]:
+            result = ibis.coalesce(self._plus(result, term), result, term)
         return ibis.coalesce(result, self._typed_zero(zero_dtype))
