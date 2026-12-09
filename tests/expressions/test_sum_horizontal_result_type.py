@@ -161,3 +161,114 @@ def test_end_to_end_values_of_every_supported_pair_match_polars_on_duckdb(pair):
             assert_series_equal(actual, expected, check_dtypes=False)
     finally:
         connection.disconnect()
+
+
+# --- final-dtype resolution over ALL operands (Int128 only if the FINAL type is Int128) ---------
+
+THREE_OPERAND_MIXES = [
+    ("i64", "u64", "f64"),
+    ("i64", "u64", "f32"),
+    ("i64", "u64", "d10_2"),
+    ("i8", "u64", "f32"),
+    ("i8", "u64", "d10_2"),
+    ("i32", "u64", "f32"),
+    ("i8", "i16", "u8"),
+    ("u8", "i16", "f32"),
+    ("d10_2", "d10_3", "f32"),
+    ("d10_2", "d10_3", "i64"),
+    ("i64", "u64", "i64"),  # final Int128 in every order
+    ("i64", "u64", "u8"),
+    ("i64", "u64", "i8"),
+]
+THREE_OPERAND_CASES = [
+    (mix, order) for mix in THREE_OPERAND_MIXES for order in sorted(set(itertools.permutations(mix)))
+]
+
+
+@pytest.mark.parametrize(
+    "mix, order", THREE_OPERAND_CASES, ids=["+".join(order) for _, order in THREE_OPERAND_CASES]
+)
+def test_three_operand_result_dtype_is_order_independent_and_matches_polars(mix, order):
+    dtypes = [_ibis(n) for n in order]
+    kinds = ["other"] * 3
+    expected = _polars_result(*(POLARS_TO_IBIS[n][0] for n in order))
+    if str(expected) == "Int128":
+        with pytest.raises(BackendCapabilityError, match="Int128"):
+            _system()._sum_result_dtype(dtypes, kinds)
+        return
+    result = _system()._sum_result_dtype(dtypes, kinds)
+    assert ibis.dtype(result) == ibis.dtype(_polars_to_ibis_dtype(expected)), f"{result} != {expected}"
+
+
+# --- integer literals take part in result-type selection by VALUE ------------------------------
+
+INT_COLUMNS = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"]
+LITERAL_VALUES = [
+    0, 1, -1, 127, 128, -128, -129, 255, 256, 32767, 32768, -32769, 65535, 65536,
+    2**31 - 1, 2**31, -(2**31) - 1, 2**32, 2**63 - 1, 2**63, -(2**63),
+]
+LITERAL_VALUE_CASES = [(c, v) for c in INT_COLUMNS for v in LITERAL_VALUES]
+
+
+@pytest.mark.parametrize("column, value", LITERAL_VALUE_CASES, ids=[f"{c}{v:+d}" for c, v in LITERAL_VALUE_CASES])
+def test_integer_literal_value_selects_the_result_dtype_like_polars(column, value):
+    frame = pl.DataFrame({"c": _series("c", POLARS_TO_IBIS[column][0])})
+    expected = frame.select(pl.sum_horizontal(pl.col("c"), pl.lit(value)).alias("r"))["r"].dtype
+    dtypes, kinds, literals = [_ibis(column), None], ["other", "integer"], [None, value]
+    if str(expected) == "Int128":
+        with pytest.raises(BackendCapabilityError, match="Int128"):
+            _system()._sum_result_dtype(dtypes, kinds, literals)
+        return
+    result = _system()._sum_result_dtype(dtypes, kinds, literals)
+    assert ibis.dtype(result) == ibis.dtype(_polars_to_ibis_dtype(expected)), f"{result} != {expected}"
+
+
+def test_two_integer_literals_beside_a_column_match_polars():
+    frame = pl.DataFrame({"c": _series("c", pl.UInt8)})
+    for first, second in itertools.permutations([-1, 300, 70000], 2):
+        expected = frame.select(pl.sum_horizontal(pl.col("c"), pl.lit(first), pl.lit(second)).alias("r"))["r"].dtype
+        result = _system()._sum_result_dtype(
+            [_ibis("u8"), None, None], ["other", "integer", "integer"], [None, first, second]
+        )
+        assert ibis.dtype(result) == ibis.dtype(_polars_to_ibis_dtype(expected)), f"{first},{second}: {result} != {expected}"
+
+
+def test_end_to_end_negative_literal_beside_an_unsigned_column():
+    import mountainash as ma
+    from polars.testing import assert_series_equal
+
+    table = pl.DataFrame({"u": pl.Series([1, None], dtype=pl.UInt64)})
+    connection = ibis.duckdb.connect()
+    try:
+        frame = connection.create_table("t", table.to_arrow())
+        for ignore_nulls in (True, False):
+            expected = table.select(pl.sum_horizontal("u", pl.lit(-1), ignore_nulls=ignore_nulls).alias("r"))["r"]
+            actual = ma.relation(frame).select(
+                ma.sum_horizontal(ma.col("u"), ma.lit(-1), ignore_nulls=ignore_nulls).name.alias("r")
+            ).to_polars()["r"]
+            assert_series_equal(actual, expected)  # values AND dtype (Int64)
+    finally:
+        connection.disconnect()
+
+
+def test_end_to_end_three_operands_with_a_final_float_survive_an_int128_intermediate():
+    import mountainash as ma
+    from polars.testing import assert_series_equal
+
+    table = pl.DataFrame({
+        "i": pl.Series([-1, None], dtype=pl.Int64),
+        "u": pl.Series([2, None], dtype=pl.UInt64),
+        "f": pl.Series([1.5, None], dtype=pl.Float64),
+    })
+    connection = ibis.duckdb.connect()
+    try:
+        frame = connection.create_table("t", table.to_arrow())
+        for order in itertools.permutations(["i", "u", "f"]):
+            for ignore_nulls in (True, False):
+                expected = table.select(pl.sum_horizontal(*order, ignore_nulls=ignore_nulls).alias("r"))["r"]
+                actual = ma.relation(frame).select(
+                    ma.sum_horizontal(*(ma.col(n) for n in order), ignore_nulls=ignore_nulls).name.alias("r")
+                ).to_polars()["r"]
+                assert_series_equal(actual, expected)
+    finally:
+        connection.disconnect()

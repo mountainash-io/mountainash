@@ -22,11 +22,13 @@ if TYPE_CHECKING:
 class _SumOperand:
     """One compiled ``sum_horizontal`` operand plus its metadata-only resolution."""
 
-    __slots__ = ("native", "resolved")
+    __slots__ = ("native", "resolved", "literal")
 
-    def __init__(self, native, resolved):
+    def __init__(self, native, resolved, literal=None):
         self.native = native
         self.resolved = resolved
+        # The raw Python value of an untyped integer literal: its range takes part in result-type selection.
+        self.literal = literal
 
 
 class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, MountainAshScalarArithmeticExpressionSystemProtocol["IbisNumericExpr"]):
@@ -70,10 +72,15 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
         be recognised from metadata. Unresolvable metadata is therefore a
         ``BackendCapabilityError`` in either mode — never a silent Boolean ``+``.
         """
-        return [
-            _SumOperand(operands.native(index), operands.resolved_type(index))
-            for index in range(len(operands))
-        ]
+        prepared = []
+        for index in range(len(operands)):
+            resolved = operands.resolved_type(index)
+            literal = None
+            if resolved.native_dtype is None and resolved.descriptor.logical_kind == "integer":
+                value = operands.raw_literal_or_native(index)
+                literal = value if isinstance(value, int) and not isinstance(value, bool) else None
+            prepared.append(_SumOperand(operands.native(index), resolved, literal))
+        return prepared
 
     def _plus(self, left, right):
         left_lifted, right_lifted = self._lift_deferred(left, right)
@@ -95,6 +102,11 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
             function_key=FKEY_MOUNTAINASH_SCALAR_ARITHMETIC.SUM_HORIZONTAL,
         )
 
+    # Polars widens a signed integer with a UInt64 (or a literal above Int64) to Int128, which Ibis lacks.
+    # It is carried through the fold as a sentinel because a later float/decimal operand
+    # makes the FINAL type representable (Int64 + UInt64 + Float64 is Float64 in any order).
+    _INT128 = "int128"
+
     def _sum_supertype(self, left, right):
         """Polars' supertype of two numeric dtypes (probe-verified against ``pl.sum_horizontal``).
 
@@ -102,20 +114,28 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
         scale; a float with a decimal is Float64; a float with an integer is Float32 only
         for Float32 with an integer of at most 16 bits, else Float64; same-signedness
         integers take the wider width; a signed and an unsigned integer take the signed
-        width when it is strictly wider than the unsigned one, else twice the unsigned width.
+        width when it is strictly wider than the unsigned one, else twice the unsigned width
+        (``_INT128`` when that exceeds 64 bits).
         """
         import ibis.expr.datatypes as dt
 
-        numeric = [d for d in (left, right) if d.is_integer() or d.is_floating() or d.is_decimal()]
-        if len(numeric) != 2:
-            if left == right and left.is_interval():
-                return left  # durations of one type sum to that type
-            raise self._no_typed_zero(f"dtype {next(d for d in (left, right) if d not in numeric)}")
+        i128 = self._INT128
+        for operand in (left, right):
+            if operand is not i128 and not (operand.is_integer() or operand.is_floating() or operand.is_decimal()):
+                if left == right and operand.is_interval():
+                    return operand  # durations of one type sum to that type
+                raise self._no_typed_zero(f"dtype {operand}")
+            if operand is not i128 and operand.is_decimal() and operand.scale is None:
+                raise self._no_typed_zero(f"dtype {operand} (no scale)")
+        if left is i128 or right is i128:
+            other = right if left is i128 else left
+            if other is i128 or other.is_integer():
+                return i128
+            if other.is_floating():
+                return dt.float64
+            return dt.Decimal(38, other.scale)
         if left == right and not left.is_decimal():
             return left
-        for decimal_operand in (d for d in (left, right) if d.is_decimal()):
-            if decimal_operand.scale is None:
-                raise self._no_typed_zero(f"dtype {decimal_operand} (no scale)")
         if left.is_decimal() or right.is_decimal():
             other = right if left.is_decimal() else left
             if other.is_floating():
@@ -135,20 +155,57 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
         if signed.nbytes > unsigned.nbytes:
             return signed
         if unsigned.nbytes == 8:
-            raise self._no_typed_zero(f"{left} with {right}: Polars widens to Int128, which Ibis does not have")
+            return i128
         return dt.dtype(f"int{unsigned.nbytes * 16}")
 
-    def _sum_result_dtype(self, dtypes, kinds):
-        """Result dtype of a horizontal sum, mirroring Polars' supertype rules.
+    def _literal_int_supertype(self, result, value):
+        """Supertype of an integer result and an untyped integer literal, by the literal's value range.
 
-        ``dtypes`` and ``kinds`` are parallel: a ``None`` dtype is a literal whose logical
-        kind decides (``integer`` adopts the columns' dtype, ``float`` makes anything but a
-        float column Float64). Booleans sum as integers and adopt the other operands' dtype.
-        Literal/Boolean-only calls fall back to int64 / float64 (Polars gives Int32 / UInt32
-        for a literal-only / Boolean-only call; int64 is the documented Ibis result).
+        Polars gives the literal the smallest integer type that holds it: a positive value
+        beside an unsigned column keeps the column unsigned (UInt8 + 300 -> UInt16), a
+        negative one makes the result signed (UInt8 + -1 -> Int16; UInt64 + -1 -> Int64),
+        and a value above Int64 beside a signed column is Int128.
         """
         import ibis.expr.datatypes as dt
 
+        i128 = self._INT128
+        if result is i128:
+            return i128
+        signed_widths = [w for w in (8, 16, 32, 64) if -(1 << (w - 1)) <= value < (1 << (w - 1))]
+        unsigned_widths = [w for w in (8, 16, 32, 64) if 0 <= value < (1 << w)]
+        if result.is_signed_integer():
+            if not signed_widths:
+                if unsigned_widths:
+                    return i128
+                raise self._no_typed_zero(f"an integer literal {value} outside the 64-bit range")
+            return self._sum_supertype(result, dt.dtype(f"int{signed_widths[0]}"))
+        if value >= 0:
+            if not unsigned_widths:
+                raise self._no_typed_zero(f"an integer literal {value} outside the 64-bit range")
+            return self._sum_supertype(result, dt.dtype(f"uint{unsigned_widths[0]}"))
+        if not signed_widths:
+            raise self._no_typed_zero(f"an integer literal {value} outside the 64-bit range")
+        if result.nbytes == 8:
+            return dt.int64
+        return self._sum_supertype(result, dt.dtype(f"int{signed_widths[0]}"))
+
+    def _sum_result_dtype(self, dtypes, kinds, literals=None):
+        """Result dtype of a horizontal sum, mirroring Polars' supertype rules.
+
+        ``dtypes``, ``kinds`` and ``literals`` are parallel: a ``None`` dtype is a literal whose
+        logical kind decides (``float`` makes anything but a float column Float64; an
+        ``integer`` literal takes part by its value in ``literals``). Booleans sum as
+        integers and adopt the other operands' dtype. Literal/Boolean-only calls fall back to
+        int64 / float64 (Polars gives Int32 / UInt32 for a literal-only / Boolean-only
+        call; int64 is the documented Ibis result). The supertype is folded over ALL
+        operands first; Int128 is refused only if it is the final result.
+        """
+        import ibis.expr.datatypes as dt
+
+        literals = literals if literals is not None else [None] * len(dtypes)
+        for dtype, kind in zip(dtypes, kinds):
+            if dtype is None and kind not in ("integer", "float", "boolean"):
+                raise self._no_typed_zero(f"operand kinds [{kind!r}]")
         typed = [d for d in dtypes if d is not None and not d.is_boolean()]
         literal_kinds = {
             "boolean" if d is not None else k for d, k in zip(dtypes, kinds) if d is None or d.is_boolean()
@@ -157,16 +214,22 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
             result = typed[0]
             for other in typed[1:]:
                 result = self._sum_supertype(result, other)
-            if not (result.is_integer() or result.is_floating() or result.is_decimal()):
-                if result.is_interval() and not literal_kinds:
-                    return result  # durations of one type
-                raise self._no_typed_zero(f"dtype {result}")
-            if result.is_decimal():
-                if result.scale is None:
-                    raise self._no_typed_zero(f"dtype {result} (no scale)")
-                result = dt.Decimal(38, result.scale)
-            if "float" in literal_kinds and not result.is_floating():
+            if result is not self._INT128:
+                if not (result.is_integer() or result.is_floating() or result.is_decimal()):
+                    if result.is_interval() and not literal_kinds:
+                        return result  # durations of one type
+                    raise self._no_typed_zero(f"dtype {result}")
+                if result.is_decimal():
+                    if result.scale is None:
+                        raise self._no_typed_zero(f"dtype {result} (no scale)")
+                    result = dt.Decimal(38, result.scale)
+            if "float" in literal_kinds and (result is self._INT128 or not result.is_floating()):
                 return dt.float64
+            if result is self._INT128 or result.is_integer():
+                for value in (v for d, v in zip(dtypes, literals) if d is None and v is not None):
+                    result = self._literal_int_supertype(result, value)
+            if result is self._INT128:
+                raise self._no_typed_zero("an Int128 result (Polars widens a signed integer with UInt64 to Int128), which Ibis does not have")
             return result
         if literal_kinds <= {"integer", "boolean"}:
             return dt.int64
@@ -221,9 +284,15 @@ class MountainAshIbisScalarArithmeticExpressionSystem(IbisBaseExpressionSystem, 
         if all(null_kind):
             # Only null literals: the row is null (``NullScalar + NullScalar`` is not defined in Ibis).
             return operands[0].native
-        kept = [(self._sum_operand(o.native, o.resolved), o.resolved) for o, is_null in zip(operands, null_kind) if not is_null]
-        entries = [entry for entry, _ in kept]
-        result_dtype = self._sum_result_dtype([d for _, d in entries], [r.descriptor.logical_kind for _, r in kept])
+        kept = [
+            (self._sum_operand(o.native, o.resolved), o.resolved, o.literal)
+            for o, is_null in zip(operands, null_kind)
+            if not is_null
+        ]
+        entries = [entry for entry, _, _ in kept]
+        result_dtype = self._sum_result_dtype(
+            [d for _, d in entries], [r.descriptor.logical_kind for _, r, _ in kept], [lit for _, _, lit in kept]
+        )
         casted = iter(self._sum_cast(entries, result_dtype))
 
         if not ignore_nulls:

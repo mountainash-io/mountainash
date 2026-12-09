@@ -58,6 +58,16 @@ class TestIbisSumHorizontalMetadata:
             _visitor(dialect, table).visit(ma.sum_horizontal(ma.col("a"), ma.col("b"))._node)
 
     @pytest.mark.parametrize("ignore_nulls", [True, False])
+    @pytest.mark.parametrize("column", ["float64", "decimal(10, 2)", "int64"])
+    @pytest.mark.parametrize("literal", ["2", "text"], ids=["numeric-looking-text", "text"])
+    def test_text_literals_beside_numeric_columns_are_refused_not_cast(self, dialect, column, literal, ignore_nulls):
+        table = ibis.table({"a": column}, name="t")
+        for operands in ((ma.col("a"), ma.lit(literal)), (ma.lit(literal), ma.col("a"))):
+            expr = ma.sum_horizontal(*operands, ignore_nulls=ignore_nulls)
+            with pytest.raises(BackendCapabilityError, match="typed zero"):
+                _visitor(dialect, table).visit(expr._node)
+
+    @pytest.mark.parametrize("ignore_nulls", [True, False])
     def test_both_modes_need_the_input_scope(self, dialect, ignore_nulls):
         expr = ma.sum_horizontal(ma.col("a"), ma.col("b"), ignore_nulls=ignore_nulls)
         with pytest.raises(BackendCapabilityError, match="no native input scope"):
