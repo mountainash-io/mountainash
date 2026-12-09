@@ -309,50 +309,13 @@ def len() -> BaseExpressionAPI:
     return count_records()
 
 
-def sum_horizontal(
-    *exprs: Union[BaseExpressionAPI, ExpressionNode, Any],
-    ignore_nulls: bool = True,
-) -> BaseExpressionAPI:
-    """Element-wise sum across expressions. Polars-compatible horizontal sum.
-
-    Args:
-        *exprs: Two or more expressions or values
-        ignore_nulls: With ``True`` (the default, as in Polars) a null operand
-            is skipped, so only a row of nothing but nulls is null (Polars gives
-            0 there; no typed zero exists without the operand dtype). With
-            ``False`` a null operand makes that row's sum null.
-
-    Returns:
-        BooleanExpressionAPI (the full builder, so ``.alias()`` and the
-        namespaces are available). An unaliased result keeps the first
-        operand's name.
-
-    Raises:
-        ValueError: If fewer than 2 arguments provided
-    """
+def sum_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
+    """Element-wise sum across expressions. Polars-compatible horizontal sum."""
     if _builtin_len(exprs) < 2:
         raise ValueError("sum_horizontal requires at least 2 arguments")
-    from ..expression_api import BooleanExpressionAPI
+    from ..expression_api import BaseExpressionAPI as _BaseAPI
 
     operands = [_to_substrait_node(e) for e in exprs]
-    if ignore_nulls:
-        # A skipped null becomes the additive identity of its own type, built as ``x - x``
-        # from any non-null operand of the row (no literal, so duration, unsigned and
-        # decimal operands keep their types). A row of only nulls stays null.
-        zeros = [
-            ScalarFunctionNode(
-                function_key=FKEY_SUBSTRAIT_SCALAR_ARITHMETIC.SUBTRACT,
-                arguments=[operand, operand],
-            )
-            for operand in operands
-        ]
-        operands = [
-            ScalarFunctionNode(
-                function_key=FKEY_SUBSTRAIT_SCALAR_COMPARISON.COALESCE,
-                arguments=[operand, *zeros],
-            )
-            for operand in operands
-        ]
     # Left-fold into nested binary ADD nodes
     result = operands[0]
     for operand in operands[1:]:
@@ -360,7 +323,7 @@ def sum_horizontal(
             function_key=FKEY_SUBSTRAIT_SCALAR_ARITHMETIC.ADD,
             arguments=[result, operand],
         )
-    return BooleanExpressionAPI(result)
+    return _BaseAPI(result)
 
 
 # ============================================================================
