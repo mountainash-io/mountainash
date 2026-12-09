@@ -29,7 +29,7 @@ CLOCKWISE = '{"type":"Polygon","coordinates":[[[0,0],[0,1],[1,1],[1,0],[0,0]]]}'
 COUNTER_CLOCKWISE = '{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}'
 
 
-def _counts(frame, backend_name, validator, options):
+def _counts(frame, validator, options):
     rule = ValueRule(id="r", fields=["area"], validator=validator, options=options)
     result = ValidationRunner().validate_relation(ma.relation(frame), [rule])
     summary = result.check_summaries.to_dicts()[0]
@@ -49,7 +49,7 @@ class TestValueRulesDecodeText:
             {"area": [VALID, INVALID, None, NOT_JSON, DUPLICATE_KEYS]}, backend_name
         )
 
-        summary, result = _counts(frame, backend_name, ValueValidatorKey.GEOJSON, {})
+        summary, result = _counts(frame, ValueValidatorKey.GEOJSON, {})
 
         assert summary["pass_count"] == 2  # VALID and null
         assert summary["fail_count"] == 1  # INVALID
@@ -61,9 +61,7 @@ class TestValueRulesDecodeText:
             {"area": [VALID, INVALID, None, NOT_JSON, DUPLICATE_KEYS]}, backend_name
         )
 
-        summary, result = _counts(
-            frame, backend_name, ValueValidatorKey.TYPE_FORMAT, {"type": "geojson"}
-        )
+        summary, result = _counts(frame, ValueValidatorKey.TYPE_FORMAT, {"type": "geojson"})
 
         assert summary["fail_count"] == 2  # NOT_JSON and DUPLICATE_KEYS
         assert summary["pass_count"] == 3  # VALID, INVALID (still an object) and null
@@ -74,7 +72,7 @@ class TestValueRulesDecodeText:
             {"area": [COUNTER_CLOCKWISE, CLOCKWISE, NOT_JSON]}, backend_name
         )
 
-        summary, _ = _counts(frame, backend_name, ValueValidatorKey.GEOJSON_WINDING, {})
+        summary, _ = _counts(frame, ValueValidatorKey.GEOJSON_WINDING, {})
 
         assert summary["pass_count"] == 1
         assert summary["fail_count"] == 1
@@ -83,7 +81,7 @@ class TestValueRulesDecodeText:
     def test_topojson_valid_invalid_and_undecodable(self, backend_name, backend_factory):
         frame = backend_factory.create({"area": [TOPOLOGY, INVALID, NOT_JSON]}, backend_name)
 
-        summary, _ = _counts(frame, backend_name, ValueValidatorKey.TOPOJSON, {})
+        summary, _ = _counts(frame, ValueValidatorKey.TOPOJSON, {})
 
         assert summary["pass_count"] == 1
         assert summary["fail_count"] == 1

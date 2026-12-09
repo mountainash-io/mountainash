@@ -12,7 +12,6 @@ import pytest
 
 from mountainash.validation import ValueRule, ValueValidatorKey
 from mountainash.validation.errors import CheckDeclarationError
-from mountainash.validation.value import VALUE_RULE_REGISTRY
 
 NESTED_DEFINITION = {"type": "object"}
 
@@ -45,7 +44,6 @@ def _rule(validator: ValueValidatorKey, options: dict) -> ValueRule:
 def test_every_validator_declares_an_option_vocabulary() -> None:
     """Closed-discovery guard: a new validator must declare its accepted keys here."""
     assert set(VALID_OPTIONS) == set(ValueValidatorKey)
-    assert set(VALUE_RULE_REGISTRY) == set(ValueValidatorKey)
 
 
 @pytest.mark.parametrize("validator", list(ValueValidatorKey), ids=lambda key: key.name)

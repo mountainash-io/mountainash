@@ -173,22 +173,17 @@ def test_case_exercises_the_declared_handler(case: str) -> None:
 
 
 @pytest.mark.parametrize("case", CASES)
-def test_build_time_columns_equal_collected_columns(case: str) -> None:
+def test_build_time_columns_and_schema_names_equal_collected_columns(case: str) -> None:
     _, make = CASES[case]
     relation = ma.relation(make())
 
     built = relation.columns
+    schema_names = list(relation.schema)
 
-    assert built == list(relation.to_dict())
+    collected = list(relation.to_dict())
+    assert built == collected
+    assert schema_names == collected
     assert built, "a Python-data source with fields must not report no columns"
-
-
-@pytest.mark.parametrize("case", CASES)
-def test_build_time_schema_names_equal_collected_columns(case: str) -> None:
-    _, make = CASES[case]
-    relation = ma.relation(make())
-
-    assert list(relation.schema) == list(relation.to_dict())
 
 
 @pytest.mark.parametrize("case", CASES)

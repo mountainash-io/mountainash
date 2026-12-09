@@ -28,6 +28,7 @@ class TestSumHorizontalNulls:
         df = backend_factory.create(DATA, backend_name)
         result = _select(df, ma.sum_horizontal(ma.col("a"), ma.col("b")).alias("t"))
 
+        assert result.columns == ["t"]
         assert result.to_dict()["t"] == [11, 20, 3, None]
 
     def test_three_operands_skip_nulls(self, backend_name, backend_factory):
@@ -70,15 +71,6 @@ class TestSumHorizontalNulls:
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestSumHorizontalNaming:
-    def test_result_supports_alias(self, backend_name, backend_factory):
-        df = backend_factory.create(DATA, backend_name)
-        expression = ma.sum_horizontal(ma.col("a"), ma.col("b"))
-
-        assert hasattr(expression, "alias")
-        result = _select(df, expression.alias("total"))
-        assert result.columns == ["total"]
-        assert result.to_dict()["total"] == [11, 20, 3, None]
-
     def test_unaliased_result_keeps_first_input_name(
         self, backend_name, backend_factory
     ):

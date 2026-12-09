@@ -44,21 +44,16 @@ SCALAR_ANNOTATIONS = {
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestAnnotationsMatchValues:
-    def test_scalar_annotations_come_from_the_dtype(self, backend_name, backend_factory):
-        relation = ma.relation(backend_factory.create(SCALARS, backend_name))
-
-        rows = relation.to_typed_named_tuples()
-
-        assert rows[0].__class__.__annotations__ == SCALAR_ANNOTATIONS
-
-    def test_every_value_is_an_instance_of_its_annotation(
+    def test_scalar_annotations_come_from_the_dtype_and_match_the_values(
         self, backend_name, backend_factory
     ):
         relation = ma.relation(backend_factory.create(SCALARS, backend_name))
 
         row = relation.to_typed_named_tuples()[0]
 
-        for name, annotation in row.__class__.__annotations__.items():
+        annotations = row.__class__.__annotations__
+        assert annotations == SCALAR_ANNOTATIONS
+        for name, annotation in annotations.items():
             assert isinstance(getattr(row, name), annotation), name
 
     def test_indexed_typed_named_tuples_use_the_same_annotations(
@@ -123,15 +118,12 @@ RICH_BACKENDS = ["polars", "narwhals-pyarrow", "ibis-duckdb"]
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", RICH_BACKENDS)
 class TestRichDtypeAnnotations:
-    def test_temporal_decimal_binary_list_and_struct_annotations(self, backend_name):
-        rows = ma.relation(_rich_native(backend_name)).to_typed_named_tuples()
-
-        assert rows[0].__class__.__annotations__ == EXPECTED_RICH
-
-    def test_every_value_is_an_instance_of_its_annotation(self, backend_name):
+    def test_annotations_and_values_agree(self, backend_name):
         row = ma.relation(_rich_native(backend_name)).to_typed_named_tuples()[0]
 
-        for name, annotation in row.__class__.__annotations__.items():
+        annotations = row.__class__.__annotations__
+        assert annotations == EXPECTED_RICH
+        for name, annotation in annotations.items():
             runtime = getattr(annotation, "__origin__", annotation)
             assert isinstance(getattr(row, name), runtime), name
 
