@@ -233,7 +233,9 @@ def materialize_native(
     if purpose in _IBIS_FORCE_COPY_PURPOSES:
         from mountainash.relations.core.execution.observation import record
 
-        record("source_prepare", compiler_identity.family, compiler_identity.dialect)
+        # LOGICAL_TERMINAL is a terminal's own (structured) evaluation.
+        kind = "result_fetch" if purpose is MaterializationPurpose.LOGICAL_TERMINAL else "source_prepare"
+        record(kind, compiler_identity.family, compiler_identity.dialect)
 
     if is_polars_dataframe(value):
         return NativeExecutionValue(value, compiler_identity, compiler_identity, ExecutionForm.EAGER, target=target)

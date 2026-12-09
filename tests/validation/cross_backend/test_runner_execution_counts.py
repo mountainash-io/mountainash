@@ -62,3 +62,12 @@ def test_dag_results_attribute_every_execution(backend_name, backend_factory):
     assert result.results["a"].execution_counts["result_fetch"] == N
     assert result.results["b"].execution_counts["result_fetch"] == N + 5
     assert {k: sum(r.execution_counts[k] for r in per_result) for k in KEYS} == outer.counts
+
+
+def test_dag_fail_fast_fk_result_has_all_keys(backend_factory):
+    from mountainash.relations.dag import RelationDAG
+
+    dag = RelationDAG()
+    dag.add("a", ma.relation(backend_factory.create(DATA, "polars")))
+    result = ValidationRunner().validate_dag(dag, {"a": _checks(1)}, fail_fast=True)
+    assert result.fk_result.execution_counts == dict.fromkeys(KEYS, 0)

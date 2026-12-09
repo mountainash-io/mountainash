@@ -177,6 +177,10 @@ class TransportSession:
             source = replace(
                 source, source_token=self.tokens.token(object()), reusable_lowering=False,
             )
+        from mountainash.relations.core.execution.observation import record
+
+        # Materializing the owning source before a parent drops its markers (item 375).
+        record("source_prepare", source.location.family, source.location.dialect)
         if source.location.family is CONST_BACKEND.IBIS:
             from mountainash.relations.core.owned_copy import owned_ibis_table
 
@@ -255,6 +259,8 @@ class TransportSession:
                 value = self._source_export(
                     source, lambda: value.collect() if hasattr(value, "collect") else value,
                 )
+            if destination.form is not ExecutionForm.LAZY and hasattr(value, "collect"):
+                self._observe_transfer(source)  # _native_move collects into an eager form
             return Imported(_native_move(value, destination))
         else:
             self._observe_transfer(source)

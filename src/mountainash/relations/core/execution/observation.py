@@ -11,9 +11,8 @@ Mountainash makes it happen:
 
 Eager backends (pandas, eager Narwhals) evaluate while compiling; that
 evaluation is attributed to the terminal, preparation or transfer that
-compiled it, so they count like lazy backends. A terminal that hands its
-plan back unexecuted (Ibis ``collect()``/``to_ibis()``,
-``to_narwhals(as_lazy=True)``) records nothing.
+compiled it, so they count like lazy backends. Ibis ``collect()`` and
+``to_ibis()`` hand an Ibis plan back unexecuted and record nothing.
 
 Counts are logical: one event may be several native statements (an Ibis
 owned copy is DDL plus insert). Schema/metadata introspection and statements

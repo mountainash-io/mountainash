@@ -54,8 +54,12 @@ def fingerprint_relation(relation, *, keys, columns, batch_size=5_000):
                 raise RuntimeError("Fingerprint reader supplied rows before schema")
             accumulator.update(cleaned.rename(reverse) if reverse else cleaned)
 
+        from mountainash.relations.core.execution.observation import record
+
+        identity = _compiler_identity(visitor)
+        record("result_fetch", identity.family, identity.dialect)
         consume_native_batches(
-            native, compiler_identity=_compiler_identity(visitor), batch_size=batch_size,
+            native, compiler_identity=identity, batch_size=batch_size,
             on_schema=on_schema, on_batch=on_batch,
         )
         if accumulator is None:

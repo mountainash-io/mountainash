@@ -948,7 +948,7 @@ class ValidationRunner:
         from mountainash.relations.dag.validation_context import DAGValidationContext
         from mountainash.validation.checks import ForeignKeyRule
         from mountainash.validation.plan import thaw_table_schema
-        from mountainash.relations.core.execution.observation import observe_executions
+        from mountainash.relations.core.execution.observation import KINDS, observe_executions
 
         identity_by_resource = identity_by_resource or {}
         plans_by_resource = plans_by_resource or {}
@@ -1062,7 +1062,8 @@ class ValidationRunner:
                         passes=False,
                         results=results,
                         fk_result=ValidationResult(
-                            passes=True, validator_name="__fk__", context=dict(context or {})
+                            passes=True, validator_name="__fk__", context=dict(context or {}),
+                            execution_counts=dict.fromkeys(KINDS, 0),
                         ),
                     )
 
