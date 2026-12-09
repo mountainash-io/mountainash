@@ -261,3 +261,38 @@ def test_custom_model_serializer_has_no_declarable_columns() -> None:
     assert "a" not in relation.columns
     with pytest.raises(IncompleteSchemaError):
         relation.collect_schema()
+
+
+class PMExcludeIf(pydantic.BaseModel):
+    a: int
+    b: Optional[int] = pydantic.Field(default=None, exclude_if=lambda value: value is None)
+
+
+class PMComputedExcludeIf(pydantic.BaseModel):
+    a: int
+
+    @pydantic.computed_field(exclude_if=lambda value: value == 0)  # type: ignore[prop-decorator]
+    @property
+    def doubled(self) -> int:
+        return self.a * 2
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: [PMExcludeIf(a=1), PMExcludeIf(a=2, b=3)],
+        lambda: [PMExcludeIf(a=1)],
+        lambda: [PMComputedExcludeIf(a=0), PMComputedExcludeIf(a=2)],
+    ],
+    ids=["field exclude_if mixed rows", "field exclude_if omitted", "computed exclude_if"],
+)
+def test_conditional_membership_has_no_declarable_columns(make) -> None:
+    """``exclude_if`` decides per value whether a key is emitted, like a custom serializer."""
+    from mountainash.relations.core.errors import IncompleteSchemaError
+
+    relation = ma.relation(make())
+
+    assert relation.to_dicts()  # collection works; only the build-time shape is unknown
+    assert relation.columns == []
+    with pytest.raises(IncompleteSchemaError):
+        relation.collect_schema()

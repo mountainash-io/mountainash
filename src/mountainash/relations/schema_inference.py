@@ -458,15 +458,20 @@ def _pydantic_source_names(items: list[Any]) -> tuple[str, ...] | None:
     ``extra="allow"`` members, then the computed fields. With ``serialize_by_alias`` in the
     model config a field is emitted under its ``serialization_alias`` (else ``alias``) and a
     computed field under its ``alias``. Declarations and the extras mapping are metadata; no
-    field value is read and no serializer runs. A custom ``model_serializer`` can emit any
-    shape, so such a model has no declarable names (None).
+    field value is read and no serializer runs. A custom ``model_serializer`` or an
+    ``exclude_if`` condition on a field or computed field decides at serialization time
+    which keys exist, so such a model has no declarable names (None).
     """
     names: dict[str, None] = {}
     declared: dict[type, tuple[tuple[str, ...], tuple[str, ...]]] = {}
     for item in items:
         model_type = type(item)
         if model_type not in declared:
-            if model_type.__pydantic_decorators__.model_serializers:
+            conditional = any(
+                getattr(info, "exclude_if", None) is not None
+                for info in (*model_type.model_fields.values(), *model_type.model_computed_fields.values())
+            )
+            if model_type.__pydantic_decorators__.model_serializers or conditional:
                 return None
             by_alias = bool(model_type.model_config.get("serialize_by_alias"))
             fields = tuple(
