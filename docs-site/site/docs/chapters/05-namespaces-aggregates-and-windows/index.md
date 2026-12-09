@@ -281,7 +281,7 @@ Horizontal functions combine several expressions within each row. They are free 
 | `ma.min_horizontal(...)` | Smallest value; alias of `ma.least` | Ignored |
 | `ma.all_horizontal(...)` | Boolean AND of all inputs | Kleene logic: `true` and null is null |
 | `ma.any_horizontal(...)` | Boolean OR of all inputs | Kleene logic: `true` or null is `true` |
-| `ma.sum_horizontal(...)` | Sum of the inputs | Skipped by default, as in Polars; a row of only nulls sums to 0. `ignore_nulls=False` gives null for a row with a null input |
+| `ma.sum_horizontal(...)` | Sum of the inputs | Skipped by default, as in Polars; a row of only nulls is null (Polars gives 0). `ignore_nulls=False` gives null for a row with a null input |
 
 `greatest`, `least` and `coalesce` are described in [Combining columns](../04-building-expressions/index.md#combining-columns).
 
@@ -309,7 +309,7 @@ shape: (3, 4)
 └─────┴─────┴──────────────┴──────────┘
 ```
 
-`ma.sum_horizontal(a, b, c)` follows Polars' `sum_horizontal`: with the default `ignore_nulls=True` a null input counts as 0, so a row of only nulls sums to 0, and `ignore_nulls=False` makes any row with a null input null. The result is a full expression, so `.alias("total")` and further operations work, and an unaliased result keeps the first input's column name.
+`ma.sum_horizontal(a, b, c)` follows Polars' `sum_horizontal`: with the default `ignore_nulls=True` a null input is skipped, so a row is null only when every input is null (Polars returns 0 there; mountainash keeps the operands' own type, durations and unsigned integers included, and has no typed zero to substitute). `ignore_nulls=False` makes any row with a null input null. The result is a full expression, so `.alias("total")` and further operations work, and an unaliased result keeps the first input's column name.
 
 ## Aggregates
 

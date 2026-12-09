@@ -38,7 +38,6 @@ class Color(enum.Enum):
         (Literal[-1], D.I64),
         (Literal[True], D.BOOL),
         (Literal[True, False], D.BOOL),
-        (Literal[b"x", b"y"], D.BINARY),
         (Publicness, D.STRING),
         (Literal[Literal["a", "b"], "c"], D.STRING),
     ],
@@ -65,6 +64,8 @@ def test_literal_composes_inside_a_list_hint() -> None:
     [
         Literal["a", 1],
         Literal[1, True],
+        Literal[b"x"],
+        Literal[b"x", b"y"],
         Literal[None],
         Literal["a", None],
         Literal[Color.RED],
@@ -92,7 +93,6 @@ class Variants:
     s: Literal["a", "b"]
     i: Literal[1, 2]
     b: Literal[True]
-    raw: Literal[b"x"]
     maybe: Optional[Literal["a", "b"]]
     many: list[Literal["a", "b"]]
     alias: Publicness | None
@@ -145,3 +145,43 @@ def test_pydantic_extraction_keeps_the_scalar_type_of_a_literal() -> None:
 
     assert schema.get_field("publicness").type is UniversalType.STRING
     assert schema.get_field("maybe").type is UniversalType.INTEGER
+
+
+@dataclass
+class BytesLiteral:
+    value: Literal[b"a", b"b"]
+
+
+class BytesLiteralModel(pydantic.BaseModel):
+    value: Literal[b"a", b"b"]
+
+
+@dataclass
+class ScalarLiterals:
+    s: Literal["a", "b"]
+    i: Literal[1, 2]
+    flag: Literal[True]
+
+
+class ScalarLiteralsModel(pydantic.BaseModel):
+    s: Literal["a", "b"]
+    i: Literal[1, 2]
+    flag: Literal[True]
+
+
+def test_bytes_literal_sources_collect_as_bytes() -> None:
+    """bytes stays outside the Literal whitelist: extraction lowers BINARY to a string column
+    (a plain ``bytes`` field already fails ingress), so the hint keeps its unconstrained type."""
+    import mountainash as ma
+
+    assert ma.relation([BytesLiteral(b"a")]).to_dicts() == [{"value": b"a"}]
+    assert ma.relation([BytesLiteralModel(value=b"a")]).to_dicts() == [{"value": b"a"}]
+
+
+def test_scalar_literal_sources_collect_with_their_declared_types() -> None:
+    import mountainash as ma
+
+    expected = [{"s": "a", "i": 1, "flag": True}]
+
+    assert ma.relation([ScalarLiterals("a", 1, True)]).to_dicts() == expected
+    assert ma.relation([ScalarLiteralsModel(s="a", i=1, flag=True)]).to_dicts() == expected

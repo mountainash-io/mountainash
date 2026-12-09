@@ -65,6 +65,56 @@ class PMExtra(pydantic.BaseModel):
     a: int
 
 
+class PMSerializationAlias(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(serialize_by_alias=True)
+
+    a: int = pydantic.Field(serialization_alias="wire")
+    b: int = pydantic.Field(alias="bee", serialization_alias="bee_out")
+
+    @pydantic.model_validator(mode="before")
+    @classmethod
+    def _accept_names(cls, data):
+        return {("bee" if key == "b" else key): value for key, value in data.items()}
+
+
+class PMAliasConfig(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(serialize_by_alias=True, populate_by_name=True)
+
+    b: int = pydantic.Field(alias="bee")
+    c: int = pydantic.Field(validation_alias="cc", default=3)
+
+
+class PMExtraComputed(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(extra="allow")
+
+    a: int
+
+    @pydantic.computed_field  # type: ignore[prop-decorator]
+    @property
+    def doubled(self) -> int:
+        return self.a * 2
+
+
+class PMCombined(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(extra="allow", serialize_by_alias=True)
+
+    a: int = pydantic.Field(serialization_alias="wire")
+    b: int = pydantic.Field(exclude=True)
+
+    @pydantic.computed_field(alias="dbl")  # type: ignore[prop-decorator]
+    @property
+    def doubled(self) -> int:
+        return self.a * 2
+
+
+class PMCustomSerializer(pydantic.BaseModel):
+    a: int
+
+    @pydantic.model_serializer
+    def _serialize(self):
+        return {"renamed": self.a}
+
+
 PlainNT = namedtuple("PlainNT", ["a", "b"])
 
 
@@ -89,6 +139,10 @@ CASES = {
     "pydantic excluded field": (Format.PYDANTIC, lambda: [PMExcluded(a=1)]),
     "pydantic computed field": (Format.PYDANTIC, lambda: [PMComputed(a=1)]),
     "pydantic extra fields": (Format.PYDANTIC, lambda: [_extra_model()]),
+    "pydantic serialization alias": (Format.PYDANTIC, lambda: [PMSerializationAlias(a=1, b=2)]),
+    "pydantic alias in model_dump": (Format.PYDANTIC, lambda: [PMAliasConfig(bee=2, c=3)]),
+    "pydantic extras and computed order": (Format.PYDANTIC, lambda: [PMExtraComputed(a=1, late="x")]),
+    "pydantic combined": (Format.PYDANTIC, lambda: [PMCombined(a=1, b=2, late="x")]),
     "pydict": (Format.PYDICT, lambda: {"a": [1], "b": ["x"]}),
     "pylist": (Format.PYLIST, lambda: [{"a": 1, "b": "x"}]),
     "namedtuple list": (Format.NAMEDTUPLE, lambda: [PlainNT(1, "x")]),
@@ -192,3 +246,23 @@ def test_namedtuple_source_with_values_schema_inspection_cannot_read_still_repor
     relation = ma.relation([PlainNT(object(), "x")])
 
     assert relation.columns == ["a", "b"]
+
+
+def test_consumer_reading_columns_then_values_stays_aligned() -> None:
+    """The reviewer's consumers: ``select(*columns)`` and ``zip(columns, row)``."""
+    relation = ma.relation([PMExtraComputed(a=1, late="x")])
+
+    assert dict(zip(relation.columns, relation.to_tuples()[0])) == {"a": 1, "late": "x", "doubled": 2}
+    assert relation.select(*relation.columns).to_dicts() == relation.to_dicts()
+
+
+def test_custom_model_serializer_has_no_declarable_columns() -> None:
+    """The output shape is the serializer's, so declaration names must not be claimed."""
+    from mountainash.relations.core.errors import IncompleteSchemaError
+
+    relation = ma.relation([PMCustomSerializer(a=1)])
+
+    assert relation.to_dicts() == [{"renamed": 1}]
+    assert "a" not in relation.columns
+    with pytest.raises(IncompleteSchemaError):
+        relation.collect_schema()

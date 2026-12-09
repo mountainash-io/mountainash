@@ -318,8 +318,9 @@ def sum_horizontal(
     Args:
         *exprs: Two or more expressions or values
         ignore_nulls: With ``True`` (the default, as in Polars) a null operand
-            counts as 0, so a row of only nulls sums to 0. With ``False`` a null
-            operand makes that row's sum null.
+            is skipped, so only a row of nothing but nulls is null (Polars gives
+            0 there; no typed zero exists without the operand dtype). With
+            ``False`` a null operand makes that row's sum null.
 
     Returns:
         BooleanExpressionAPI (the full builder, so ``.alias()`` and the
@@ -335,11 +336,20 @@ def sum_horizontal(
 
     operands = [_to_substrait_node(e) for e in exprs]
     if ignore_nulls:
-        zero = _to_substrait_node(0)
+        # A skipped null becomes the additive identity of its own type, built as ``x - x``
+        # from any non-null operand of the row (no literal, so duration, unsigned and
+        # decimal operands keep their types). A row of only nulls stays null.
+        zeros = [
+            ScalarFunctionNode(
+                function_key=FKEY_SUBSTRAIT_SCALAR_ARITHMETIC.SUBTRACT,
+                arguments=[operand, operand],
+            )
+            for operand in operands
+        ]
         operands = [
             ScalarFunctionNode(
                 function_key=FKEY_SUBSTRAIT_SCALAR_COMPARISON.COALESCE,
-                arguments=[operand, zero],
+                arguments=[operand, *zeros],
             )
             for operand in operands
         ]

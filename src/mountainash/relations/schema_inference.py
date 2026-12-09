@@ -444,27 +444,45 @@ def _declared_model_source(data: Any) -> bool:
     model = data[0] if isinstance(data, list) and data else data
     if isinstance(model, type) or not (is_dataclass(model) or _is_pydantic_instance(model)):
         return False
+    if _is_pydantic_instance(model) and _pydantic_source_names(
+        data if isinstance(data, list) else [data]
+    ) is None:
+        return False
     return not isinstance(data, list) or all(type(item) is type(model) for item in data)
 
 
-def _pydantic_source_names(items: list[Any]) -> tuple[str, ...]:
-    """Output column names of Pydantic instances, from their declarations and held extras.
+def _pydantic_source_names(items: list[Any]) -> tuple[str, ...] | None:
+    """Output column names of Pydantic instances as ``model_dump`` emits them, or None.
 
-    ``model_dump`` (what ingress reads) emits declared fields not marked ``exclude``, then
-    computed fields, then ``extra="allow"`` members. Declarations and the extras mapping
-    are metadata; no field value is read and no serializer runs.
+    Per item ``model_dump`` emits the declared fields not marked ``exclude``, then the held
+    ``extra="allow"`` members, then the computed fields. With ``serialize_by_alias`` in the
+    model config a field is emitted under its ``serialization_alias`` (else ``alias``) and a
+    computed field under its ``alias``. Declarations and the extras mapping are metadata; no
+    field value is read and no serializer runs. A custom ``model_serializer`` can emit any
+    shape, so such a model has no declarable names (None).
     """
     names: dict[str, None] = {}
-    seen: set[type] = set()
+    declared: dict[type, tuple[tuple[str, ...], tuple[str, ...]]] = {}
     for item in items:
         model_type = type(item)
-        if model_type not in seen:
-            seen.add(model_type)
-            names.update(dict.fromkeys(
-                name for name, info in model_type.model_fields.items() if not info.exclude
-            ))
-            names.update(dict.fromkeys(model_type.model_computed_fields))
+        if model_type not in declared:
+            if model_type.__pydantic_decorators__.model_serializers:
+                return None
+            by_alias = bool(model_type.model_config.get("serialize_by_alias"))
+            fields = tuple(
+                (info.serialization_alias or info.alias or name) if by_alias else name
+                for name, info in model_type.model_fields.items()
+                if not info.exclude
+            )
+            computed = tuple(
+                (info.alias or name) if by_alias else name
+                for name, info in model_type.model_computed_fields.items()
+            )
+            declared[model_type] = (fields, computed)
+        fields, computed = declared[model_type]
+        names.update(dict.fromkeys(fields))
         names.update(dict.fromkeys(getattr(item, "model_extra", None) or ()))
+        names.update(dict.fromkeys(computed))
     return tuple(names)
 
 
@@ -517,6 +535,8 @@ def _schema_from_source_data(
 
         items = data if isinstance(data, list) else [data]
         names = _pydantic_source_names(items)
+        if names is None:
+            return {}  # a custom model serializer: the output shape is not declarable
         if not _declared_model_source(data):
             return {name: SchemaTypeStatus.UNKNOWN for name in names}
         model_type = type(instance)

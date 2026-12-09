@@ -56,7 +56,7 @@ _FROM_NAME: dict[str, D] = {
 _UNTYPED_NAMES = {"Any"}
 
 
-_LITERAL_SCALARS: frozenset[type] = frozenset({str, int, float, bool, bytes})
+_LITERAL_SCALARS: frozenset[type] = frozenset({str, int, bool})
 
 
 class PythonTypeAdapter(
@@ -139,7 +139,9 @@ class PythonTypeAdapter(
             )
         if origin is Literal:
             # One exact value type names the scalar dtype (bool is not int). Mixed types,
-            # Enum members and None have no single scalar type; none is guessed.
+            # Enum members and None have no single scalar type; none is guessed. bytes is
+            # left out: extraction lowers BINARY to a declared string column, which ingress
+            # then refuses for bytes values (a plain ``bytes`` field fails the same way).
             value_types = {type(argument) for argument in get_args(value)}
             if len(value_types) == 1:
                 (value_type,) = value_types
@@ -147,7 +149,7 @@ class PythonTypeAdapter(
                     return _FROM_TYPE[value_type]
             raise UnknownDtypeError(
                 f"Literal {value!r} does not have values of one scalar type "
-                "(str, int, float, bool or bytes)"
+                "(str, int or bool)"
             )
         if isinstance(value, type):
             for py_type, dtype in _FROM_TYPE.items():
