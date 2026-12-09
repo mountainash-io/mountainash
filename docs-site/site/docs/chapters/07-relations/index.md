@@ -280,14 +280,14 @@ print(base.filter(ma.col("amount") > 20, ma.col("customer_id") == 20).to_dicts()
 
 Booleanize a ternary expression before using it as a filter, for example `ma.t_col("amount").t_gt(20).t_is_true()`, because relations pass ternary results through as integers; see [Booleanization](../06-ternary-logic/index.md#booleanization).
 
-`remove(predicate)` is the inverse of `filter`. mountainash filters on the negated predicate, and the negation of null is null, so `remove` also drops rows where the predicate is null. Polars `remove` keeps those rows:
+`remove(predicate)` is the complement of `filter`: it drops the rows where the predicate is true and keeps the rest, including rows where the predicate is null, as Polars `remove` does. `filter` and `remove` with the same predicate therefore split the relation between them. Order 5 has a null amount, so it survives:
 
 ```python
 print(base.remove(ma.col("amount") > 20).to_dicts())
 ```
 
 ```text
-[{'order_id': 3, 'customer_id': 10, 'amount': 15.5}]
+[{'order_id': 3, 'customer_id': 10, 'amount': 15.5}, {'order_id': 5, 'customer_id': 20, 'amount': None}]
 ```
 
 <!-- concept:363 -->

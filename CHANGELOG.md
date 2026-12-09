@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — 2026-12-09 (correctness sweep P0, backlog 434)
+
+### Fixed
+- `Relation.remove(predicate)` keeps rows whose predicate is NULL, as Polars `remove` does; it dropped them because it was lowered as `filter(~predicate)` (backlog 407).
+- `ValueRule` rejects option keys its validator does not accept with a `CheckDeclarationError` naming the unknown key and the accepted keys, for every `ValueValidatorKey`; a misspelt key such as `alowed` was accepted and ignored (backlog 419).
+- `to_typed_named_tuples` and `to_index_of_typed_named_tuples` annotate every column with the Python type its values have, from the canonical dtype mapping (`datetime.date`, `datetime.datetime`, `datetime.time`, `datetime.timedelta`, `decimal.Decimal`, `bytes`, `list[element]`, `dict` for structs and maps, `Any` where no scalar type exists). Date, timestamp and time columns were annotated `str` while the values were `date`/`datetime`/`time` objects (backlog 411).
+- `to_dataclasses` and `to_pydantic` raise the new `MissingModelFieldsError` (a `ValueError`, importable from `mountainash.exceptions`, carrying `model`, `missing_fields` and `columns`) when a required field has no column, instead of filling it with `None`; a field with a default and no column keeps its default, and `apply_defaults=True` still replaces null values by defaults (backlog 411).
+- `ma.relation([...])` over Pydantic models or named tuples reports its columns (and, for Pydantic, the declared scalar dtypes, like dataclasses) before collect; `.columns` and `.schema` were `[]`/`{}` while `to_dicts()` returned the fields. Pydantic names follow `model_dump`: declared fields not marked `exclude` (under `serialization_alias`/`alias` when `serialize_by_alias` is set), then held `extra="allow"` members, then computed fields, read from declarations without reading any row value. A model with a custom `model_serializer` or an `exclude_if` field has no declarable shape: its `.columns` is empty and `collect_schema()` raises `IncompleteSchemaError` (backlog 425).
+- GeoJSON validation of text: the GEOJSON, GEOJSON_WINDING and TOPOJSON value rules and `TYPE_FORMAT` with `type="geojson"` decode JSON text with conform's strict structured loader, so a field declared `type=GEOJSON` no longer fails `<field>_type_format` and `<field>_geojson` on every non-null row. Valid GeoJSON passes, invalid GeoJSON fails with row-level failure cases, text that does not decode fails `TYPE_FORMAT` and is unknown to the other rules, and an already-decoded mapping is still accepted. Conform lowers GEOJSON on Polars only, so a compiled contract still reports `error` on other backends (backlog 404).
+- A `typing.Literal` annotation whose values share one exact type (`str`, `int` or `bool`; `bool` is not `int`) normalizes to that scalar type, so dataclass and Pydantic extraction type `Literal["public", "internal"]` as a string instead of `any` plus an "unrecognized type hint" warning. Literals of mixed types, `bytes`, `Enum` members or `None` raise `UnknownDtypeError` (extraction keeps its `any` fallback for them); `bytes` stays out because extraction lowers binary declarations to a string column that ingress refuses for bytes values, which also fails a plain `bytes` field. The allowed values are not retained as a constraint (backlog 339).
+
+### Breaking
+- The `preserve_dates` keyword of `to_typed_named_tuples` and `to_index_of_typed_named_tuples` is removed: annotations always name the value type, so `preserve_dates=False` (the default) existed only to mislabel date, timestamp and time columns as `str` (backlog 411).
 ## Unreleased — 2026-12-09 (execution observability, backlog 375)
 
 ### Added

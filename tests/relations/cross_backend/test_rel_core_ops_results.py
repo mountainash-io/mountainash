@@ -77,6 +77,21 @@ class TestRemove:
 
         assert result == [{"a": 1, "b": 10}, {"a": 2, "b": 20}]
 
+    def test_remove_keeps_null_predicate_rows_and_partitions_with_filter(
+        self, backend_name, backend_factory
+    ):
+        # Polars `remove` drops only rows whose predicate is TRUE; a NULL predicate
+        # keeps the row (which `filter` does not keep either), so the two partition.
+        df = backend_factory.create(
+            {"id": [1, 2, 3, 4], "amount": [5.0, None, 7.0, 1.0]}, backend_name
+        )
+        predicate = ma.col("amount").gt(6)
+        kept = [row["id"] for row in ma.relation(df).filter(predicate).to_dicts()]
+        removed = [row["id"] for row in ma.relation(df).remove(predicate).to_dicts()]
+
+        assert removed == [1, 2, 4]
+        assert kept == [3]
+
 
 # ---------------------------------------------------------------------------
 # Select

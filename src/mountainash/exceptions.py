@@ -15,6 +15,7 @@ from mountainash.core.errors import (
     BackendConversionError,
     CapabilityResidueInvariantError,
     InvalidOptionValueError,
+    MissingModelFieldsError,
     MountainashError,
     PydataConstructionError,
 )
@@ -90,6 +91,7 @@ __all__ = [
     "MountainashError",
     "BackendConversionError",
     "PydataConstructionError",
+    "MissingModelFieldsError",
     "InvalidOptionValueError",
     "InvalidSampleArgumentsError",
     "IncompleteSchemaError",

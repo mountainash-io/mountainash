@@ -70,7 +70,8 @@ def schema_literal_ingress_safe(value: Any) -> bool:
 
         if isinstance(value, (np.ndarray, np.generic)):
             return not value.dtype.hasobject
-    if type(value) in {list, tuple, set, frozenset}:
+    named_tuple = isinstance(value, tuple) and isinstance(getattr(value, "_fields", None), tuple)
+    if type(value) in {list, tuple, set, frozenset} or named_tuple:
         return all(schema_literal_ingress_safe(item) for item in value)
     if type(value) is dict:
         return all(
