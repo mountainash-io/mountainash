@@ -21,7 +21,6 @@ from mountainash.relations.core.materialization import (
     MaterializationPurpose,
     MaterializationScope,
     NativeExecutionValue,
-    diagnostic_polars_view,
     materialize_native,
 )
 from mountainash.relations.core.execution.location import ExecutionLocation
@@ -33,7 +32,6 @@ if TYPE_CHECKING:
     from mountainash.core.capabilities.capture import Environment
     from mountainash.core.capabilities.identity import BackendIdentity
     from mountainash.core.capabilities.policy import CapabilityPolicy, _ExecutionContext
-    from mountainash.relations.core.materialization import DiagnosticFrameView
     from mountainash.relations.core.unified_visitor.relation_visitor import (
         UnifiedRelationVisitor,
     )
@@ -195,10 +193,6 @@ class DAGMaterializationSession:
     canonical identity gets a declared-adapter coercion, memoized so a
     resource consumed by N differently-identified consumers is coerced
     at most once per distinct consumer identity, never once per consumer.
-
-    ``isolate_failures`` is unused by this class directly -- consumed by
-    DAG validation (Task 8), which needs a failed resource to degrade to
-    a typed failure state rather than raising out of the session.
     """
 
     def __init__(
@@ -207,13 +201,11 @@ class DAGMaterializationSession:
         *,
         execution_policy: "CapabilityPolicy",
         target: Any = None,
-        isolate_failures: bool = False,
         node_transforms: "Mapping[str, Callable[[Any], Any]] | None" = None,
         mode: SessionMode = SessionMode.NATIVE_COLLECTION,
     ) -> None:
         self.dag = dag
         self.target = target
-        self.isolate_failures = isolate_failures
         self.mode = mode
         self._node_transforms = dict(node_transforms or {})
         self._execution_policy = execution_policy
@@ -223,7 +215,6 @@ class DAGMaterializationSession:
         self._bound: dict[tuple[str, tuple], tuple[Any, Any]] = {}
         self._resolved: dict[tuple[str, tuple], Any] = {}
         self._coerced: "dict[tuple[str, tuple[CONST_BACKEND, str | None, int], Environment], NativeExecutionValue]" = {}
-        self._diagnostic_views: "dict[str, DiagnosticFrameView]" = {}
         self._visitors: "dict[str, UnifiedRelationVisitor]" = {}
         self._validation_native: "dict[str, NativeExecutionValue]" = {}
         # Untouched snapshot leaves of resources compiled at their own location.
@@ -245,12 +236,7 @@ class DAGMaterializationSession:
 
     @property
     def cached_values(self) -> "tuple[Any, ...]":
-        """Every raw native value currently cached (canonical + coerced).
-
-        Never a :class:`~mountainash.relations.core.materialization.DiagnosticFrameView`
-        -- diagnostic views live in a separate mapping the ref resolver
-        can never read (spec 10.4's type-separation guarantee).
-        """
+        """Every raw native value currently cached (canonical + coerced)."""
         values = [entry.native.value for entry in self._canonical.values()]
         values.extend(coerced.value for coerced in self._coerced.values())
         values.extend(envelope.value for envelope, _ in self._bound.values())
@@ -880,20 +866,6 @@ class DAGMaterializationSession:
         from mountainash.core.capabilities.identity import BackendIdentity
 
         return BackendIdentity(consumer_family, consumer_dialect)
-
-    def diagnostic_view(self, name: str) -> "DiagnosticFrameView | None":
-        """A read-only Polars view of *name*'s canonical value for result
-        transport only (spec 10.4). Lives in a separate mapping the
-        ``ref_resolver`` can never read -- never returned to execution,
-        stored in a relation leaf, or fed back into ``resolve()``."""
-        if name in self._diagnostic_views:
-            return self._diagnostic_views[name]
-        entry = self._canonical.get(name)
-        if entry is None:
-            return None
-        view = diagnostic_polars_view(entry.native)
-        self._diagnostic_views[name] = view
-        return view
 
     def close(self, release_owned: bool) -> None:
         """Discard the session. *release_owned* controls whether its

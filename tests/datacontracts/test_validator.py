@@ -519,3 +519,25 @@ def test_duplicate_check_id_surfaces_before_prepare_runs():
     with pytest.raises(CheckDeclarationError):
         validator.validate(pl.DataFrame({"value": [1]}))
     assert calls == []
+
+
+@pytest.mark.parametrize("method", ["validate", "validate_quick"])
+def test_shared_conform_failure_returns_error_summaries(
+    method, backend_name, backend_factory, person_contract,
+):
+    """An undeclared column under exact field matching fails the shared
+    conform. The validator reports it as per-check error summaries instead
+    of raising while building the diagnostic processor (backlog 249)."""
+    data = backend_factory.create(
+        {"name": ["alice"], "age": [30], "email": ["a@b.com"], "undeclared": [1]},
+        backend_name,
+    )
+    result = getattr(Validator(name="person", contract=person_contract), method)(data)
+
+    assert result.passes is False
+    summaries = result.check_summaries.to_dicts()
+    assert summaries
+    assert {summary["status"] for summary in summaries} == {"error"}
+    assert all("ExactFieldsMismatchError" in summary["error"] for summary in summaries)
+    assert result.processor is not None
+    assert result.processor.failure_count() == 0
