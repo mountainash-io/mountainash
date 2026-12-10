@@ -264,7 +264,8 @@ class MountainashNarwhalsExtensionRelationSystem(
     def top_k(
         self, relation: Any, /, *, k: int, by: str, descending: bool = True
     ) -> Any:
-        return relation.sort(by, descending=descending).head(k)
+        # Null placement is nulls-last by contract; it must not follow sort's nulls-first default.
+        return relation.sort(by, descending=descending, nulls_last=True).head(k)
 
     def unnest(self, relation: Any, /, *, columns: list[str], separator: str) -> Any:
         raise BackendCapabilityError(
