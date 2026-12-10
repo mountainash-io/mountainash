@@ -1,0 +1,145 @@
+"""round(): half-to-even default and mode= on every backend (backlog 244; narwhals#3698)."""
+from __future__ import annotations
+
+import math
+import random
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, localcontext
+
+import polars as pl
+import pyarrow as pa
+import pytest
+
+import mountainash as ma
+from mountainash.core.constants import DECIMAL_ROUNDING_MODES
+from mountainash.core.types import BackendCapabilityError
+from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
+from fixtures.call_expectations import expect_call_failure
+
+_Q = {"half_to_even": ROUND_HALF_EVEN, "half_away_from_zero": ROUND_HALF_UP, "to_zero": ROUND_DOWN}
+INT64_MIN, INT64_MAX = -(2**63), 2**63 - 1
+NARWHALS_ROUTES = {n for n, s in REGISTRY.items() if s.family == "narwhals" or n == "pandas"}
+PANDAS_ROUTES = {"pandas", "narwhals-pandas"}
+NARWHALS_REFUSED_MODES = {"half_away_from_zero", "to_zero"}
+
+# Routes whose behaviour this branch has fixed and pinned; each backend task extends it.
+ROUTES_COVERED: tuple[str, ...] = ()
+ROUTES = [r for r in ALL_BACKENDS if r in ROUTES_COVERED]
+
+
+def oracle_round(x, s, mode="half_to_even"):
+    """The contract. int/Decimal: exact quantize. float, s<0: exact on the binary value.
+    float, s>=0: ties judged on the IEEE product y = x*10**s; |y| >= 2**52 and non-finite
+    values are returned unchanged."""
+    if x is None:
+        return None
+    q = _Q[mode]
+    with localcontext() as ctx:
+        ctx.prec = 700
+        if isinstance(x, int):
+            return x if s >= 0 else int(Decimal(x).quantize(Decimal(1).scaleb(-s), rounding=q))
+        if isinstance(x, Decimal):
+            return x.quantize(Decimal(1).scaleb(-s), rounding=q)
+        if math.isnan(x) or math.isinf(x):
+            return x
+        if s < 0:
+            return float(Decimal(x).quantize(Decimal(1).scaleb(-s), rounding=q))
+        y = x * 10**s
+        if abs(y) >= 2**52:
+            return x
+        return float(Decimal(y).quantize(Decimal(1), rounding=q)) / 10**s
+
+
+def fits_int64(v):
+    return v is None or INT64_MIN <= v <= INT64_MAX
+
+
+def has_tie(data, s):
+    """True when the dataset holds an exact tie at ``s`` (half-even and half-away differ)."""
+    return any(
+        x is not None and not (isinstance(x, float) and (math.isnan(x) or math.isinf(x)))
+        and oracle_round(x, s, "half_to_even") != oracle_round(x, s, "half_away_from_zero")
+        for x in data
+    )
+
+
+TIES = [0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.0, None]
+NEAR = [0.125, 0.25, 0.375, 1.005, 2.675, 0.285, 1.15, -0.125, -2.675, None]
+HUGE = [1e307, 2251799813685248.5, -2251799813685248.5, 1234.5678, None]            # s >= 0 only
+NONFINITE = [float("inf"), float("-inf"), float("nan"), 0.5, None]
+FLOATS_NEG = [15.0, 25.0, -25.0, 35.0, 1234.5, 5.0, -5.0, 4.999999999999999, None]  # |x| < 2**52
+INTS = [15, 25, -25, 35, -15, 5, 0, 1234, None]                                      # nullable, typed
+BIG_INTS = [45035996273704965, -45035996273704965, 4611686018427387905, -4611686018427387905,
+            9000000000000000005, -9000000000000000005, 15, 25]                       # no nulls (sqlite ingest)
+EXTREME_INTS = [INT64_MIN, INT64_MIN + 1, INT64_MIN + 2, INT64_MIN + 4, INT64_MAX, INT64_MAX - 1,
+                INT64_MAX - 2, INT64_MAX - 4, 5, -5]                                 # no nulls; filtered per (s, mode)
+DEC = [Decimal(v) if v is not None else None
+       for v in ["-2.345", "0.000", "1.239", "1.235", "-1.235", "2.500", "-0.005", "15.000", "35.500", None]]
+DEC38 = [Decimal(v) if v is not None else None
+         for v in ["1234567890123456.785", "-1234567890123456.785", "1234567890123456.775",
+                   "99999999999999999999999999999999.995", None]]
+
+
+def frame(route, data, arrow_type):
+    """Typed native frame (pandas routes: ArrowDtype; nullable ints stay ints)."""
+    return REGISTRY[route].build_typed(pa.table({"v": pa.array(data, type=arrow_type)}), "t")
+
+
+def run(route, data, expr, arrow_type=pa.float64()):
+    out = ma.relation(frame(route, data, arrow_type)).select(expr.alias("r")).to_polars()
+    return out["r"].to_list(), out.schema["r"]
+
+
+def same(actual, expected, *, route=None):
+    assert len(actual) == len(expected), (actual, expected)
+    for a, e in zip(actual, expected):
+        if isinstance(e, float) and math.isnan(e):
+            ok = a is None if route == "ibis-sqlite" else (a is not None and math.isnan(a))
+            assert ok, (actual, expected)
+        elif e is None:
+            assert a is None, (actual, expected)
+        else:
+            assert a == e, (actual, expected)
+
+
+NARWHALS_REASON = "NW-MATH-11: Narwhals Expr.round has no mode (narwhals#3698); refused by declared policy"
+PYARROW_TIE_REASON = (
+    "NW-MATH-11: Narwhals-on-PyArrow rounds ties away from zero (and raises ArrowInvalid when a tie "
+    "rounds past int64) for negative decimals as for Decimals; Expr.round has no mode"
+)
+PYARROW_RANGE_REASON = "pyarrow cannot round int64 to >= 19 negative digits (ArrowInvalid; pre-existing)"
+NUMPY_PANDAS_REASON = "pandas Series.round on numpy int64 is float-based: inexact above 2**53 (pre-existing)"
+
+
+def known_failure(route, *, mode=None, s=0, data=(), typed=True):
+    """Strict xfail for the declared, pre-existing engine limits; everything else must pass."""
+    default_mode = mode in (None, "half_to_even")
+    if route in NARWHALS_ROUTES and mode in NARWHALS_REFUSED_MODES:
+        return expect_call_failure(reason=NARWHALS_REASON, errors=(BackendCapabilityError,))
+    if s <= -19 and route in PANDAS_ROUTES | {"narwhals-pyarrow"} and typed:
+        return expect_call_failure(reason=PYARROW_RANGE_REASON, errors=(pa.lib.ArrowInvalid,))
+    if route == "narwhals-pyarrow" and default_mode and s < 0 and has_tie(data, s):
+        return expect_call_failure(reason=PYARROW_TIE_REASON, errors=(AssertionError, pa.lib.ArrowInvalid))
+    if route in PANDAS_ROUTES and not typed and s < 0 and any(
+        isinstance(x, int) and abs(x) > 2**53 for x in data
+    ):
+        return expect_call_failure(reason=NUMPY_PANDAS_REASON, errors=(AssertionError,))
+    return expect_call_failure(when=False, reason="", errors=())
+
+
+def test_oracle_agrees_with_polars_reference():
+    """The oracle is trusted because Polars (the reference backend) agrees on a sweep."""
+    rnd = random.Random(244)
+    xs = [round(rnd.uniform(-50, 50), rnd.randint(0, 4)) for _ in range(1500)] + [k / 8 for k in range(-40, 40)]
+    for s in (0, 1, 2, 3):
+        for mode in ("half_to_even", "half_away_from_zero"):
+            got = pl.DataFrame({"x": xs}).select(pl.col("x").round(s, mode=mode))["x"].to_list()
+            assert got == [oracle_round(x, s, mode) for x in xs], (s, mode)
+
+
+@pytest.mark.parametrize("route", ALL_BACKENDS)
+def test_typed_fixture_round_trips_big_ints_and_nullable_ints(route):
+    """Guards the harness itself: large ints exact, nullable ints stay integer-typed."""
+    got, dtype = run(route, BIG_INTS + EXTREME_INTS, ma.col("v"), pa.int64())
+    assert got == BIG_INTS + EXTREME_INTS and dtype == pl.Int64
+    got, dtype = run(route, [1, None, 3], ma.col("v"), pa.int64())
+    assert got == [1, None, 3] and dtype == pl.Int64
