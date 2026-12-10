@@ -234,7 +234,7 @@ There are six built-in booleanizers. Each is a method on a ternary expression an
 The choice decides where uncertain rows go. A strict data-quality rule that should pass only rows that clearly satisfy it uses `t_is_true`; a rule that should fail only rows that clearly break it uses `t_maybe_true`; `t_is_unknown` collects the rows to investigate.
 
 <!-- concept:356 -->
-Boolean and ternary expressions convert into each other automatically when they meet. A boolean expression passed to a ternary operator (`t_and`, `t_or`, `t_not`, `t_xor`) is wrapped with `to_ternary()`, which maps `true` to 1, `false` to -1 and null to 0. A ternary expression passed to a boolean operator (`&`, `|`, `and_`, `or_`) is wrapped with `t_is_true()`. The conversion happens while the expression is built, so every operator in the compiled plan receives operands in its own encoding.
+Boolean and ternary expressions convert into each other automatically when they meet. A boolean expression passed to a ternary operator (`t_and`, `t_or`, `t_not`, `t_xor`) is wrapped with `to_ternary()`, which maps `true` to 1, `false` to -1 and null to 0. A ternary expression passed to a boolean operator (`&`, `|`, `and_`, `or_`) is wrapped with `t_is_true()`. Operation results and Python `True`/`False` literals convert while the expression is built; a bare column or `ma.native(...)` operand carries no type in the expression, so it converts at compile time from the operand's resolved metadata (see below). Either way, every operator in the compiled plan receives operands in its own encoding.
 
 ```python
 flags = pl.DataFrame({"active": [True, False, None, True], "score": [80, 90, 75, None]})
