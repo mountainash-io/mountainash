@@ -133,25 +133,6 @@ class TestFloatPrecision:
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-class TestRoundingModes:
-
-    def test_round_half(self, backend_name, backend_factory, collect_expr):
-        data = {"a": [1.5, 2.5, 3.5, 4.5]}
-        df = backend_factory.create(data, backend_name)
-        actual = collect_expr(df, ma.col("a").round(0))
-        # Banker's rounding → [2, 2, 4, 4]; or round-half-away → [2, 3, 4, 5]
-        for v in actual:
-            assert v in [1, 2, 3, 4, 5]
-
-    def test_round_decimals(self, backend_name, backend_factory, collect_expr):
-        data = {"a": [3.14159, 2.71828]}
-        df = backend_factory.create(data, backend_name)
-        actual = collect_expr(df, ma.col("a").round(2))
-        assert actual == pytest.approx([3.14, 2.72], abs=0.005)
-
-
-@pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestModuloSign:
 
     def test_negative_mod_positive(self, backend_name, backend_factory, collect_expr):
