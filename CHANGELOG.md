@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — 2026-12-10 (GeoJSON residuals, backlog 404)
+
+### Fixed
+- A field declared `type=GEOJSON` with a JSON text source passes through conform unchanged on every backend, as ARRAY and OBJECT text does; the `<field>_type_format` and `<field>_geojson` checks decode it. Compiled contracts now validate on all nine backends (valid passes, invalid fails row-level, null passes) instead of reporting `error` outside Polars. Invalid text no longer throws in conform: it fails `type_format(geojson)`.
+- Nested GEOJSON members and ARRAY elements decode JSON text before the GeoJSON checks (`/shape geojson.object` no longer fails valid text), and struct-typed members and elements are serialized to JSON text in conform, so valid values pass and null-coordinate rows fail row-level instead of erroring with a struct-to-string cast.
+
+### Changed
+- Struct-typed GEOJSON sources, and `parse_geojson`/`serialize_geojson` directly, are refused outside Polars through a declared GATE/BLOCK capability policy (`BackendCapabilityError` with the function key) instead of a raw `NotImplementedError`, on every Narwhals and Ibis dialect.
+
 ## Unreleased — 2026-12-09 (correctness sweep P0, backlog 434)
 
 ### Fixed
@@ -8,7 +17,7 @@
 - `to_typed_named_tuples` and `to_index_of_typed_named_tuples` annotate every column with the Python type its values have, from the canonical dtype mapping (`datetime.date`, `datetime.datetime`, `datetime.time`, `datetime.timedelta`, `decimal.Decimal`, `bytes`, `list[element]`, `dict` for structs and maps, `Any` where no scalar type exists). Date, timestamp and time columns were annotated `str` while the values were `date`/`datetime`/`time` objects (backlog 411).
 - `to_dataclasses` and `to_pydantic` raise the new `MissingModelFieldsError` (a `ValueError`, importable from `mountainash.exceptions`, carrying `model`, `missing_fields` and `columns`) when a required field has no column, instead of filling it with `None`; a field with a default and no column keeps its default, and `apply_defaults=True` still replaces null values by defaults (backlog 411).
 - `ma.relation([...])` over Pydantic models or named tuples reports its columns (and, for Pydantic, the declared scalar dtypes, like dataclasses) before collect; `.columns` and `.schema` were `[]`/`{}` while `to_dicts()` returned the fields. Pydantic names follow `model_dump`: declared fields not marked `exclude` (under `serialization_alias`/`alias` when `serialize_by_alias` is set), then held `extra="allow"` members, then computed fields, read from declarations without reading any row value. A model with a custom `model_serializer` or an `exclude_if` field has no declarable shape: its `.columns` is empty and `collect_schema()` raises `IncompleteSchemaError` (backlog 425).
-- GeoJSON validation of text: the GEOJSON, GEOJSON_WINDING and TOPOJSON value rules and `TYPE_FORMAT` with `type="geojson"` decode JSON text with conform's strict structured loader, so a field declared `type=GEOJSON` no longer fails `<field>_type_format` and `<field>_geojson` on every non-null row. Valid GeoJSON passes, invalid GeoJSON fails with row-level failure cases, text that does not decode fails `TYPE_FORMAT` and is unknown to the other rules, and an already-decoded mapping is still accepted. Conform lowers GEOJSON on Polars only, so a compiled contract still reports `error` on other backends (backlog 404).
+- GeoJSON validation of text: the GEOJSON, GEOJSON_WINDING and TOPOJSON value rules and `TYPE_FORMAT` with `type="geojson"` decode JSON text with conform's strict structured loader, so a field declared `type=GEOJSON` no longer fails `<field>_type_format` and `<field>_geojson` on every non-null row. Valid GeoJSON passes, invalid GeoJSON fails with row-level failure cases, text that does not decode fails `TYPE_FORMAT` and is unknown to the other rules, and an already-decoded mapping is still accepted. Residuals are closed in the entries below (backlog 404).
 - A `typing.Literal` annotation whose values share one exact type (`str`, `int` or `bool`; `bool` is not `int`) normalizes to that scalar type, so dataclass and Pydantic extraction type `Literal["public", "internal"]` as a string instead of `any` plus an "unrecognized type hint" warning. Literals of mixed types, `bytes`, `Enum` members or `None` raise `UnknownDtypeError` (extraction keeps its `any` fallback for them); `bytes` stays out because extraction lowers binary declarations to a string column that ingress refuses for bytes values, which also fails a plain `bytes` field. The allowed values are not retained as a constraint (backlog 339).
 
 ### Breaking
