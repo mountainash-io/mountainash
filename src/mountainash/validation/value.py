@@ -253,6 +253,7 @@ class ValueRuleRegistryEntry:
     evaluate: ValueExecutor
     diagnostic_prefix: str
     scope: ValueScope
+    accepted_options: frozenset[str]
 
 
 def _mapping_only(options: Mapping[str, Any]) -> None:
@@ -326,7 +327,8 @@ def _type_format_execute(value: Any, options: Mapping[str, Any]) -> bool | None:
     if type_name == "yearmonth":
         return parse_partial_date_value(value, kind="yearmonth") is not INVALID_VALUE
     if type_name == "geojson":
-        return isinstance(value, Mapping)
+        decoded = decode_geo_text(value)
+        return decoded is not INVALID_VALUE and isinstance(decoded, Mapping)
     if type_name == "geopoint":
         return isinstance(value, (list, tuple)) and len(value) in {2, 3}
     from datetime import date, datetime, time
@@ -676,11 +678,38 @@ def nested_unique_occurrences(
     return found
 
 
+_GEO_TEXT_VALIDATORS = frozenset(
+    {ValueValidatorKey.GEOJSON, ValueValidatorKey.GEOJSON_WINDING, ValueValidatorKey.TOPOJSON}
+)
+
+
+def decode_geo_text(value: Any) -> Any:
+    """The decoded object of a GeoJSON/TopoJSON text value; ``INVALID_VALUE`` if it cannot be.
+
+    Conform emits GEOJSON fields as JSON text. Text goes through conform's strict structured
+    loader (unique object keys, finite numbers, object root); an already-decoded value
+    (a mapping) is returned unchanged.
+    """
+    if not isinstance(value, str):
+        return value
+    from mountainash.conform.structured_transport import (
+        INVALID_STRUCTURED_VALUE,
+        StructuredRoot,
+        decode_structured_value,
+    )
+
+    decoded = decode_structured_value(value, expected_root=StructuredRoot.OBJECT)
+    return INVALID_VALUE if decoded is INVALID_STRUCTURED_VALUE else decoded
+
+
 def _geojson_execute(value: Any, options: Mapping[str, Any]) -> bool | None:
     if value is INVALID_VALUE:
         return None
     if value is None:
         return True
+    value = decode_geo_text(value)
+    if value is INVALID_VALUE:
+        return None
     from mountainash.validation.geospatial import validate_geojson
 
     return not validate_geojson(value)
@@ -691,6 +720,9 @@ def _geojson_winding_execute(value: Any, options: Mapping[str, Any]) -> bool | N
         return None
     if value is None:
         return True
+    value = decode_geo_text(value)
+    if value is INVALID_VALUE:
+        return None
     from mountainash.validation.geospatial import validate_geojson_winding
 
     return not validate_geojson_winding(value)
@@ -701,6 +733,9 @@ def _topojson_execute(value: Any, options: Mapping[str, Any]) -> bool | None:
         return None
     if value is None:
         return True
+    value = decode_geo_text(value)
+    if value is INVALID_VALUE:
+        return None
     from mountainash.validation.geospatial import validate_topojson
 
     return not validate_topojson(value)
@@ -723,6 +758,10 @@ def structured_value_diagnostics(
     """Return every nested diagnostic for an already-failed logical value."""
     if value is INVALID_VALUE or value is None:
         return ()
+    if validator in _GEO_TEXT_VALIDATORS:
+        value = decode_geo_text(value)
+        if value is INVALID_VALUE:
+            return ()
     if validator is ValueValidatorKey.NESTED:
         return tuple(
             StructuredValueDiagnostic(
@@ -793,36 +832,93 @@ def _entry(
     evaluate: ValueExecutor,
     prefix: str,
     scope: ValueScope,
+    accepted_options: Sequence[str],
 ) -> ValueRuleRegistryEntry:
-    return ValueRuleRegistryEntry(validator, evaluate, prefix, scope)
+    return ValueRuleRegistryEntry(
+        validator, evaluate, prefix, scope, frozenset(accepted_options)
+    )
 
 
 VALUE_RULE_REGISTRY = MappingProxyType(
     {
-        ValueValidatorKey.TYPE_FORMAT: _entry(_mapping_only, _type_format_execute, "type", "column"),
-        ValueValidatorKey.LENGTH: _entry(_length_options, _length_execute, "length", "row"),
-        ValueValidatorKey.RANGE: _entry(_range_options, _range_execute, "range", "row"),
-        ValueValidatorKey.STRING_FORMAT: _entry(_mapping_only, _string_format_execute, "format", "row"),
-        ValueValidatorKey.XSD_PATTERN: _entry(_pattern_options, _pattern_execute, "pattern", "row"),
-        ValueValidatorKey.MEMBERSHIP: _entry(_membership_options, _membership_execute, "membership", "row"),
-        ValueValidatorKey.UNIQUE: _entry(_unique_options, _unavailable_execute, "unique", "column"),
-        ValueValidatorKey.NESTED: _entry(_nested_options, _nested_execute, "nested", "row"),
-        ValueValidatorKey.JSON_SCHEMA: _entry(_json_schema_options, _json_schema_execute, "json_schema", "row"),
-        ValueValidatorKey.GEOJSON: _entry(_mapping_only, _geojson_execute, "geojson", "row"),
-        ValueValidatorKey.GEOJSON_WINDING: _entry(_mapping_only, _geojson_winding_execute, "geojson_winding", "row"),
-        ValueValidatorKey.TOPOJSON: _entry(_mapping_only, _topojson_execute, "topojson", "row"),
+        ValueValidatorKey.TYPE_FORMAT: _entry(
+            _mapping_only, _type_format_execute, "type", "column", ("type", "format")
+        ),
+        ValueValidatorKey.LENGTH: _entry(
+            _length_options, _length_execute, "length", "row", ("min_length", "max_length")
+        ),
+        ValueValidatorKey.RANGE: _entry(
+            _range_options,
+            _range_execute,
+            "range",
+            "row",
+            ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum"),
+        ),
+        ValueValidatorKey.STRING_FORMAT: _entry(
+            _mapping_only, _string_format_execute, "format", "row", ("format",)
+        ),
+        ValueValidatorKey.XSD_PATTERN: _entry(
+            _pattern_options, _pattern_execute, "pattern", "row", ("pattern",)
+        ),
+        ValueValidatorKey.MEMBERSHIP: _entry(
+            _membership_options, _membership_execute, "membership", "row", ("allowed",)
+        ),
+        ValueValidatorKey.UNIQUE: _entry(
+            _unique_options, _unavailable_execute, "unique", "column", ("path",)
+        ),
+        ValueValidatorKey.NESTED: _entry(
+            _nested_options, _nested_execute, "nested", "row", ("definition", "severity")
+        ),
+        ValueValidatorKey.JSON_SCHEMA: _entry(
+            _json_schema_options, _json_schema_execute, "json_schema", "row", ("schema",)
+        ),
+        ValueValidatorKey.GEOJSON: _entry(
+            _mapping_only, _geojson_execute, "geojson", "row", ("format",)
+        ),
+        ValueValidatorKey.GEOJSON_WINDING: _entry(
+            _mapping_only, _geojson_winding_execute, "geojson_winding", "row", ()
+        ),
+        ValueValidatorKey.TOPOJSON: _entry(
+            _mapping_only, _topojson_execute, "topojson", "row", ()
+        ),
     }
 )
+
+
+def _reject_unknown_option_keys(
+    validator: ValueValidatorKey,
+    entry: ValueRuleRegistryEntry,
+    options: Mapping[str, Any],
+) -> None:
+    unknown = sorted((key for key in options if key not in entry.accepted_options), key=repr)
+    if not unknown:
+        return
+    named = ", ".join(repr(key) for key in unknown)
+    noun = "option key" if len(unknown) == 1 else "option keys"
+    if entry.accepted_options:
+        accepted = ", ".join(repr(key) for key in sorted(entry.accepted_options))
+        detail = f"accepted keys are {accepted}"
+    else:
+        detail = "it accepts no options"
+    raise CheckDeclarationError(
+        f"{validator.name.lower()} value rule has unknown {noun} {named}; {detail}"
+    )
 
 
 def validate_value_rule_options(
     validator: ValueValidatorKey, options: Mapping[str, Any]
 ) -> None:
-    """Validate options through the closed registry; unknown keys never default."""
+    """Validate options through the closed registry; unknown keys never default.
+
+    Every key outside the validator's declared vocabulary is rejected, so a
+    misspelt option cannot silently change a rule's meaning.
+    """
     try:
         entry = VALUE_RULE_REGISTRY[validator]
     except KeyError:
         raise CheckDeclarationError(f"unknown logical validator {validator!r}") from None
+    _mapping_only(options)
+    _reject_unknown_option_keys(validator, entry, options)
     entry.validate_options(options)
 
 

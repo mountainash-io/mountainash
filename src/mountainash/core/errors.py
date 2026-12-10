@@ -70,3 +70,25 @@ class PydataConstructionError(MountainashError, ValueError):
         self.column = column
         self.python_type = python_type
         self.row = row
+
+
+class MissingModelFieldsError(MountainashError, ValueError):
+    """A model cannot be built because required fields have no column in the result.
+
+    ``model`` is the dataclass or Pydantic class, ``missing_fields`` the required
+    field names with no column (in declaration order) and ``columns`` the result's
+    column names. A field with a default is never missing: it keeps its default.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        model: type,
+        missing_fields: list[str],
+        columns: list[str],
+    ) -> None:
+        super().__init__(message)
+        self.model = model
+        self.missing_fields = missing_fields
+        self.columns = columns

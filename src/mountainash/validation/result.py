@@ -290,6 +290,9 @@ class ValidationResult:
     identity: RowIdentity = RowIdentity("none")
     identity_diagnostics: dict[str, Any] = field(default_factory=dict)
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    #: Logical backend executions observed during the run (kind -> count);
+    #: see ``mountainash.observe_executions``. Evidence, not outcome.
+    execution_counts: dict[str, int] = field(default_factory=dict, compare=False)
     processor: Any = None  # ValidationResultProcessor; typed Any (dependency direction)
     _materialized_source: pl.DataFrame | None = field(
         default=None,

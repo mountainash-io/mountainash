@@ -230,6 +230,12 @@ def materialize_native(
     )
 
     target = execution_context.target
+    if purpose in _IBIS_FORCE_COPY_PURPOSES:
+        from mountainash.relations.core.execution.observation import record
+
+        # LOGICAL_TERMINAL is a terminal's own (structured) evaluation.
+        kind = "result_fetch" if purpose is MaterializationPurpose.LOGICAL_TERMINAL else "source_prepare"
+        record(kind, compiler_identity.family, compiler_identity.dialect)
 
     if is_polars_dataframe(value):
         return NativeExecutionValue(value, compiler_identity, compiler_identity, ExecutionForm.EAGER, target=target)
@@ -291,6 +297,10 @@ def diagnostic_polars_view(native: NativeExecutionValue) -> DiagnosticFrameView:
     )
 
     value: Any = native.value
+    from mountainash.relations.core.execution.observation import is_unexecuted, record
+
+    if is_unexecuted(value):
+        record("diagnostic_view", native.value_identity.family, native.value_identity.dialect)
     if is_narwhals_lazyframe(value):
         value = value.collect()
     if is_polars_lazyframe(value):

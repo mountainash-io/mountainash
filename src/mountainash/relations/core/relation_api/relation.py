@@ -130,6 +130,18 @@ def _compiler_identity(visitor: "Any") -> "BackendIdentity":
     return BackendIdentity(visitor.backend.backend_type, visitor.backend.dialect)
 
 
+def _record_fetch(result: Any, compiler_identity: Any, *, ibis_stays_deferred: bool = False) -> None:
+    """Record a terminal's ``result_fetch`` (item 375). With
+    ``ibis_stays_deferred`` an Ibis *result* is handed back unexecuted and
+    records nothing. Structured terminals go through ``_resolve_logical_egress``,
+    whose ``LOGICAL_TERMINAL`` materialization records instead."""
+    from mountainash.core.types import is_ibis_table
+    from mountainash.relations.core.execution.observation import record
+
+    if not (ibis_stays_deferred and is_ibis_table(result)):
+        record("result_fetch", compiler_identity.family, compiler_identity.dialect)
+
+
 def _finish_terminal(visitor: Any, thunk: Callable[[], Any], *, release_owned_on_success: bool = False) -> Any:
     """Keep transfer dependencies alive through egress, then hand off or roll back.
 
@@ -724,9 +736,12 @@ class Relation(RelationBase):
         return self.tail(1)
 
     def remove(self, predicate: Any) -> Relation:
-        """Remove rows matching predicate. Polars-compatible inverse of filter()."""
-        inverted = predicate.not_()
-        return self.filter(inverted)
+        """Remove rows matching predicate. Polars-compatible complement of filter().
+
+        Rows whose predicate is NULL are kept: ``filter`` keeps only TRUE rows and
+        ``remove`` drops only TRUE rows, so together they partition the relation.
+        """
+        return self.filter(predicate.not_().or_(predicate.is_null()))
 
     # --- Pipe ---
 
@@ -825,6 +840,7 @@ class Relation(RelationBase):
 
         def _materialize_thunk() -> Any:
             _guard_native_terminal(visitor.structured_field_plans)
+            _record_fetch(result, compiler_identity, ibis_stays_deferred=True)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.NATIVE_COLLECT,
                 execution_context=visitor.execution_context,
@@ -871,6 +887,7 @@ class Relation(RelationBase):
 
         def _materialize_thunk() -> Any:
             _guard_native_terminal(visitor.structured_field_plans)
+            _record_fetch(result, compiler_identity, ibis_stays_deferred=True)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.NATIVE_COLLECT,
                 execution_context=visitor.execution_context,
@@ -1100,6 +1117,7 @@ class Relation(RelationBase):
                     execution_context=visitor.execution_context,
                     to_native=resolved_snapshot_to_polars,
                 )
+            _record_fetch(result, compiler_identity)
             # Collect at the result's own location; an eager carrier is a pass-through.
             if compiler_identity.family in _OWN_LOCATION_COLLECT_FAMILIES or (
                 compiler_identity.family is CONST_BACKEND.NARWHALS
@@ -1156,6 +1174,7 @@ class Relation(RelationBase):
                     execution_context=visitor.execution_context,
                     to_native=resolved_snapshot_to_pandas,
                 )
+            _record_fetch(result, compiler_identity)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.EXPLICIT_EGRESS,
                 execution_context=visitor.execution_context,
@@ -1246,11 +1265,14 @@ class Relation(RelationBase):
         """Execute and return rows as a list of named tuples."""
         return self._egress_strategy()._to_list_of_named_tuples(self._python_source())
 
-    def to_typed_named_tuples(self, *, preserve_dates: bool = False) -> Sequence[tuple]:
-        """Execute and return rows as typed named tuples with __annotations__."""
-        return self._egress_strategy()._to_list_of_typed_named_tuples(
-            self._python_source(), preserve_dates=preserve_dates,
-        )
+    def to_typed_named_tuples(self) -> Sequence[tuple]:
+        """Execute and return rows as typed named tuples.
+
+        ``__annotations__`` names, for every column, the Python type of its values from the
+        canonical dtype mapping (``date`` is ``datetime.date``, a list column ``list[int]``,
+        a struct ``dict``); a column with no scalar type is ``Any``.
+        """
+        return self._egress_strategy()._to_list_of_typed_named_tuples(self._python_source())
 
     def to_pyarrow(self) -> Any:
         """Execute and return a PyArrow Table.
@@ -1297,6 +1319,7 @@ class Relation(RelationBase):
                     execution_context=visitor.execution_context,
                     to_native=resolved_snapshot_to_polars if polars_native else logical_to_arrow,
                 )
+            _record_fetch(result, compiler_identity)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.EXPLICIT_EGRESS,
                 execution_context=visitor.execution_context,
@@ -1351,6 +1374,7 @@ class Relation(RelationBase):
                     to_native=resolved_snapshot_to_polars,
                 ))
             else:
+                _record_fetch(result, compiler_identity)
                 value = materialize_native(
                     result, compiler_identity, MaterializationPurpose.EXPLICIT_EGRESS,
                     execution_context=visitor.execution_context,
@@ -1402,6 +1426,7 @@ class Relation(RelationBase):
                 return visitor._egress_session.egress(memory, arrow=arrow)
             if native:
                 return result
+            _record_fetch(result, compiler_identity)
             return visitor._egress_session.egress(memory)
 
         # Envelope egress discharges the root's residue checks at its source.
@@ -1444,12 +1469,10 @@ class Relation(RelationBase):
     def to_index_of_typed_named_tuples(
         self,
         index_fields: Union[str, list[str]],
-        *,
-        preserve_dates: bool = False,
     ) -> dict[Any, list]:
         """Execute and return rows grouped by index_fields as typed named tuples."""
         return self._egress_strategy()._to_index_of_typed_named_tuples(
-            self._python_source(), index_fields=index_fields, preserve_dates=preserve_dates,
+            self._python_source(), index_fields=index_fields,
         )
 
     # --- Introspection ---

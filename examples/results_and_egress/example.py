@@ -33,15 +33,14 @@ def main() -> None:
     tuples = plan.to_tuples()
     columns = plan.to_dict()
     dataclasses_ = plan.to_dataclasses(Order)
-    plain = plan.to_dataclasses(Order, apply_defaults=True)
     models = plan.to_pydantic(OrderModel)
 
     print("dicts:", dicts[0])
     print("tuples:", tuples[0])
     print("columns:", columns)
     print("dataclass:", dataclasses_[0])
-    print("dataclass with defaults:", plain[0])
     print("pydantic:", models[0])
+    assert dataclasses_[0].note == "none"
 
     assert dicts == [
         {"order_id": 1, "customer_id": 10, "amount": 120.0},
