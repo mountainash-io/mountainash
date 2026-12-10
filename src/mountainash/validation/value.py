@@ -532,6 +532,10 @@ def _nested_requirements(definition: Any):
 
 def _nested_structured_violations(value: Any, definition: Any, pointer: str, severity: str):
     """JSON Schema and GeoJSON/TopoJSON diagnostics, located below ``pointer``."""
+    if definition.type.value == "geojson":
+        value = decode_geo_text(value)
+        if value is INVALID_VALUE:
+            return
     schema = definition.constraints.json_schema
     if schema is not None:
         from mountainash.validation.jsonschema import compile_json_schema

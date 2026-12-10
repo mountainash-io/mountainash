@@ -1188,8 +1188,15 @@ def _lower_field_value(
         source_children = dict(source.struct_fields) if source else {}
         semantic_text = child.type in {
             UniversalType.BOOLEAN, UniversalType.LIST, UniversalType.DURATION,
-            UniversalType.YEAR, UniversalType.YEARMONTH, UniversalType.GEOJSON,
+            UniversalType.YEAR, UniversalType.YEARMONTH,
         } and (source is None or source.canonical_type in {None, MountainashDtype.STRING})
+        semantic_text = semantic_text or (
+            child.type is UniversalType.GEOJSON
+            and (
+                source is None
+                or source.canonical_type in {None, MountainashDtype.STRING, MountainashDtype.STRUCT}
+            )
+        )
         return bool(
             semantic_text
             or child.format not in (None, "default")
