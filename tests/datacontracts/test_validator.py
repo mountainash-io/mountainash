@@ -95,9 +95,14 @@ def test_validator_conforms_all_fields_match_modes(fields_match, coerce):
     )
 
     assert result.passes is coerce
-    assert result._materialized_source["value"].to_list() == (
-        [1] if coerce else ["1"]
-    )
+    if coerce:
+        # Only a coerced integer column passes the plan's integer type-format check.
+        assert result.check_summaries.filter(
+            pl.col("check_id") == "value_type_format"
+        )["status"].item() == "passed"
+    else:
+        # A failed run keeps its source for the processor.
+        assert result._materialized_source["value"].to_list() == ["1"]
 
 
 

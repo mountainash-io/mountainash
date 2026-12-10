@@ -45,11 +45,11 @@ def test_prepare_validation_input_uses_one_native_ibis_cache(
 
 
 @pytest.mark.parametrize("backend_name", ["ibis-duckdb", "ibis-sqlite"])
-def test_prepare_validation_input_snapshot_uses_one_arrow_extraction(
+def test_prepare_validation_input_snapshot_is_read_on_demand_once(
     backend_name, backend_factory, mocker
 ):
-    """Spec Task 6 step 1: one cache(), one Arrow extraction for the shared
-    physical snapshot -- never a per-check re-execution."""
+    """249 F1: preparation does not read the source; the first consumer of
+    the shared snapshot does, once."""
     table = backend_factory.create({"age": [30, -1, None]}, backend_name)
     exports = mocker.spy(type(table), "to_pyarrow")
     with MaterializationScope() as scope:
@@ -57,9 +57,10 @@ def test_prepare_validation_input_snapshot_uses_one_arrow_extraction(
             ma.relation(table), scope=scope,
             execution_context=_new_execution_context(table, policy=CapabilityPolicy.trusted()),
         )
-        assert exports.call_count == 1
+        assert exports.call_count == 0
         assert prepared.snapshot.columns["age"].to_pylist() == [30, -1, None]
         assert prepared.logical_snapshot.logical_columns["age"] is prepared.snapshot.columns["age"]
+        assert exports.call_count == 1
 
 
 

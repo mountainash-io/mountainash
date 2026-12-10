@@ -21,7 +21,11 @@ import polars as pl
 from mountainash.expressions.core.expression_nodes import ScalarFunctionNode
 from mountainash.validation.checks import VERDICT_PASSING, check_kind
 from mountainash.validation.errors import IdentityInvalidError, UnknownCheckTypeError
-from mountainash.validation.identity import RowIdentity, validate_keyed_identity
+from mountainash.validation.identity import (
+    RowIdentity,
+    validate_keyed_identity,
+    validate_keyed_identity_natively,
+)
 from mountainash.validation.result import (
     CheckSummary,
     DAGValidationResult,
@@ -96,6 +100,7 @@ class ValidationRunner:
         validator_name: str = "",
         datacontract_name: str | None = None,
         fk_resolver: Any = None,
+        _retain_source_on_failure: bool = False,
     ) -> ValidationResult:
         from mountainash.core.capabilities.policy import _resolve_policy
         from mountainash.relations.core.execution.observation import observe_executions
@@ -108,6 +113,7 @@ class ValidationRunner:
                 failure_sample=failure_sample, backend=backend, validator_name=validator_name,
                 datacontract_name=datacontract_name, fk_resolver=fk_resolver,
                 execution_policy=_resolve_policy(),
+                retain_source_on_failure=_retain_source_on_failure,
             )
         result.execution_counts = observed.counts
         return result
@@ -130,6 +136,7 @@ class ValidationRunner:
         datacontract_name: str | None = None,
         fk_resolver: Any = None,
         execution_policy: Any,
+        retain_source_on_failure: bool = False,
     ) -> ValidationResult:
         """Prepare *relation* exactly once, then run *checks* against it.
 
@@ -199,18 +206,9 @@ class ValidationRunner:
             )
         except Exception as exc:  # noqa: BLE001 — isolation is the contract
             scope.close()
-            summaries = [
-                self._error_summary(check, check_kind(check), exc) for check in checks
-            ]
-            return ValidationResult(
-                passes=passes_from_summaries(summaries),
-                validator_name=validator_name,
-                datacontract_name=datacontract_name,
-                context=dict(context or {}),
-                check_summaries=summaries_frame(summaries),
-                failure_cases=combine_failure_frames([], identity),
-                identity=identity,
-                identity_diagnostics={},
+            return self._error_result(
+                checks, exc, identity=identity, context=context,
+                validator_name=validator_name, datacontract_name=datacontract_name,
             )
         try:
             return self._validate_prepared_relation(
@@ -224,6 +222,7 @@ class ValidationRunner:
                 validator_name=validator_name,
                 datacontract_name=datacontract_name,
                 fk_resolver=fk_resolver,
+                retain_source_on_failure=retain_source_on_failure,
             )
         finally:
             scope.close()
@@ -241,29 +240,43 @@ class ValidationRunner:
         validator_name: str,
         datacontract_name: str | None,
         fk_resolver: Any,
+        retain_source_on_failure: bool = False,
     ) -> ValidationResult:
         """Run *checks* against an already-prepared, already-materialized
         source (spec section 6). Rule queries stay native on
         ``prepared.relation``; only small counts and selected failure rows
-        convert to Polars per check (spec section 6.2's outcome model)."""
+        convert to Polars per check (spec section 6.2's outcome model).
+        Local values are read only if a check or identity needs them (249 F1)."""
         rel = prepared.relation
-        from mountainash.relations.core.logical_snapshot import resolved_snapshot_to_polars
-
-        materialized_source = resolved_snapshot_to_polars(prepared.logical_snapshot)
-        self._materialized_value_frame = materialized_source
-        self._logical_snapshot = prepared.logical_snapshot
+        self._prepared = prepared
+        self._value_frame = None
+        self._value_frame_row_index = identity.kind == "row_number"
         self._structured_field_plans = prepared.structured_field_plans
         identity_diagnostics: dict[str, Any] = {}
         if identity.kind == "keyed":
-            identity_diagnostics = validate_keyed_identity(
-                prepared.logical_snapshot, identity, allow_imperfect_key=allow_imperfect_key
-            )
+            try:
+                if prepared.structured_field_plans:
+                    # Structured transport decides values and the retained
+                    # rows (`discard_row`): only the local view has them.
+                    identity_diagnostics = validate_keyed_identity(
+                        prepared.logical_snapshot, identity,
+                        allow_imperfect_key=allow_imperfect_key,
+                    )
+                else:
+                    identity_diagnostics = validate_keyed_identity_natively(
+                        rel, identity, allow_imperfect_key=allow_imperfect_key,
+                        execution_context=prepared.execution_context,
+                    )
+            except IdentityInvalidError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — a preparation failure, isolated as one
+                return self._error_result(
+                    checks, exc, identity=identity, context=context,
+                    validator_name=validator_name, datacontract_name=datacontract_name,
+                    identity_failed=True,
+                )
         elif identity.kind == "row_number":
             rel = rel.with_row_index(name=ROW_ORDINAL)
-            if self._materialized_value_frame is not None:
-                self._materialized_value_frame = self._materialized_value_frame.with_row_index(
-                    name=ROW_ORDINAL
-                )
 
         summaries: list[CheckSummary] = []
         failure_frames: list[pl.DataFrame] = []
@@ -280,8 +293,15 @@ class ValidationRunner:
                 break  # same definition passes_from_summaries penalises (spec §8:
                        # error always blocks; failed blocks only at blocking severity)
 
+        passes = passes_from_summaries(summaries)
+        source = None
+        if retain_source_on_failure and not passes:
+            try:
+                source = self._retained_source()
+            except Exception:  # noqa: BLE001 — diagnostics source only; the result stands
+                source = None
         return ValidationResult(
-            passes=passes_from_summaries(summaries),
+            passes=passes,
             validator_name=validator_name,
             datacontract_name=datacontract_name,
             context=dict(context or {}),
@@ -289,8 +309,59 @@ class ValidationRunner:
             failure_cases=combine_failure_frames(failure_frames, identity),
             identity=identity,
             identity_diagnostics=identity_diagnostics,
-            _materialized_source=materialized_source,
+            _materialized_source=source,
         )
+
+    def _error_result(
+        self, checks: Sequence[Any], exc: BaseException, *, identity: RowIdentity,
+        context: dict[str, Any] | None, validator_name: str, datacontract_name: str | None,
+        identity_failed: bool = False,
+    ) -> ValidationResult:
+        """Every check as ``"error"``: the source could not be prepared for the run.
+
+        An identity precondition that could not run adds a blocking
+        ``"__identity__"`` summary, so the run fails even with no checks.
+        """
+        summaries = [self._error_summary(check, check_kind(check), exc) for check in checks]
+        if identity_failed:
+            summaries.insert(0, CheckSummary(
+                check_id="__identity__", check_kind=None, status="error",
+                severity="blocking", error=f"{type(exc).__name__}: {exc}",
+            ))
+        return ValidationResult(
+            passes=passes_from_summaries(summaries),
+            validator_name=validator_name,
+            datacontract_name=datacontract_name,
+            context=dict(context or {}),
+            check_summaries=summaries_frame(summaries),
+            failure_cases=combine_failure_frames([], identity),
+            identity=identity,
+            identity_diagnostics={},
+        )
+
+    def _retained_source(self) -> "pl.DataFrame":
+        """The whole source for a failed run's diagnostics (datacontract ``Validator``)."""
+        from mountainash.relations.core.logical_snapshot import resolved_snapshot_to_polars
+
+        if not self._value_frame_row_index:
+            return self._materialized_value_frame
+        return resolved_snapshot_to_polars(self._prepared.logical_snapshot)
+
+    @property
+    def _logical_snapshot(self) -> Any:
+        return self._prepared.logical_snapshot
+
+    @property
+    def _materialized_value_frame(self) -> "pl.DataFrame":
+        """The run's local Polars frame, built from the shared view on first use."""
+        if self._value_frame is None:
+            from mountainash.relations.core.logical_snapshot import resolved_snapshot_to_polars
+
+            frame = resolved_snapshot_to_polars(self._prepared.logical_snapshot)
+            if self._value_frame_row_index:
+                frame = frame.with_row_index(name=ROW_ORDINAL)
+            self._value_frame = frame
+        return self._value_frame
 
     # -- dispatch -----------------------------------------------------------
 
@@ -577,11 +648,7 @@ class ValidationRunner:
 
         if not check.fields:
             raise ValueError(f"{check.validator.name.lower()} rules require one or more fields")
-        frame = (
-            self._materialized_value_frame
-            if self._materialized_value_frame is not None
-            else rel._to_polars(execution_context=execution_context)
-        )
+        frame = self._materialized_value_frame
         missing_fields = set(check.fields) - set(frame.columns)
         if missing_fields:
             raise ValueError(

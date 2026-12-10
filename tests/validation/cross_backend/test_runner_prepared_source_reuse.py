@@ -28,10 +28,9 @@ def test_snapshot_is_prepared_once(backend_name, failing, backend_factory):
     with ma.observe_executions() as outer:
         captured = source.snapshot()
         result = ValidationRunner().validate_relation(captured, _checks(failing))
-    # Ibis reads the captured table once into the logical snapshot.
-    read = 1 if backend_name.startswith("ibis") else 0
-    assert outer.total == 1 + read + N + failing
-    assert result.execution_counts["source_prepare"] == read
+    # Row checks need no local values: the captured source is never read.
+    assert outer.total == 1 + N + failing
+    assert result.execution_counts["source_prepare"] == 0
     assert _summary(result) == _summary(expected)
     assert captured.to_polars().to_dict(as_series=False) == DATA
 
@@ -131,8 +130,8 @@ def test_native_ground_truth(kind, native_truth):
     native_truth.update(queries=0)
     with ma.observe_executions() as obs:
         ValidationRunner().validate_relation(captured, _checks(2))
-    read = 1 if kind == "duckdb" else 0  # logical-snapshot read of the table
-    assert obs.total == native_truth["queries"] == read + N + 2
+    # No consumer needs local values, so the captured table is not read.
+    assert obs.total == native_truth["queries"] == N + 2
     assert native_truth["copies"] == (1 if kind == "duckdb" else 0)  # the snapshot's own
 
 
