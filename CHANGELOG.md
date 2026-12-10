@@ -16,6 +16,19 @@
 - Narwhals-on-Polars `round(-k)` on an integer column keeps exact values but widens the dtype when `10**k` exceeds the integer range (Int8 `round(-3)` returns Int16): Narwhals cannot see the operand dtype. Polars and Ibis keep the dtype.
 - PyArrow-backed pandas and Narwhals-on-PyArrow `Decimal` `round` keep the input precision: a carry into a new digit (`Decimal(2,1)` `9.5.round(0)`) overflows silently and negative digits beyond `precision - scale` raise `ArrowInvalid`; native pyarrow float `round` also returns values within one ulp of a representable result unchanged (`round(1.9000000000000001, 1)`).
 - Floats of magnitude 2**52 or more with negative `decimals` can be one ulp inexact on Polars-engine routes (`round(5.4340135638844944e23, -1)`), pinned by `test_large_float_negative_decimals`.
+## Unreleased — 2026-12-10 (relation verbs, backlog 405, 406)
+
+### Fixed
+- `Relation.unique("col", ...)` returns whole rows on every backend; Ibis returned only the key columns. `keep="none"` keeps only keys that occur once everywhere; `keep="any"` returns one whole row per key; an invalid `keep` raises `ValueError`; schema inference reports the full input schema for subset `unique` (backlog 406).
+- `top_k`/`bottom_k` rank nulls after every non-null value on every backend, as Polars does; Polars/pandas/Narwhals ranked them first (backlog 405).
+
+### Added
+- `Relation.sort(..., nulls_last=False)` (`bool` or one bool per column; Narwhals-backed sources refuse mixed values with `BackendCapabilityError`).
+- `Relation.unique(..., maintain_order=False, order_by=None)`. Keyed `keep="first"`/`"last"` and `maintain_order=True` follow input row order on Polars, pandas and Narwhals-eager, and raise `BackendCapabilityError` on Ibis and Narwhals-lazy unless `order_by=` is given; whole-row `unique(keep="first"/"last")` is ordinary DISTINCT everywhere (backlog 406).
+
+### Breaking
+- `sort` puts nulls FIRST by default in both directions on every backend, matching Polars. Polars-backed and Ibis relations previously put nulls last; pandas/Narwhals already put them first. Pass `nulls_last=True` for the old placement. Window `order_by` null placement is unchanged (backlog 405).
+- `unique` on the Ibis Polars backend with columns or `keep` raises `BackendCapabilityError` (it lowers to a window function that backend lacks, IB-REL-01); it returned key columns only before.
 
 ## Unreleased — 2026-12-10 (captured-source reuse, backlog 435)
 

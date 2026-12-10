@@ -312,10 +312,10 @@ A string that starts with `^` and ends with `$` is a regular expression over col
 
 <!-- concept:364 -->
 
-`sort(*columns, descending=False)` orders rows by one or more column names. `descending` is a single flag or one flag per column. Sort keys are column names; to sort by a computed value, add it with `with_columns` first. `head(n)` and `tail(n)` keep the first or last `n` rows (default 5), and `slice(offset, length)` keeps a window. `limit`, `first` and `last` are the Polars aliases for `head(n)`, `head(1)` and `tail(1)`.
+`sort(*columns, descending=False, nulls_last=False)` orders rows by one or more column names. `descending` is a single flag or one flag per column. Nulls come first by default in both directions, on every backend, as in Polars; `nulls_last=True` puts them last. `nulls_last` is one flag or one flag per column. Sort keys are column names; to sort by a computed value, add it with `with_columns` first. `head(n)` and `tail(n)` keep the first or last `n` rows (default 5), and `slice(offset, length)` keeps a window. `limit`, `first` and `last` are the Polars aliases for `head(n)`, `head(1)` and `tail(1)`.
 
 ```python
-print(base.sort("customer_id", "amount", descending=[False, True]).head(3).to_dicts())
+print(base.sort("customer_id", "amount", descending=[False, True], nulls_last=True).head(3).to_dicts())
 print(base.slice(1, 2).to_dicts())
 ```
 
@@ -325,7 +325,7 @@ print(base.slice(1, 2).to_dicts())
 ```
 
 !!! warning "Backend limit"
-    Null placement in `sort` varies by backend. Polars and Ibis sources put nulls last in both directions (Polars itself puts them first by default), while pandas sources put them first. `sort` has no `nulls_last` parameter, so filter or fill nulls before sorting when their position matters.
+    Narwhals-backed sources take one `nulls_last` value for all sort columns; mixed per-column values raise `BackendCapabilityError` (`narwhals/family/substrait/relation.py`). Window `order_by` null placement is a separate setting and is unchanged.
 
     mountainash refuses `slice` with a positive offset on Dask (`narwhals/dialects/narwhals_dask/substrait/relation.py`), because building the offset would evaluate source rows before the terminal.
 
@@ -348,7 +348,7 @@ print(merged.sort("id").to_dicts())
 ```
 
 ```text
-[{'id': 1, 'v': 1, 'key': None, 'v_right': None}, {'id': 2, 'v': 2, 'key': 2, 'v_right': 20}, {'id': None, 'v': None, 'key': 3, 'v_right': 30}]
+[{'id': None, 'v': None, 'key': 3, 'v_right': 30}, {'id': 1, 'v': 1, 'key': None, 'v_right': None}, {'id': 2, 'v': 2, 'key': 2, 'v_right': 20}]
 [{'id': 1, 'v': 1, 'v_right': None}, {'id': 2, 'v': 2, 'v_right': 20}, {'id': 3, 'v': None, 'v_right': 30}]
 ```
 
@@ -475,20 +475,24 @@ The columns a pivot produces depend on the data, so they are known only once the
 
 <!-- concept:369 -->
 
-`unique()` with no arguments keeps one copy of each distinct row. `drop_nulls(subset=None)` removes rows with a null in any column, or in the listed columns. `drop_nans(subset=None)` removes rows with a floating-point NaN, checking only float columns when no subset is given.
+`unique(*columns, subset=None, keep="any", maintain_order=False, order_by=None)` with no arguments keeps one copy of each distinct row. With columns it keeps whole rows, one per distinct key, on every backend; rows with a null key form one group. `keep="none"` keeps only keys that occur once, `keep="any"` an arbitrary row per key, and `keep="first"`/`"last"` the first or last row per key. `order_by` (a column name or a list, ascending, nulls first) defines that order where the source has none, and `maintain_order=True` returns the kept rows in input (or `order_by`) order. An invalid `keep` raises `ValueError`. `drop_nulls(subset=None)` removes rows with a null in any column, or in the listed columns. `drop_nans(subset=None)` removes rows with a floating-point NaN, checking only float columns when no subset is given.
 
 ```python
 print(ma.concat([base, base]).unique().count_rows())
 print(base.drop_nulls().count_rows(), base.drop_nulls(subset=["customer_id"]).count_rows())
+print(base.unique("customer_id", keep="first", order_by="order_id").columns)
+print(base.unique("customer_id", keep="first", order_by="order_id", maintain_order=True).to_dicts())
 ```
 
 ```text
 5
 4 5
+['order_id', 'customer_id', 'amount']
+[{'order_id': 1, 'customer_id': 10, 'amount': 25.0}, {'order_id': 2, 'customer_id': 20, 'amount': 40.0}, {'order_id': 4, 'customer_id': 30, 'amount': 60.0}]
 ```
 
 !!! warning "Backend limit"
-    `unique("col", ...)` with columns gives backend-specific results. Polars and pandas sources return whole rows, one per distinct key, while Ibis sources return only the key columns. The `keep` argument is accepted and has no effect. Select the key columns first and call `unique()` on them, which gives the same result everywhere. `drop_nans` fails on SQLite through Ibis (`tests/relations/cross_backend/test_rel_extension_ops_results.py`).
+    Keyed `keep="first"`/`"last"` and `maintain_order=True` follow the input row order on Polars, pandas and eager Narwhals sources. Ibis and lazy Narwhals sources have no row order, and a preceding `sort` does not define one, so they raise `BackendCapabilityError` unless `order_by=` is given (`ibis/family/substrait/relation.py`, `narwhals/family/substrait/relation.py`). Whole-row `unique(keep="first")`/`"last"` is ordinary DISTINCT everywhere and never refused. Subset `unique` is unsupported on the Ibis Polars backend (it lowers to a window function that backend lacks). `drop_nans` fails on SQLite through Ibis (`tests/relations/cross_backend/test_rel_extension_ops_results.py`).
 
 <!-- concept:371 -->
 
@@ -531,14 +535,14 @@ except ma.MountainashError as exc:
 
 ```text
 2
-[{'order_id': 5, 'customer_id': 20, 'amount': None}, {'order_id': 4, 'customer_id': 30, 'amount': 60.0}]
+[{'order_id': 4, 'customer_id': 30, 'amount': 60.0}, {'order_id': 2, 'customer_id': 20, 'amount': 40.0}]
 InvalidSampleArgumentsError sample() requires exactly one of n or fraction (got n=2, fraction=0.5)
 ```
 
 !!! warning "Backend limit"
     The Ibis capability declarations mark `sample(n=..., seed=...)` unsupported (`ibis/family/extensions_mountainash/relation.py`). The SQL dialects refuse it with a `BackendCapabilityError`, and the Ibis Polars backend fails with an Ibis `OperationNotDefinedError`. Omit the seed or sample by fraction. A seeded fractional sample fails on SQLite.
 
-    `top_k` and `bottom_k` treat nulls differently by backend. On Polars and pandas sources a null in `by` sorts ahead of every value in both directions, so the row with `order_id` 5 (a null amount) appears in the result above; Ibis sources skip it, as Polars' own `top_k` does. Drop nulls in `by` first for a portable result.
+    `top_k` and `bottom_k` never rank a null above a value, on any backend: nulls appear only when fewer than `k` rows have a value in `by`, which is why the row with `order_id` 5 (a null amount) is absent from the result above.
 
 ## Combining relations
 

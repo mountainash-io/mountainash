@@ -16,8 +16,10 @@ class SubstraitNarwhalsSortRelationSystem(
     """Sort operations on Narwhals DataFrames."""
 
     def sort(self, relation: object, sort_fields: list[SortField], /) -> object:
-        # Narwhals sort supports ``by`` and ``descending`` but not ``nulls_last``.
+        # Narwhals ``sort(nulls_last=)`` is one bool for every key. Mixed per-column
+        # values are refused by the declared GATE policy (capabilities/narwhals) before this runs.
         return relation.sort(  # type: ignore[union-attr]
             by=[sf.column for sf in sort_fields],
             descending=[sf.descending for sf in sort_fields],
+            nulls_last=sort_fields[0].nulls_last if sort_fields else False,
         )
