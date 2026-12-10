@@ -127,9 +127,9 @@ def test_checkpoint_replacement_keeps_sibling_and_bounds_linear_storage(connecti
 
 @pytest.mark.parametrize("backend_name", ["polars", "narwhals-polars", "ibis-duckdb"])
 @pytest.mark.parametrize("batch", [False, True])
-def test_snapshot_preserves_native_structured_restrictions_and_cuts_producer(backend_name, monkeypatch, batch):
+def test_snapshot_preserves_native_structured_plans_and_cuts_producer(backend_name, monkeypatch, batch):
     """Native-array carriers; pandas object cells are explicitly unownable."""
-    from mountainash.conform.errors import UnsupportedStructuredTransportUse
+    from mountainash.conform.structured_transport import StructuredCarrier
     from mountainash.typespec import FieldDefinition, TableSchema, UniversalType
     from mountainash.relations.core.relation_api.relation import Relation
 
@@ -160,17 +160,25 @@ def test_snapshot_preserves_native_structured_restrictions_and_cuts_producer(bac
     dag = ma.RelationDAG()
     dag.add("saved", renamed)
     dag.add("alias", dag.ref("saved"))
-    for candidate, column in ((saved, "payload"), (renamed, "body"), (dag.ref("alias"), "body")):
-        with pytest.raises(UnsupportedStructuredTransportUse):
-            candidate.sort(column).compile()
+    def plan(candidate, column):
+        _, visitor = candidate._compile_and_execute_with_visitor()
+        return visitor.structured_field_plans[column]
+
+    for candidate, column in ((saved, "payload"), (renamed, "body")):
+        carried = plan(candidate, column)
+        assert (carried.field_name, carried.carrier) == (column, StructuredCarrier.NATIVE)
         assert candidate.drop(column).to_dicts() == [{"id": 1}]
+    assert dag.ref("alias").drop("body").to_dicts() == [{"id": 1}]
     again = saved.snapshot()
     assert ma.concat([saved, again]).to_dicts() == [
         {"id": 1, "payload": [1, 2]}, {"id": 1, "payload": [1, 2]},
     ]
     # Both compilers allocate conform:0, but their origins must stay distinct.
-    with pytest.raises(UnsupportedStructuredTransportUse):
-        ma.concat([saved, independent]).compile()
+    assert plan(saved, "payload").origin_node_id != plan(independent, "payload").origin_node_id
+    # Origin is provenance: the two snapshots declare the same values, so they combine.
+    assert ma.concat([saved, independent]).to_dicts() == [
+        {"id": 1, "payload": [1, 2]}, {"id": 1, "payload": [1, 2]},
+    ]
 
 
 @pytest.mark.parametrize("state", [True, None])

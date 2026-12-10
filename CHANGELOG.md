@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — 2026-12-10 (structured lineage, backlog 249 F4)
+
+### Fixed
+- Relations conformed separately to the same `ARRAY`/`OBJECT` declaration can be concatenated. `ma.concat([a.conform(spec), b.conform(spec)])` raised `UnsupportedStructuredTransportUse` because the two plans came from different conform nodes.
+- A native list or struct column can be filtered, sorted, de-duplicated, exploded and used as a key after `conform`, as it can before. These raised `UnsupportedStructuredTransportUse`, which is meant for values that decoding can still change. Still rejected: JSON-text and opaque (pandas object) columns, and native columns conformed with an applied `discard_value` or `discard_row` action.
+- Concatenating pandas relations that carry JSON-text structured fields no longer adds an `__index_level_0__` column to the result.
+
 ## Unreleased — 2026-12-10 (demand-driven local validation view, backlog 249 F1)
 
 ### Changed

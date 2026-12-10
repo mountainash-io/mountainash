@@ -238,13 +238,16 @@ class _NarwhalsSnapshotAdapter(_BaseSnapshotAdapter):
     family = CONST_BACKEND.NARWHALS
 
     def snapshot(self, native: Any) -> LogicalTerminalSnapshot:
-        from mountainash.relations.core.arrow_limits import refuse_object_export
+        from mountainash.relations.core.execution.location import ExecutionLocation
+        from mountainash.relations.core.materialization import ExecutionForm
+        from mountainash.relations.core.relation_protocols.relsys_base import get_relation_system
 
-        refuse_object_export(
-            native.value, source_family="narwhals", source_dialect=native.value_identity.dialect,
-            route="logical_terminal_snapshot",
+        # The family's own export: it refuses Object columns and does not
+        # emit a pandas index as data.
+        source = ExecutionLocation(
+            CONST_BACKEND.NARWHALS, native.value_identity.dialect, ExecutionForm.EAGER, "bound",
         )
-        arrow = native.value.to_arrow()
+        arrow = get_relation_system(CONST_BACKEND.NARWHALS)().export(native.value, source=source)
         return _snapshot_from_columns(
             native, {name: arrow.column(name) for name in arrow.column_names}
         )
