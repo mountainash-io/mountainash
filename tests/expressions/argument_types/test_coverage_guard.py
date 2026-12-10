@@ -416,6 +416,21 @@ _KNOWN_UNTESTED_ARGUMENT_PARAMS.update(
 )
 
 
+_KNOWN_UNTESTED_ARGUMENT_PARAMS.update(
+    {
+        ("SubstraitWindowArithmeticExpressionSystemProtocol", operation, parameter): KnownGap(
+            gap_kind=GapKind.UNTESTED_ARGUMENT,
+            reason=(
+                "Visitor-supplied sort-key and partition keywords, not user arguments; "
+                "behaviour is covered by tests/expressions/cross_backend/test_window_null_keys.py"
+            ),
+            since="2026-12-10",
+        )
+        for operation in ("percent_rank", "cume_dist", "ntile")
+        for parameter in ("order_by", "partition_by")
+    }
+)
+
 _KNOWN_METADATA_ONLY_TESTED_PARAMS: dict[tuple[str, str | None, str, str], KnownGap] = {
     key: KnownGap(
         gap_kind=GapKind.UNTESTED_ARGUMENT,

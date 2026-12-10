@@ -104,3 +104,34 @@ def with_refusals(
         information=(*segment.information, *information),
         policies=(*segment.policies, *policies),
     )
+
+
+DISTRIBUTION_MESSAGE_NARWHALS = (
+    "Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend."
+)
+NARWHALS_DISTRIBUTION_KEYS = tuple(
+    CapabilityKey(operation, "*")
+    for operation in (
+        SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK,
+        SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST,
+        SUBSTRAIT_ARITHMETIC_WINDOW.NTILE,
+    )
+)
+
+IBIS_MIXED_MESSAGE = (
+    "Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions "
+    "ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions."
+)
+
+
+def rank_framed_mix_keys(operations) -> tuple[CapabilityKey, ...]:
+    return _window_fact_keys(operations, "rank_framed_mix")
+
+
+MIXED_SUBSTRAIT_AGGREGATE_KEYS = rank_framed_mix_keys(tuple(
+    key.operation for key in FRAMED_SUBSTRAIT_AGGREGATE_KEYS
+))
+MIXED_MOUNTAINASH_AGGREGATE_KEYS = rank_framed_mix_keys(tuple(
+    key.operation for key in FRAMED_MOUNTAINASH_AGGREGATE_KEYS
+))
+MIXED_SUBSTRAIT_WINDOW_KEYS = rank_framed_mix_keys(tuple(key.operation for key in FRAMED_SUBSTRAIT_WINDOW_KEYS))

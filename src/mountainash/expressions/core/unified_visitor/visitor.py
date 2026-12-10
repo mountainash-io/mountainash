@@ -30,7 +30,12 @@ from ..expression_nodes import (
     OverNode,
 )
 from ..expression_system.function_mapping.registry import ExpressionFunctionRegistry as FunctionRegistry
-from mountainash.core.capabilities.predicates import WINDOW_ROOT, is_window_operation
+from mountainash.core.capabilities.predicates import (
+    WINDOW_ROOT,
+    is_frame_sensitive_operation,
+    is_rank_family_operation,
+    is_window_operation,
+)
 from mountainash.core.capabilities.schema import PolicyConsumer
 from .type_context import TypeContext
 from mountainash.core.lowering_reuse import (
@@ -212,6 +217,8 @@ class UnifiedExpressionVisitor:
         self._input_data = input_data
         self.type_context = TypeContext(expression_system, self.visit)
         self._over_window_spec = None
+        self._rank_family_seen = False
+        self._rank_frame_mix = False
         self.reusable_lowering = True
         self.repeatable_result = True
         # Discovery is the execution context factory's job (T06): every
@@ -480,6 +487,7 @@ class UnifiedExpressionVisitor:
                 "framed": effective_window is not None and (
                     effective_window.lower_bound is not None or effective_window.upper_bound is not None
                 ),
+                "rank_framed_mix": bool(self._rank_frame_mix),
             }})
         from mountainash.core.capabilities import CapabilityRegistry
 
@@ -952,7 +960,12 @@ class UnifiedExpressionVisitor:
         method_name = protocol_method.__name__
 
         options = dict(node.options) if node.options else {}
-        takes_order_by = any(p.name == "order_by" for p in _protocol_sig_params(protocol_method))
+        protocol_params = _protocol_sig_params(protocol_method)
+        takes_order_by = any(p.name == "order_by" for p in protocol_params)
+        takes_partition_by = any(p.name == "partition_by" for p in protocol_params)
+        rank_family = is_rank_family_operation(node.function_key)
+        if rank_family:
+            self._rank_family_seen = True
 
         gate_enabled = self._gate_enabled(node.function_key)
         bound = self._bound_call(
@@ -978,6 +991,8 @@ class UnifiedExpressionVisitor:
                 (self.visit(FieldReferenceNode(field=sf.column)), sf.descending)
                 for sf in window_spec.order_by
             )
+        if takes_partition_by:
+            call_kwargs["partition_by"] = tuple(self._resolve_partition_by(window_spec))
 
         method = getattr(self.backend, method_name)
         with self.backend.operand_types(operand_types):
@@ -987,7 +1002,7 @@ class UnifiedExpressionVisitor:
         # Applying it here too would create a nested native window.
         if node.window_spec is None:
             return result
-        return self._apply_window_spec(result, window_spec)
+        return self._apply_window_spec(result, window_spec, nulls_last=rank_family)
 
     def visit_over(self, node: OverNode) -> SupportedExpressions:
         """Compile an OverNode — wraps any expression with window context.
@@ -1000,29 +1015,42 @@ class UnifiedExpressionVisitor:
         Returns:
             Backend expression with window context applied.
         """
-        previous_spec = self._over_window_spec
-        self._over_window_spec = node.window_spec
+        previous = (self._over_window_spec, self._rank_family_seen, self._rank_frame_mix)
+        self._over_window_spec, self._rank_family_seen = node.window_spec, False
+        self._rank_frame_mix = self._rank_framed_mix(node.expression, node.window_spec)
         try:
             inner_result = self.visit(node.expression)
+            nulls_last = self._rank_family_seen
         finally:
-            self._over_window_spec = previous_spec
-        return self._apply_window_spec(inner_result, node.window_spec)
+            self._over_window_spec, self._rank_family_seen, self._rank_frame_mix = previous
+        return self._apply_window_spec(inner_result, node.window_spec, nulls_last=nulls_last)
 
-    def _apply_window_spec(self, expr: Any, window_spec: Any) -> SupportedExpressions:
-        """Apply a WindowSpec to a native backend expression.
+    @staticmethod
+    def _descendant_function_keys(node: Any) -> list[Any]:
+        keys: list[Any] = []
 
-        Resolves partition_by and order_by columns, then delegates to
-        the backend's apply_window method.
+        def walk(value: Any) -> None:
+            if isinstance(value, ExpressionNode):
+                if getattr(value, "function_key", None) is not None:
+                    keys.append(value.function_key)
+                for name in type(value).model_fields:
+                    walk(getattr(value, name))
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    walk(item)
 
-        Args:
-            expr: Native backend expression to apply window context to.
-            window_spec: WindowSpec with partition_by, order_by, and bounds.
+        walk(node)
+        return keys
 
-        Returns:
-            Backend expression with window context applied.
-        """
-        # Resolve partition_by expressions
-        partition_by = []
+    def _rank_framed_mix(self, expression: Any, window_spec: Any) -> bool:
+        """A framed window whose expression holds both a rank function and a frame-sensitive one."""
+        if window_spec.lower_bound is None and window_spec.upper_bound is None:
+            return False
+        keys = self._descendant_function_keys(expression)
+        return any(map(is_rank_family_operation, keys)) and any(map(is_frame_sensitive_operation, keys))
+
+    def _resolve_partition_by(self, window_spec: Any) -> list[Any]:
+        partition_by: list[Any] = []
         for p in window_spec.partition_by:
             if isinstance(p, ExpressionNode):
                 partition_by.append(self.visit(p))
@@ -1032,6 +1060,23 @@ class UnifiedExpressionVisitor:
                 partition_by.append(p)
                 if self._is_backend_expression(p):
                     fold_lowering(self, DEFERRED_ONLY)
+        return partition_by
+
+    def _apply_window_spec(self, expr: Any, window_spec: Any, *, nulls_last: bool = False) -> SupportedExpressions:
+        """Apply a WindowSpec to a native backend expression.
+
+        Resolves partition_by and order_by columns, then delegates to
+        the backend's apply_window method.
+
+        Args:
+            expr: Native backend expression to apply window context to.
+            window_spec: WindowSpec with partition_by, order_by, and bounds.
+            nulls_last: The windowed expression contains a rank-family function (null sort keys are unranked).
+
+        Returns:
+            Backend expression with window context applied.
+        """
+        partition_by = self._resolve_partition_by(window_spec)
 
         # Resolve order_by expressions
         order_by = []
@@ -1047,4 +1092,5 @@ class UnifiedExpressionVisitor:
             order_by=order_by,
             lower_bound=window_spec.lower_bound,
             upper_bound=window_spec.upper_bound,
+            nulls_last=nulls_last,
         )

@@ -51,6 +51,32 @@ def is_window_operation(operation_key: Any) -> bool:
     )
 
 
+def is_rank_family_operation(operation_key: Any) -> bool:
+    """Whether the operation is a rank-family window function (null sort keys give a null rank)."""
+    from mountainash.expressions.core.expression_system.function_keys.enums import (
+        FKEY_MOUNTAINASH_WINDOW,
+        SUBSTRAIT_ARITHMETIC_WINDOW as W,
+    )
+
+    return operation_key in {
+        W.ROW_NUMBER, W.RANK, W.DENSE_RANK, W.PERCENT_RANK, W.CUME_DIST, W.NTILE,
+        FKEY_MOUNTAINASH_WINDOW.RANK_AVERAGE, FKEY_MOUNTAINASH_WINDOW.RANK_MAX,
+    }
+
+
+def is_frame_sensitive_operation(operation_key: Any) -> bool:
+    """Whether a row frame changes the operation's result (aggregates and SQL value-access functions)."""
+    from mountainash.expressions.core.expression_system.function_keys.enums import (
+        FKEY_MOUNTAINASH_SCALAR_AGGREGATE,
+        FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
+        SUBSTRAIT_ARITHMETIC_WINDOW as W,
+    )
+
+    return isinstance(operation_key, (FKEY_SUBSTRAIT_SCALAR_AGGREGATE, FKEY_MOUNTAINASH_SCALAR_AGGREGATE)) or (
+        operation_key in {W.FIRST_VALUE, W.LAST_VALUE, W.NTH_VALUE}
+    )
+
+
 @dataclass(frozen=True)
 class BoundCall:
     """A bound operation call (§5). Not hashable (bindings is a Mapping)."""

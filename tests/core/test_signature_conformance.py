@@ -492,6 +492,15 @@ _KNOWN_CALL_PATTERN_MISMATCHES: dict[str, str] = {
     "FKEY_MOUNTAINASH_WINDOW.RANK_AVERAGE":
         "Protocol rank(*, order_by_col=None) declares an optional ExpressionT kwarg, "
         "unreachable via the public builder — AST always has 0 arguments. Since 2026-08-11.",
+    "SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK":
+        "Protocol percent_rank(*, order_by, partition_by) declares visitor-supplied keyword arguments that "
+        "the public builder never exposes — AST always has 0 arguments. Since 2026-12-10.",
+    "SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST":
+        "Protocol cume_dist(*, order_by, partition_by) declares visitor-supplied keyword arguments that "
+        "the public builder never exposes — AST always has 0 arguments. Since 2026-12-10.",
+    "SUBSTRAIT_ARITHMETIC_WINDOW.NTILE":
+        "Protocol ntile(x, *, order_by, partition_by) declares visitor-supplied keyword arguments that "
+        "the public builder never exposes — AST has only the bucket count. Since 2026-12-10.",
 }
 
 # (fkey_str) → "reason. Since YYYY-MM-DD."

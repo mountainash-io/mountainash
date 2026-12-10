@@ -164,15 +164,6 @@ _NATIVE_SMOKE_WITNESSES: dict[tuple[str, str], NativeSmokeWitness] = {
     ("FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR", "pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: corr() requires struct/aggregation context. Since 2026-05-20."),
     ("FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: corr() requires struct/aggregation context. Since 2026-05-20."),
     ("FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: corr() requires struct/aggregation context. Since 2026-05-20."),
-    # ── Smoke expr builder: newly-exposed backend limitations ──
-    # PERCENT_RANK — Narwhals backend does not implement percent_rank()
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK", "pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: percent_rank() is not supported by the Narwhals backend. Since 2026-05-20."),
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: percent_rank() is not supported by the Narwhals backend. Since 2026-05-20."),
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: percent_rank() is not supported by the Narwhals backend. Since 2026-05-20."),
-    # CUME_DIST — Narwhals backend does not implement cume_dist()
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST", "pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: cume_dist() is not supported by the Narwhals backend. Since 2026-05-20."),
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: cume_dist() is not supported by the Narwhals backend. Since 2026-05-20."),
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: cume_dist() is not supported by the Narwhals backend. Since 2026-05-20."),
 }
 
 # The public canonical calls match their registered protocols, but concrete
@@ -263,11 +254,12 @@ _intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "PARSE_XSD_DURATION PARS
 # Concrete rank methods and expression-level null filling.
 _intrinsic_refusals("FKEY_MOUNTAINASH_WINDOW", "RANK_AVERAGE RANK_MAX FORWARD_FILL BACKWARD_FILL",
                     _IBIS_CASES, "Ibis lacks these rank/fill expression contracts.")
+_intrinsic_refusals("SUBSTRAIT_ARITHMETIC_WINDOW", "PERCENT_RANK CUME_DIST NTILE", _NARWHALS_CASES,
+                    "Narwhals has no percent_rank, cume_dist or ntile: declared gate.")
 for _backend in _NARWHALS_CASES:
-    for _operation in ("NTILE", "NTH_VALUE"):
-        _NATIVE_SMOKE_WITNESSES[
-            (f"SUBSTRAIT_ARITHMETIC_WINDOW.{_operation}", _backend)
-        ] = NativeSmokeWitness(NotImplementedError, "Narwhals window method is not implemented.")
+    _NATIVE_SMOKE_WITNESSES[
+        ("SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE", _backend)
+    ] = NativeSmokeWitness(NotImplementedError, "Narwhals window method is not implemented.")
 
 # The list methods below unconditionally refuse in their respective backend
 # implementations. SQLite's native array construction is a separate boundary.
