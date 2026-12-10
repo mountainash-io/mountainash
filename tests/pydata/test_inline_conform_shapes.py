@@ -105,16 +105,22 @@ def test_native_frame_custom_results_follow_native_row_discard(tagging_converter
     assert source["label"].to_list() == ["A", "B", "C"]
 
 
-def test_decimal_target_needs_the_declared_source_precision_when_it_differs_from_the_values():
-    target = TableSchema(fields={"amount": FieldDefinition(
+def test_decimal_target_precision_relative_to_the_inferred_source():
+    """An undeclared Decimal is the smallest decimal(p, s); under policy "error" only a non-SAFE target is refused (281)."""
+    widening = TableSchema(fields={"amount": FieldDefinition(
         rename_from="raw", type=UniversalType.NUMBER, dtype=DecimalDtype(precision=38, scale=2),
     )}, fields_match="open", rounding="error")
-    with pytest.raises(DecimalConversionRequiredError):  # undeclared Decimal is the smallest decimal(p, s)
-        PydataIngress.convert([{"raw": Decimal("1.25")}], target)
+    result = PydataIngress.convert([{"raw": Decimal("1.25")}], widening)
+    assert result.to_pylist() == [{"amount": Decimal("1.25")}]
+    lossy = TableSchema(fields={"amount": FieldDefinition(
+        rename_from="raw", type=UniversalType.NUMBER, dtype=DecimalDtype(precision=2, scale=1),
+    )}, fields_match="open", rounding="error")
+    with pytest.raises(DecimalConversionRequiredError):
+        PydataIngress.convert([{"raw": Decimal("1.25")}], lossy)
     source = TableSchema(fields={"raw": FieldDefinition(
         type=UniversalType.NUMBER, dtype=DecimalDtype(precision=38, scale=2),
     )})
-    result = PydataIngress.convert([{"raw": Decimal("1.25")}], target, source_table_schema=source)
+    result = PydataIngress.convert([{"raw": Decimal("1.25")}], widening, source_table_schema=source)
     assert result.to_pylist() == [{"amount": Decimal("1.25")}]
 
 

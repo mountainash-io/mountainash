@@ -615,8 +615,9 @@ def resolve_conform_output(
                     str(em.effective_type.value), apply_value_transforms,
                 )
         elif isinstance(em.effective_type, DecimalDtype):
-            # Exact decimals match only equal precision/scale. All other source types
-            # are mismatches resolved by the existing data_type policy below.
+            # Equal precision/scale and lossless (SAFE) widenings are not drift. Every other
+            # source type is a mismatch classified below; LOSSY is reported but coerces,
+            # NARROWING and UNSAFE are resolved by the data_type policy.
             if actual_shapes is not None or actual_dtypes is not None:
                 actual_decimal = (
                     actual_shape.decimal if actual_shape is not None
@@ -756,9 +757,7 @@ def resolve_conform_output(
             raise DecimalConversionRequiredError(
                 em.output_name, _decoded(em.effective_type), mismatch.actual or "an unknown type"
             )
-        if mismatch.safety == "lossy":
-            pass
-        elif action == "evolve":
+        if action == "evolve":
             em = dataclasses.replace(em, type_action="evolve", effective_type=mismatch.actual)
         elif action in {"discard_value", "discard_row"}:
             em = dataclasses.replace(em, type_action=action)
@@ -1135,9 +1134,14 @@ def _lower_decimal(
     precision 38; any other source goes through the exact text-parsing ``DECIMAL_CAST`` (precision <= 16).
     Policy ``"error"`` refuses a conversion that is not already the declared decimal.
     """
+    from mountainash.core.dtypes import CastSafety, classify_cast
+
     if rounding == ROUNDING_POLICY_ERROR:
         if shape.decimal == target:
             return expr
+        if shape.decimal is not None and classify_cast(shape.decimal, target) is CastSafety.SAFE:
+            # Lossless widening drops no digit: a plain cast, no rounding policy involved.
+            return _rescale_decimal(expr, shape.decimal, target, rounding, failure)
         raise DecimalConversionRequiredError(
             output_name, target, shape.detailed_dtype or shape.canonical_type or "an unknown type"
         )
@@ -1289,7 +1293,7 @@ def _lower_field_value(
         }
         integer = numeric - {MountainashDtype.FP32, MountainashDtype.FP64}
         temporal_fields = {
-            UniversalType.DATE: {MountainashDtype.DATE, MountainashDtype.STRING},
+            UniversalType.DATE: {MountainashDtype.DATE, MountainashDtype.TIMESTAMP, MountainashDtype.STRING},
             UniversalType.TIME: {MountainashDtype.TIME, MountainashDtype.STRING},
             UniversalType.DATETIME: {MountainashDtype.TIMESTAMP, MountainashDtype.STRING},
             UniversalType.DURATION: {

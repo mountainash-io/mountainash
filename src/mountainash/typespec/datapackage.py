@@ -772,8 +772,9 @@ def _dag_constraint_edge(
     """Return the tabular DAG edge for one validated foreign key.
 
     Package validation guarantees that an explicit target names a package
-    resource.  DAG extraction adds the stronger requirement that both
-    endpoints are tabular relations rather than assets.
+    resource.  DAG extraction adds the stronger requirement that the target is
+    a tabular relation rather than an asset (the child carries the schema, so it
+    is tabular by definition).
     """
     child = resource.name
     target = foreign_key.reference.resource or child
@@ -782,19 +783,6 @@ def _dag_constraint_edge(
         if isinstance(resource.table_schema, str)
         else resource._invariant_location.reference
     )
-    if child not in relation_names:
-        raise InvalidDescriptorRelationship(
-            "foreign key between tabular package resources",
-            descriptor_kind="schema",
-            descriptor_path=(
-                f"{resource._invariant_location.descriptor_path}"
-                f".schema.foreignKeys[{index}]"
-            ),
-            resource_name=child,
-            reference=schema_reference,
-            rejected_value=child,
-            required_form="foreign key between tabular package resources",
-        )
     if target not in relation_names:
         raise InvalidDescriptorRelationship(
             "foreign key between tabular package resources",

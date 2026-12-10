@@ -354,20 +354,21 @@ def test_conversion_errors_are_not_hidden(backend_name, backend_factory, value, 
 
 
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", CONVERSION_BACKENDS)
-@pytest.mark.parametrize("policy", ["coerce", "evolve", "freeze"])
-def test_lossless_decimal_widening_needs_no_rounding(backend_name, policy):
-    """decimal(5,2) -> decimal(6,3) is SAFE: no drift, no rounding requirement, values exact (281)."""
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("policy", ["coerce", "evolve", "discard_value", "discard_row", "freeze"])
+@pytest.mark.parametrize("src,dst", [((5, 2), (6, 3)), ((5, 2), (17, 3)), ((5, 2), (38, 3)), ((10, 2), (18, 2))])
+def test_lossless_decimal_widening_needs_no_rounding(backend_name, policy, src, dst):
+    """A SAFE decimal widening is no drift, needs no rounding, keeps exact values and nulls (281)."""
     if backend_name == "ibis-sqlite":
         with pytest.raises(sqlite3.ProgrammingError):
-            _decimal_frame(backend_name, 5, 2, [D("12.34")])
+            _decimal_frame(backend_name, *src, [D("12.34")])
         return
-    frame = _decimal_frame(backend_name, 5, 2, [D("12.34"), None])
+    frame = _decimal_frame(backend_name, *src, [D("12.34"), None])
     spec = TableSchema(fields={"x": FieldDefinition(
-        type=UniversalType.NUMBER, dtype=ma.DecimalDtype(precision=6, scale=3),
+        type=UniversalType.NUMBER, dtype=ma.DecimalDtype(precision=dst[0], scale=dst[1]),
     )})
     collected = ma.relation(frame).conform(spec, contract={"data_type": policy}).collect_with_drift()
     assert collected.drift.type_mismatches == []
     out = ma.relation(collected.frame).to_polars()
-    assert out["x"].to_list() == [D("12.340"), None]
-    assert out.schema["x"] == pl.Decimal(6, 3)
+    assert out["x"].to_list() == [D("12.34"), None]
+    assert out.schema["x"] == pl.Decimal(*dst)
