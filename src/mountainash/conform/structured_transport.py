@@ -246,6 +246,8 @@ def _convert_declared_value(value: Any, field: Any, dtype: Any = None) -> Any:
         else:
             dtype = decoded
     family = dtype_family(dtype)
+    if family is MountainashDtype.JSON and isinstance(value, (Mapping, list, tuple)):
+        return json.dumps(value, separators=(",", ":"), allow_nan=False)
     if family not in {MountainashDtype.STRUCT, MountainashDtype.LIST} and not dtype_is_complete(dtype):
         import pyarrow as pa
 
