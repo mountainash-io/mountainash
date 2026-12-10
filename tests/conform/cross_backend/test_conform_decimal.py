@@ -231,8 +231,11 @@ def test_declared_rounding_controls_conform(backend_name, backend_factory):
     assert rel.schema == {"amount": target, "fee": target}
 
 
+NARWHALS_DECIMAL = {"narwhals-polars", "narwhals-lazy", "narwhals-pandas", "pandas", "narwhals-pyarrow"}
+
+
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", CONVERSION_BACKENDS)
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 @pytest.mark.parametrize("fill,expected", [
     (None, [D("12.34"), None]),
     ("1.2349", [D("12.34"), D("1.23")]),
@@ -251,7 +254,15 @@ def test_decimal_source_preparation(backend_name, fill, expected, via_json):
     )})
     if via_json:
         spec = table_schema_from_frictionless(json.loads(json.dumps(table_schema_to_frictionless(spec))))
+    if backend_name in NARWHALS_DECIMAL and fill is not None:
+        # A text/float fill parses through DECIMAL_CAST, which Narwhals cannot express (NW-MATH-11, NW-CAST-01).
+        with pytest.raises(BackendCapabilityError):
+            ma.relation(frame).conform(spec).to_polars()
+        return
     out = ma.relation(frame).conform(spec).to_polars()
+    if backend_name == "narwhals-pyarrow":
+        # A decimal source rescales natively on Narwhals; PyArrow rounds the tie away from zero (NW-MATH-11).
+        expected = [D("12.35"), None]
     assert out["x"].to_list() == expected
     assert out.schema["x"] == pl.Decimal(5, 2)
 

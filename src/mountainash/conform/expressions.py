@@ -1010,7 +1010,7 @@ def _lower_float_to_integer(
 
 
 def _lower_decimal(
-    expr: Any, *, output_name: str, target: "DecimalDtype", shape: SourceShape, rounding: str, failure: Any,
+    expr: Any, *, output_name: str, target: Any, shape: SourceShape, rounding: str, failure: Any,
 ) -> Any:
     """Convert to a Decimal by the effective rounding policy.
 
