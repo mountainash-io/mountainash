@@ -180,6 +180,30 @@ class DecimalConversionRequiredError(ConformError):
         )
 
 
+class FractionalIntegerConversionError(ConformError):
+    """A float value with a fractional part was converted to an integer field with no rounding declared."""
+
+    def __init__(self, field_name: str, target: Any) -> None:
+        from mountainash.core.constants import DECIMAL_ROUNDING_MODES
+
+        self.field_name = field_name
+        self.target = target
+        super().__init__(
+            f"field {field_name!r} is declared {target} but a value has a fractional part; "
+            f"declare FieldDefinition.rounding (one of {', '.join(DECIMAL_ROUNDING_MODES)}) to convert"
+        )
+
+
+class InvalidBooleanValueError(ConformError):
+    """A value is not one of the field's declared true/false values."""
+
+    def __init__(self, field_name: str) -> None:
+        self.field_name = field_name
+        super().__init__(
+            f"field {field_name!r} has a value that is not one of its declared true_values/false_values"
+        )
+
+
 class SchemaDriftError(ConformError):
     """A freeze policy detected declared-vs-actual schema drift.
 

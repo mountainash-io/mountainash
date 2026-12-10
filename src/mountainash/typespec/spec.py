@@ -36,6 +36,11 @@ from mountainash.typespec.frictionless_invariants import (
     reject_typed_profile_at,
 )
 
+_INTEGER_DTYPES = frozenset({
+    MountainashDtype.I8, MountainashDtype.I16, MountainashDtype.I32, MountainashDtype.I64,
+    MountainashDtype.U8, MountainashDtype.U16, MountainashDtype.U32, MountainashDtype.U64,
+})
+
 
 class FrozenDict(dict):
     """Read-only dict that keeps ``dict`` compatibility (json, isinstance, equality)."""
@@ -320,8 +325,11 @@ class FieldDefinition:
         if isinstance(self.dtype, DecimalDtype) and self.categories is not None:
             raise InvalidDtypeDeclaration(None, "dtype and categories cannot be combined")
         if self.rounding is not None:
-            if not isinstance(self.dtype, DecimalDtype):
-                raise InvalidDtypeDeclaration(None, "rounding requires a DecimalDtype")
+            integer_target = self.type is UniversalType.INTEGER or (
+                isinstance(self.dtype, MountainashDtype) and self.dtype in _INTEGER_DTYPES
+            )
+            if not (isinstance(self.dtype, DecimalDtype) or integer_target):
+                raise InvalidDtypeDeclaration(None, "rounding requires a DecimalDtype or an integer field")
             if not isinstance(self.rounding, str) or self.rounding not in DECIMAL_ROUNDING_MODES:
                 raise InvalidDtypeDeclaration(None, "invalid decimal rounding mode", self.rounding)
 
