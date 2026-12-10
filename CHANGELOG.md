@@ -7,6 +7,10 @@
 - Keyed identity on plain columns (`RowIdentity("keyed", ...)` with no structured fields) is checked with native aggregate queries using the backend's own key equality. Diagnostics and `IdentityInvalidError` are unchanged.
 - If the shared read fails, only the checks that need local values report `"error"`; other checks run. When keyed identity needs the read, every check reports `"error"`, as a preparation failure does.
 - `ValidationResult._materialized_source` is kept only for a failed datacontract `Validator` run, where `processor.pivot_all_fields()` and `interpolate_messages()` need it; other results no longer retain the source.
+
+### Removed
+- `DAGMaterializationSession.diagnostic_view()` and the `isolate_failures` constructor argument. Neither was used by any execution or validation path (backlog 249 F5).
+
 ## Unreleased — 2026-12-10 (windows and ranks, backlog 398, 376)
 
 ### Fixed
