@@ -767,8 +767,7 @@ issues:
   upstream_issue_filed_by: null
   status: by_design
   our_workaround: accepted_divergence
-  notes: DuckDB engine decision. IEEE 754 rounding vs Python truncation. Permanent
-    divergence.
+  notes: 'conform float->integer uses declared rounding (FractionalIntegerConversionError by default); bare cast remains an accepted divergence. DuckDB engine decision: IEEE 754 rounding vs Python truncation.'
   last_verified: '2026-05-11'
 - id: IB-CAST-02
   project: ibis

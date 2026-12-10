@@ -131,6 +131,13 @@ schema = ma.table_schema({"name": "string", "age": "integer"})
 result = ma.relation({"name": ["Ada"], "age": ["37"]}).conform(schema).collect()
 ```
 
+Conversions are uniform across routes or declared. A float declared `integer` is a scale-0 rescale: a value
+with a fractional part raises `FractionalIntegerConversionError` unless the field declares
+`rounding` (`half_to_even`, `half_away_from_zero` or `to_zero`); whole values and nulls convert. Boolean
+becomes the text `true`/`false`, and a value outside a Boolean field's `true_values`/`false_values` raises
+`InvalidBooleanValueError`. Where a backend cannot convert (for example SQLite default-format datetimes) the
+refusal is a typed `BackendCapabilityError`.
+
 Python ingress builds Arrow, column by column. Source dtypes resolve per column: explicit
 `source_table_schema`, then dataclass/Pydantic scalar annotations, then inference from **every**
 value (there is no sampling window). Unrefined `ANY` leaves the next source of evidence in control.
