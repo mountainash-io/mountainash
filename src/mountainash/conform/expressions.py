@@ -1482,7 +1482,12 @@ def _lower_field_value(
         method = {UniversalType.DATE: expr.str.to_date, UniversalType.DATETIME: expr.str.to_datetime, UniversalType.TIME: expr.str.to_time}[fld.type]
         expr = method(fld.format, field_name=output_name, failure_behavior=failure)
     elif fld.type == UniversalType.DATETIME and fld.format == "default" and lexical:
-        expr = expr.dt.parse_default(field_name=output_name, failure_behavior=failure)
+        from mountainash.core.dtypes import TimestampDtype
+
+        nanoseconds = isinstance(effective_type, TimestampDtype) and effective_type.precision == 9
+        expr = expr.dt.parse_default(
+            field_name=output_name, failure_behavior=failure, time_unit="ns" if nanoseconds else "us",
+        )
     elif fld.type and fld.type is not UniversalType.ANY and fld.dtype is None and not isinstance(effective_type, NativeDtype):
         target = to_canonical(fld.type)
         if target is not None:

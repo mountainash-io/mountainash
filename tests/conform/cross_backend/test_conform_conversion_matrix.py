@@ -8,6 +8,7 @@ import mountainash as ma
 from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
 from fixtures.call_expectations import expect_call_failure
 from mountainash.conform import FractionalIntegerConversionError, InvalidBooleanValueError
+from mountainash.core.dtypes import TimestampDtype
 from mountainash.core.types import BackendCapabilityError
 from mountainash.typespec import FieldDefinition, TableSchema, UniversalType
 
@@ -452,3 +453,85 @@ def test_invalid_utf8_under_discard_value_is_null_or_declared(backend_name):
         errors=(errors.get(backend_name, AssertionError),),
     ):
         assert conformed(backend_name, [b"\xff", b"ok"], TEXT, contract=DISCARD_VALUE) == [None, "ok"]
+
+
+# ---------------------------------------------------------------------------
+# text -> datetime, default format (b): native on DuckDB and Narwhals; SQLite declared
+# ---------------------------------------------------------------------------
+
+DATETIME = FieldDefinition(type=UniversalType.DATETIME)
+NS_DATETIME = FieldDefinition(type=UniversalType.DATETIME, dtype=TimestampDtype(9, False, None))
+VALID = ["2026-01-01T00:00:00", "2026-01-02T03:04:05"]
+OFFSETS = ["2026-01-01T00:00:00+02:00", "2026-01-01T00:00:00Z"]
+INVALID_DATETIME = [["2026-02-30T00:00:00"], ["2026-01-01"], ["2026-01-01 00:00:00"]]
+
+
+def _sqlite_refuses(backend_name, values, field, **kw):
+    with pytest.raises(BackendCapabilityError) as raised:
+        conformed(backend_name, values, field, **kw)
+    assert raised.value.limitation is not None
+    assert "SQLite has no native formatted timestamp parse" in str(raised.value)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_to_datetime_default_format(backend_name):
+    if backend_name == "ibis-sqlite":
+        _sqlite_refuses(backend_name, VALID, DATETIME)
+        return
+    out = [str(v) for v in conformed(backend_name, VALID, DATETIME)]
+    assert out == ["2026-01-01 00:00:00", "2026-01-02 03:04:05"]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_to_datetime_default_offsets_normalise_to_utc_naive(backend_name):
+    if backend_name == "ibis-sqlite":
+        _sqlite_refuses(backend_name, OFFSETS, DATETIME)
+        return
+    out = [str(v) for v in conformed(backend_name, OFFSETS, DATETIME)]
+    assert out == ["2025-12-31 22:00:00", "2026-01-01 00:00:00"]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("values", INVALID_DATETIME)
+def test_text_to_datetime_default_invalid_fails_or_nulls(backend_name, values):
+    if backend_name == "ibis-sqlite":
+        _sqlite_refuses(backend_name, values, DATETIME)
+        return
+    with pytest.raises(Exception) as raised:
+        conformed(backend_name, values, DATETIME)
+    assert not isinstance(raised.value, AssertionError)
+    if backend_name in NARWHALS_NO_MODE:
+        # Narwhals has no null-on-failure cast: the null policy is a declared refusal.
+        with pytest.raises(BackendCapabilityError):
+            conformed(backend_name, values, DATETIME, contract=DISCARD_VALUE)
+        return
+    assert conformed(backend_name, values, DATETIME, contract=DISCARD_VALUE) == [None]
+
+
+def _epoch_ns(backend_name, values, field):
+    import polars as pl
+
+    return conform_column(backend_name, values, field).to_polars().select(
+        pl.col("x").dt.epoch("ns")
+    )["x"].to_list()
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_to_datetime_default_nanoseconds_retained(backend_name):
+    if backend_name == "ibis-sqlite":
+        _sqlite_refuses(backend_name, ["2026-01-01T00:00:00.123456789"], NS_DATETIME)
+        return
+    assert _epoch_ns(backend_name, ["2026-01-01T00:00:00.123456789"], NS_DATETIME) == [1767225600123456789]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_to_datetime_default_microsecond_dtype_truncates_fraction(backend_name):
+    if backend_name == "ibis-sqlite":
+        _sqlite_refuses(backend_name, ["2026-01-01T00:00:00.123456789"], DATETIME)
+        return
+    assert _epoch_ns(backend_name, ["2026-01-01T00:00:00.123456789"], DATETIME) == [1767225600123456000]

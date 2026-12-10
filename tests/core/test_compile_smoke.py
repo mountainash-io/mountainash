@@ -240,8 +240,10 @@ _intrinsic_refusals("FKEY_SUBSTRAIT_SCALAR_DATETIME", "ASSUME_TIMEZONE",
                     (*_NARWHALS_CASES, *_IBIS_CASES), "Timezone assumption is not implemented.")
 _intrinsic_refusals("FKEY_SUBSTRAIT_SCALAR_DATETIME", "LOCAL_TIMESTAMP",
                     _IBIS_CASES, "Ibis cannot implement local timestamp conversion.")
-_intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "PARSE_DEFAULT PARSE_TEMPORAL_ANY",
+_intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "PARSE_TEMPORAL_ANY",
                     (*_NARWHALS_CASES, *_IBIS_CASES), "Flexible temporal parsing is not implemented.")
+_intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "PARSE_DEFAULT",
+                    ("ibis-sqlite",), "SQLite has no native formatted timestamp parse.")
 _intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "IS_DST",
                     _IBIS_CASES, "Ibis cannot implement DST inspection.")
 _intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "EXTRACT_WEEK",

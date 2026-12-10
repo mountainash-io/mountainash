@@ -484,8 +484,9 @@ class MountainAshScalarDatetimeAPIBuilderProtocol(Protocol):
         *,
         field_name: str,
         failure_behavior: CaseFailureBehaviour = CaseFailureBehaviour.THROW,
+        time_unit: str = "us",
     ) -> BaseExpressionAPI:
-        """Parse a Frictionless default datetime value."""
+        """Parse a Frictionless default datetime value; ``time_unit`` ('us' or 'ns') is the result precision."""
         ...
 
     def parse_xsd_duration(

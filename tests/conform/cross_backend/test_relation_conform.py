@@ -1018,8 +1018,19 @@ def test_parameterized_timestamp_actions_preserve_policy(backend_name, backend_f
         with pytest.raises(SchemaDriftError):
             relation.to_polars()
         return
+    # format="any" has no native parser off Polars; the default format is native on DuckDB and Narwhals
+    # (SQLite stays a declared refusal) but Narwhals has no null-on-failure parse.
+    refused = (
+        backend_name not in {"polars", "polars-lazy"}
+        and action != "evolve"
+        and (
+            format == "any"
+            or backend_name == "ibis-sqlite"
+            or (backend_name != "ibis-duckdb" and action != "coerce")
+        )
+    )
     with expect_call_failure(
-        when=backend_name not in {"polars", "polars-lazy"} and action != "evolve",
+        when=refused,
         errors=(BackendCapabilityError, OperationNotDefinedError),
         reason="Existing default/arbitrary datetime parser capability",
     ):

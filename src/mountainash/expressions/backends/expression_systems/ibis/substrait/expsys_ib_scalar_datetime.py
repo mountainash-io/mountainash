@@ -439,19 +439,32 @@ class SubstraitIbisScalarDatetimeExpressionSystem(IbisBaseExpressionSystem, Subs
         x: IbisValueExpr,
         /,
         failure_behavior: str = "throw",
+        time_unit: str = "us",
     ) -> IbisValueExpr:
-        raise BackendCapabilityError(
-            "Ibis native timestamp casts do not implement the strict default datetime lexical contract.",
-            backend=self.BACKEND_NAME,
-            function_key=FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_DEFAULT,
-        )
+        """Strict ISO ``YYYY-MM-DDTHH:MM:SS[.f...][Z|+-HH:MM]``; offsets normalise to UTC naive.
+
+        DuckDB's own CAST is lenient (date-only, space separator), so a native regex guard enforces the
+        contract; the engine cast then parses (and rejects impossible dates). SQLite is a declared refusal.
+        """
+        from mountainash.core.constants import INVALID_DATETIME_SENTINEL, STRICT_DEFAULT_DATETIME_PATTERN
+
+        guard = x.re_search(STRICT_DEFAULT_DATETIME_PATTERN)
+        if failure_behavior == "null":
+            checked = ibis.cases((guard, x), else_=ibis.null().cast("string"))
+            parsed = checked.try_cast("timestamp(9)")
+        else:
+            checked = ibis.cases((guard | x.isnull(), x), else_=ibis.literal(INVALID_DATETIME_SENTINEL))
+            parsed = checked.cast("timestamp(9)")
+        return parsed if time_unit == "ns" else parsed.cast("timestamp")
+
     def parse_datetime_default(
         self,
         x: IbisValueExpr,
         /,
         failure_behavior: str = "throw",
+        time_unit: str = "us",
     ) -> IbisValueExpr:
-        return self.parse_default(x, failure_behavior=failure_behavior)
+        return self.parse_default(x, failure_behavior=failure_behavior, time_unit=time_unit)
 
     def parse_xsd_duration(
         self,
