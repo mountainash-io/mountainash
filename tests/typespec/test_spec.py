@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from mountainash.core.dtypes import MountainashDtype as D, SchemaTypeStatus
+from mountainash.core.dtypes.errors import UnknownDtypeError
 from mountainash.typespec.errors import (
     IncompatibleFieldPropertiesError,
     InvalidDtypeDeclaration,
@@ -588,3 +589,25 @@ class TestTableSchemaForwarding:
             ma.table_schema({"a": "integer"}, fields_mach="open")
         with pytest.raises(TypeError):
             TableSchema(fields={}, fields_mach="open")
+
+
+class TestFieldTypeNormalisation:
+    @pytest.mark.parametrize("member", list(UniversalType), ids=lambda m: m.value)
+    def test_string_form_normalises_to_enum(self, member):
+        assert FieldDefinition(type=member.value).type is member
+
+    @pytest.mark.parametrize("member", list(UniversalType), ids=lambda m: m.value)
+    def test_enum_form_unchanged(self, member):
+        assert FieldDefinition(type=member).type is member
+
+    @pytest.mark.parametrize("name", ["nonsense", "Integer", "INTEGER", "", " integer"])
+    def test_unknown_name_raises(self, name):
+        with pytest.raises(UnknownDtypeError):
+            FieldDefinition(type=name)
+
+    def test_none_means_any(self):
+        assert FieldDefinition(type=None).type is UniversalType.ANY
+
+    def test_list_string_form_with_item_type(self):
+        fd = FieldDefinition(type="list", item_type="integer")
+        assert fd.type is UniversalType.LIST and fd.item_type == "integer"

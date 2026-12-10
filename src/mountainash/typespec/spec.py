@@ -294,6 +294,7 @@ class FieldDefinition:
             from mountainash.validation.checks import validate_severity
             validate_severity("FieldDefinition", self.severity)
 
+        set_("type", UniversalType.ANY if self.type is None else parse_universal(self.type))
         self._declare_composition(set_)
 
         if self.dtype is not None and self.dtype is not SchemaTypeStatus.UNKNOWN:
