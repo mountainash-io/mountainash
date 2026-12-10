@@ -962,16 +962,13 @@ def test_aggregate_complete_names_through_reshaping(transform, names):
     assert q.columns == names
 
 
-def test_aggregate_subset_distinct_does_not_promise_portable_expansion():
-    from mountainash.relations.core.projection_names import IncompleteProjectionSchemaError
-
+def test_aggregate_subset_distinct_reports_full_input_schema():
     base = ma.relation({"x": [1], "y": [2]}).unique(subset=["x"])
+    assert list(infer_schema(base._node)) == ["x", "y"]
     q = base.group_by(ma.col("*")).agg(ma.lit(1).alias("one"))
-    with pytest.raises(IncompleteProjectionSchemaError):
-        infer_schema(q._node)
+    infer_schema(q._node)  # no IncompleteProjectionSchemaError: subset DISTINCT keeps every column
     assert q.columns == ["x", "y", "one"]
     assert q.to_dicts() == [{"x": 1, "y": 2, "one": 1}]
-    # Scalar names need no claim about the subset DISTINCT's complete shape.
     assert base.group_by("x").agg(ma.lit(1).alias("one")).columns == ["x", "one"]
 
 

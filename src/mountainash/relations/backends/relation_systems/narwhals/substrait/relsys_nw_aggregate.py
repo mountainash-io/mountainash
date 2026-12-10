@@ -24,7 +24,5 @@ class SubstraitNarwhalsAggregateRelationSystem(
             return relation.select(measures)
         return relation.group_by(keys).agg(measures)
 
-    def distinct(self, relation: Any, columns: list[Any], /) -> Any:
-        if columns:
-            return relation.unique(subset=columns)
-        return relation.unique()
+    def distinct(self, relation: Any, columns: list[Any], /, *, keep: str = "any") -> Any:
+        return relation.unique(subset=columns or None, keep=keep)

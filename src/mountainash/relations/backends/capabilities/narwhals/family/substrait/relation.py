@@ -32,6 +32,16 @@ SORT_MIXED_NULLS_MESSAGE = (
     "nulls_last values are unsupported."
 )
 
+UNIQUE_FIRST_LAST_KEY = CapabilityKey(
+    operation=RKEY_SUBSTRAIT_REL.DISTINCT,
+    subject="keep",
+    selector=Selector("predicate", Predicate((Clause("keep", ClauseOp.IN, frozenset({"first", "last"})),))),
+)
+UNIQUE_FIRST_LAST_MESSAGE = (
+    "Narwhals LazyFrame makes no row-order assumption; unique(keep='first'/'last') over a subset "
+    "is unsupported. Use keep='any' or 'none'."
+)
+
 SEGMENT = CapabilitySegment(
     domain=Domain.RELATION,
     information=(

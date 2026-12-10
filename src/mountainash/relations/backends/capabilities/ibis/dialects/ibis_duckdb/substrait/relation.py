@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
-from mountainash.core.capabilities.declarations import CapabilitySegment
-
-from mountainash.core.capabilities.declarations import Domain
-
+from mountainash.core.capabilities.applicability import unbounded
+from mountainash.core.capabilities.declarations import CapabilityPolicyRule, CapabilitySegment, Domain
+from mountainash.core.capabilities.schema import CapabilityLevel, PolicyAction, PolicyConsumer
+from mountainash.relations.backends.capabilities.ibis.family.substrait.relation import (
+    UNIQUE_FIRST_LAST_KEY,
+    UNIQUE_FIRST_LAST_MESSAGE,
+)
 
 SEGMENT = CapabilitySegment(
     domain=Domain.RELATION,
-    changes=(),
+    policies=(
+        CapabilityPolicyRule(
+            key=UNIQUE_FIRST_LAST_KEY,
+            level=CapabilityLevel.UNSUPPORTED,
+            message=UNIQUE_FIRST_LAST_MESSAGE,
+            consumer=PolicyConsumer.GATE,
+            action=PolicyAction.BLOCK,
+            applicability=unbounded,
+        ),
+    ),
 )

@@ -19,5 +19,6 @@ class SubstraitAggregateRelationSystemProtocol(Protocol[RelationT, ExpressionT])
     ) -> RelationT: ...
 
     def distinct(
-        self, relation: RelationT, columns: Sequence[Union[ExpressionT, str]], /
+        self, relation: RelationT, columns: Sequence[Union[ExpressionT, str]], /,
+        *, keep: str = "any",
     ) -> RelationT: ...

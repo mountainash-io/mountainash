@@ -23,7 +23,7 @@ class SubstraitPolarsAggregateRelationSystem(SubstraitAggregateRelationSystemPro
             return relation.select(measures)
         return relation.group_by(keys).agg(measures)
 
-    def distinct(self, relation: pl.LazyFrame, columns: list[Any], /) -> pl.LazyFrame:
-        if columns:
-            return relation.unique(subset=columns)
-        return relation.unique()
+    def distinct(
+        self, relation: pl.LazyFrame, columns: list[Any], /, *, keep: str = "any",
+    ) -> pl.LazyFrame:
+        return relation.unique(subset=columns or None, keep=keep)

@@ -104,6 +104,14 @@ def _normalize_sort_fields(
     ]
 
 
+_UNIQUE_KEEP = ("any", "first", "last", "none")
+
+
+def _effective_keep(keys: list[Any], keep: str) -> str:
+    """Whole-row ``first``/``last`` choose between identical rows, so they are plain DISTINCT."""
+    return "any" if not keys and keep in ("first", "last") else keep
+
+
 def _to_relation_node(other: Any) -> RelationNode:
     """Coerce *other* to a RelationNode.
 
@@ -526,10 +534,12 @@ class Relation(RelationBase):
         subset: Optional[list[str]] = None,
         keep: str = "any",
     ) -> Relation:
-        """Return distinct rows.  Implemented as an aggregate with no measures."""
+        """Return distinct rows (whole rows), as Polars ``unique``."""
+        if keep not in _UNIQUE_KEEP:
+            raise ValueError(f"keep must be one of {_UNIQUE_KEEP}, got {keep!r}")
         keys = list(columns) if columns else (subset or [])
         return self._make(
-            AggregateRelNode(input=self._node, keys=keys, measures=[])
+            AggregateRelNode(input=self._node, keys=keys, measures=[], keep=_effective_keep(keys, keep))
         )
 
     # --- Extension operations ---
