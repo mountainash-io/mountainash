@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Union
 from mountainash.core.constants import CONFORM_ROUNDING_POLICIES
 from mountainash.core.dtypes import (
     ArrayDtype, DecimalDtype, DurationDtype, ListDtype, MountainashDtype,
-    INTEGER_DTYPES, NativeDtype, PortableDtype, SchemaTypeStatus, StructDtype, TimeDtype,
+    INTEGER_DTYPES, NativeDtype, PortableDtype, TypeTarget, registry, SchemaTypeStatus, StructDtype, TimeDtype,
     TimestampDtype, parse_cast_target,
 )
 from mountainash.typespec.universal_types import UniversalType, from_canonical, parse_universal
@@ -323,7 +323,20 @@ class FieldDefinition:
             integer_target = self.type is UniversalType.INTEGER or (
                 isinstance(self.dtype, MountainashDtype) and self.dtype in INTEGER_DTYPES
             )
-            if not (isinstance(self.dtype, DecimalDtype) or integer_target):
+            declared = self.dtype if self.dtype is not None else self.backend_type
+            if isinstance(declared, NativeDtype):
+                declared = registry.from_native(declared.value, target=declared.target)
+            elif isinstance(declared, str):
+                # A native type string is target-specific: accept it if any target reads it as decimal/integer.
+                decoded = None
+                for candidate in TypeTarget:
+                    native = registry.parse_type_string(declared, candidate)
+                    if native is not None:
+                        decoded = registry.from_native(native, target=candidate)
+                        if isinstance(decoded, DecimalDtype) or decoded in INTEGER_DTYPES:
+                            break
+                declared = decoded
+            if not (isinstance(declared, DecimalDtype) or integer_target or declared in INTEGER_DTYPES):
                 raise InvalidDtypeDeclaration(None, "rounding requires a DecimalDtype or an integer field")
             if not isinstance(self.rounding, str) or self.rounding not in CONFORM_ROUNDING_POLICIES:
                 raise InvalidDtypeDeclaration(None, "invalid decimal rounding mode", self.rounding)

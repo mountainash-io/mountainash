@@ -834,3 +834,137 @@ def test_narwhals_nested_keeps_the_container_cast_divergence(backend_name):
     build, typ, wrap = NESTED["struct"]
     out = conformed(backend_name, [wrap(1.5), wrap(2.5)], build(None), typed=typ)
     assert out == [wrap(1), wrap(2)]
+
+
+# ---------------------------------------------------------------------------
+# Decimal under the rounding policy: native rescale up to precision 38; nested/native/multi-dimensional
+# ---------------------------------------------------------------------------
+
+from decimal import Decimal as D  # noqa: E402
+
+from mountainash.conform import DecimalConversionRequiredError  # noqa: E402
+
+DECIMAL_ROUTES = ["polars", "polars-lazy", "ibis-duckdb"]
+
+
+def _decimal_field(precision, scale, rounding=None):
+    return FieldDefinition(type=UniversalType.NUMBER, dtype=ma.DecimalDtype(precision, scale), rounding=rounding)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", DECIMAL_ROUTES)
+@pytest.mark.parametrize("source,target", [((38, 3), (38, 2)), ((20, 4), (18, 2))])
+@pytest.mark.parametrize("contract", [None, DISCARD_VALUE, DISCARD_ROW])
+def test_high_precision_decimal_rescale_follows_the_policy(backend_name, source, target, contract):
+    typed = pa.decimal128(*source)
+    values = [D("12.345").quantize(D(1).scaleb(-source[1])), D("-12.345").quantize(D(1).scaleb(-source[1]))]
+    field = _decimal_field(*target)
+    assert conformed(backend_name, values, field, typed=typed, contract=contract) == [D("12.34"), D("-12.34")]
+    away = conformed(backend_name, values, field, typed=typed, contract=contract, schema_rounding="half_away_from_zero")
+    assert away == [D("12.35"), D("-12.35")]
+    with pytest.raises(DecimalConversionRequiredError):
+        conformed(backend_name, values, field, typed=typed, contract=contract, schema_rounding="error")
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "ibis-duckdb"])
+def test_struct_with_float_integer_and_high_precision_decimal_members(backend_name):
+    field = FieldDefinition(
+        type=UniversalType.OBJECT,
+        fields={"a": FieldDefinition(type=UniversalType.INTEGER), "d": _decimal_field(38, 2)},
+    )
+    typ = pa.struct([("a", pa.float64()), ("d", pa.decimal128(38, 3))])
+    rows = [{"a": 1.5, "d": D("1.235")}, {"a": 2.5, "d": D("2.345")}]
+    out = conformed(backend_name, rows, field, typed=typ)
+    assert out == [{"a": 2, "d": D("1.24")}, {"a": 2, "d": D("2.34")}]
+
+
+NESTED_DECIMALS = {
+    "list": (
+        lambda rounding: FieldDefinition(
+            type=UniversalType.ARRAY, element=_decimal_field(10, 2, rounding),
+        ),
+        pa.list_(pa.decimal128(10, 3)), lambda v: [v],
+    ),
+    "struct": (
+        lambda rounding: FieldDefinition(type=UniversalType.OBJECT, fields={"d": _decimal_field(10, 2, rounding)}),
+        pa.struct([("d", pa.decimal128(10, 3))]), lambda v: {"d": v},
+    ),
+    "list-dtype-only": (
+        lambda rounding: FieldDefinition(dtype=ListDtype(ma.DecimalDtype(10, 2))),
+        pa.list_(pa.decimal128(10, 3)), lambda v: [v],
+    ),
+    "struct-dtype-only": (
+        lambda rounding: FieldDefinition(dtype=StructDtype((("d", ma.DecimalDtype(10, 2)),))),
+        pa.struct([("d", pa.decimal128(10, 3))]), lambda v: {"d": v},
+    ),
+}
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "ibis-duckdb"])
+@pytest.mark.parametrize("kind", NESTED_DECIMALS)
+def test_nested_decimal_children_follow_the_effective_policy(backend_name, kind):
+    build, typ, wrap = NESTED_DECIMALS[kind]
+    rows = [wrap(D("1.235")), wrap(D("2.345"))]
+    assert conformed(backend_name, rows, build(None), typed=typ) == [wrap(D("1.24")), wrap(D("2.34"))]
+    assert conformed(backend_name, rows, build(None), typed=typ, schema_rounding="half_away_from_zero") == [
+        wrap(D("1.24")), wrap(D("2.35")),
+    ]
+    with pytest.raises(DecimalConversionRequiredError):
+        conformed(backend_name, rows, build(None), typed=typ, schema_rounding="error")
+
+
+@pytest.mark.cross_backend
+def test_native_decimal_targets_go_through_the_policy():
+    import polars as pl
+
+    for backend_name, native in (("polars", pl.Decimal(10, 2)), ("polars-lazy", pl.Decimal(10, 2)), ("ibis-duckdb", "decimal(10,2)")):
+        field = FieldDefinition(type=UniversalType.NUMBER, backend_type=native)
+        assert conformed(backend_name, [12.345, 1.5], field, typed=pa.float64()) in (
+            [D("12.35"), D("1.50")], [D("12.34"), D("1.50")],
+        )
+        strict = FieldDefinition(type=UniversalType.NUMBER, backend_type=native, rounding="error")
+        with pytest.raises(DecimalConversionRequiredError):
+            conformed(backend_name, [12.345], strict, typed=pa.float64())
+        away = FieldDefinition(type=UniversalType.NUMBER, backend_type=native, rounding="half_away_from_zero")
+        assert conformed(backend_name, ["12.345"], away) == [D("12.35")]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "ibis-duckdb"])
+def test_multi_dimensional_array_under_error_policy_lifts_every_dimension(backend_name):
+    from mountainash.core.dtypes import ArrayDtype
+
+    field = FieldDefinition(dtype=ArrayDtype(MountainashDtype.I64, (2, 2)))
+    typ = pa.list_(pa.list_(pa.float64()))
+    whole = [[[1.0, 2.0], [3.0, 4.0]]]
+    assert conformed(backend_name, whole, field, typed=typ, schema_rounding="error") == [[[1, 2], [3, 4]]]
+    with pytest.raises(FractionalIntegerConversionError):
+        conformed(backend_name, [[[1.0, 2.5], [3.0, 4.0]]], field, typed=typ, schema_rounding="error")
+    assert conformed(backend_name, [[[1.0, 2.5], [3.0, 4.0]]], field, typed=typ) == [[[1, 2], [3, 4]]]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow"])
+@pytest.mark.parametrize("precision", [10, 38])
+def test_decimal_rescale_on_narwhals_routes_defaults_to_half_to_even(backend_name, precision):
+    field = _decimal_field(precision, 2)
+    typed = pa.decimal128(precision, 3)
+    with expect_call_failure(
+        when=backend_name == "narwhals-pyarrow", reason=PYARROW_TIE, errors=(AssertionError,),
+    ):
+        assert conformed(backend_name, [D("12.345")], field, typed=typed) == [D("12.34")]
+    with pytest.raises(BackendCapabilityError):
+        conformed(backend_name, [D("12.345")], field, typed=typed, schema_rounding="half_away_from_zero")
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "ibis-duckdb"])
+def test_text_to_decimal_above_precision_16_is_a_declared_refusal(backend_name):
+    """Text/float sources parse through DECIMAL_CAST, capped at precision 16 (Polars Decimal.round can carry out
+    of the type's width with no wider type to hold it); only decimal sources rescale natively up to 38."""
+    from mountainash.exceptions import InvalidOptionValueError
+
+    with pytest.raises(InvalidOptionValueError):
+        conformed(backend_name, ["12.345"], _decimal_field(38, 2))

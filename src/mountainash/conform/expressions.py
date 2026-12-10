@@ -730,7 +730,7 @@ def resolve_conform_output(
         mismatch = dataclasses.replace(mismatch, action=reported_action, applied=applied)
         type_mismatches.append(mismatch)
         if (
-            isinstance(em.effective_type, DecimalDtype)
+            isinstance(_decoded(em.effective_type), DecimalDtype)
             and (em.field.rounding or spec.rounding or DEFAULT_CONFORM_ROUNDING) == ROUNDING_POLICY_ERROR
             and apply_value_transforms
             and action in {"coerce", "discard_value", "discard_row"}
@@ -739,7 +739,7 @@ def resolve_conform_output(
             # Unknown inference evidence does not prove conversion is required.
             # Concrete mismatches and terminal resolution still require rounding.
             raise DecimalConversionRequiredError(
-                em.output_name, em.effective_type, mismatch.actual or "an unknown type"
+                em.output_name, _decoded(em.effective_type), mismatch.actual or "an unknown type"
             )
         if action == "evolve":
             em = dataclasses.replace(em, type_action="evolve", effective_type=mismatch.actual)
@@ -908,24 +908,31 @@ def _decoded(target: Any) -> Any:
     return registry.from_native(target.value, target=target.target) if isinstance(target, NativeDtype) else target
 
 
-def _float_reaches_integer(target: Any, shape: SourceShape | None) -> bool:
-    """Whether a float source member sits under an integer member of a (possibly nested) dtype target."""
-    from mountainash.core.dtypes import ArrayDtype, ListDtype, MountainashDtype, StructDtype
+def _lossy_reaches(target: Any, shape: SourceShape | None) -> bool:
+    """Whether a conversion that can lose fractional digits sits in a (possibly nested) dtype target.
+
+    A float source under an integer member, or a float/other-scale decimal source under a decimal member.
+    """
+    from mountainash.core.dtypes import ArrayDtype, DecimalDtype, ListDtype, MountainashDtype, StructDtype
 
     if shape is None:
         return False
     target = _decoded(target)
     if _integer_target(target) is not None:
         return shape.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+    if isinstance(target, DecimalDtype):
+        return shape.decimal != target and (
+            shape.decimal is not None or shape.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+        )
     if isinstance(target, (ListDtype, ArrayDtype)):
         leaf = shape.item_shape
         if isinstance(target, ArrayDtype) and isinstance(target.dimensions, tuple):
             for _ in target.dimensions[1:]:
                 leaf = leaf.item_shape if leaf is not None else None
-        return _float_reaches_integer(target.element, leaf)
+        return _lossy_reaches(target.element, leaf)
     if isinstance(target, StructDtype) and isinstance(target.fields, tuple):
         members = dict(shape.struct_fields)
-        return any(_float_reaches_integer(member, members.get(name)) for name, member in target.fields)
+        return any(_lossy_reaches(member, members.get(name)) for name, member in target.fields)
     return False
 
 
@@ -942,14 +949,14 @@ def _derived_integer_children(fld: "FieldDefinition", target: Any, shape: Source
 
     target = _decoded(target)
     if fld.type is UniversalType.ARRAY and fld.element is None and isinstance(target, (ListDtype, ArrayDtype)):
-        if _float_reaches_integer(target, shape):
+        if _lossy_reaches(target, shape):
             return FieldDefinition(dtype=target.element), fld.fields, True
     if fld.type is UniversalType.OBJECT and fld.fields is None and isinstance(target, StructDtype) and isinstance(target.fields, tuple):
         members = dict(shape.struct_fields)
         derived = {
             name: FieldDefinition(dtype=member)
             for name, member in target.fields
-            if _float_reaches_integer(member, members.get(name))
+            if _lossy_reaches(member, members.get(name))
         }
         if derived:
             return fld.element, derived, True
@@ -1000,6 +1007,29 @@ def _lower_float_to_integer(
         ))
         return converted
     return base.cast(effective_type, failure_behavior=failure)
+
+
+def _lower_decimal(
+    expr: Any, *, output_name: str, target: "DecimalDtype", shape: SourceShape, rounding: str, failure: Any,
+) -> Any:
+    """Convert to a Decimal by the effective rounding policy.
+
+    A decimal source is rescaled natively (``round(scale, mode)`` then a plain cast), which holds up to
+    precision 38; any other source goes through the exact text-parsing ``DECIMAL_CAST`` (precision <= 16).
+    Policy ``"error"`` refuses a conversion that is not already the declared decimal.
+    """
+    from mountainash.expressions.core.expression_nodes import CastNode
+
+    if rounding == ROUNDING_POLICY_ERROR:
+        if shape.decimal == target:
+            return expr
+        raise DecimalConversionRequiredError(
+            output_name, target, shape.detailed_dtype or shape.canonical_type or "an unknown type"
+        )
+    if shape.decimal is not None:
+        rescaled = expr.round(target.scale, mode=rounding)
+        return rescaled.create(CastNode(input=rescaled._node, target_type=target, failure_behavior=failure.value))
+    return expr.cast(target, rounding=rounding, failure_behavior=failure)
 
 
 def _lower_field_value(
@@ -1332,7 +1362,7 @@ def _lower_field_value(
             and source is not None
             and source.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
             or (child.dtype is not None and child.element is None and child.fields is None
-                and _float_reaches_integer(child.dtype, source))
+                and _lossy_reaches(child.dtype, source))
         )
         return bool(
             semantic_text
@@ -1371,12 +1401,12 @@ def _lower_field_value(
         return FieldBuildResult(expr.name.alias(output_name))
     if null_container_target is not None:
         expr = expr.cast(null_container_target, failure_behavior=failure)
-    elif isinstance(effective_type, DecimalDtype):
-        rounding = fld.rounding or default_rounding
-        expr = expr.cast(
-            effective_type, rounding=None if rounding == ROUNDING_POLICY_ERROR else rounding,
-            failure_behavior=failure,
+    elif isinstance(_decoded(effective_type), DecimalDtype):
+        expr = _lower_decimal(
+            expr, output_name=output_name, target=_decoded(effective_type), shape=shape,
+            rounding=fld.rounding or default_rounding, failure=failure,
         )
+        target_applied = True
     elif (
         canonical in {MountainashDtype.FP32, MountainashDtype.FP64}
         and _integer_target(effective_type) is not None
@@ -1430,8 +1460,19 @@ def _lower_field_value(
                 if source is not None and isinstance(source.detailed_dtype, ArrayDtype):
                     collection = collection.cast(ListDtype(item_shape.detailed_dtype))
                 if remaining:
+                    first_new = len(residue)
                     nested_output, nested_valid = convert_items(
                         collection.list.element(), item_target, item_shape, item_path + (None,),
+                    )
+                    # The inner checks are per inner list: lift them through this dimension too.
+                    inner = residue[first_new:]
+                    del residue[first_new:]
+                    residue.extend(
+                        MaterializationResidueCheck(
+                            check.function_key, check.field_name,
+                            collection.list.agg(check.marker).list.any(), check.error,
+                        )
+                        for check in inner
                     )
                     output = collection.list.agg(nested_output)
                     valid = collection.list.agg(nested_valid).list.all() if nested_valid is not None else None
