@@ -410,3 +410,45 @@ def test_integer_zero_one_to_boolean(backend_name):
 def test_text_invalid_token_under_discard_value_is_null(backend_name):
     out = conformed(backend_name, ["true", "no"], BOOLEAN, contract=DISCARD_VALUE)
     assert out == [True, None]
+
+
+# ---------------------------------------------------------------------------
+# bytes -> text decodes UTF-8 (a)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_bytes_to_text_decodes_utf8(backend_name):
+    assert conformed(backend_name, ["é".encode(), b"abc"], TEXT) == ["é", "abc"]
+
+
+# Invalid UTF-8 (probed): every route raises under throw; null mode only works where the engine has a
+# native try-decode: DuckDB. Polars raises even for a non-strict cast, Narwhals has no null-on-failure
+# cast, SQLite has no TryCast (all pre-existing, unchanged by this work).
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_invalid_utf8_throws_never_escaped(backend_name):
+    with pytest.raises(Exception) as raised:
+        conformed(backend_name, [b"\xff"], TEXT)
+    assert not isinstance(raised.value, AssertionError)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_invalid_utf8_under_discard_value_is_null_or_declared(backend_name):
+    from polars.exceptions import ComputeError
+    from ibis.common.exceptions import OperationNotDefinedError
+
+    if backend_name in NARWHALS_NO_MODE:
+        with pytest.raises(BackendCapabilityError):
+            conformed(backend_name, [b"\xff", b"ok"], TEXT, contract=DISCARD_VALUE)
+        return
+    errors = {"polars": ComputeError, "polars-lazy": ComputeError, "ibis-sqlite": OperationNotDefinedError}
+    with expect_call_failure(
+        when=backend_name in errors,
+        reason="engine has no native null-on-invalid-UTF-8 binary to text cast (pre-existing)",
+        errors=(errors.get(backend_name, AssertionError),),
+    ):
+        assert conformed(backend_name, [b"\xff", b"ok"], TEXT, contract=DISCARD_VALUE) == [None, "ok"]
