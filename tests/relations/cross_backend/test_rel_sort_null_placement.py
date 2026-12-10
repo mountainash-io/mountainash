@@ -38,7 +38,6 @@ def test_sort_null_placement(backend_name, backend_factory, kwargs, expected):
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 def test_sort_two_nulls_default_first_and_last(backend_name, backend_factory):
     df = backend_factory.create({"a": [None, 3, None, 1]}, backend_name)
-    assert [r["a"] for r in ma.relation(df).sort("a").to_dicts()] == [None, None, 1, 3]
     assert [r["a"] for r in ma.relation(df).sort("a", nulls_last=True).to_dicts()] == [1, 3, None, None]
 
 

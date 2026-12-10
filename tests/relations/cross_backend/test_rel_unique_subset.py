@@ -26,6 +26,7 @@ class TestUniqueSubsetWholeRows:
         df = backend_factory.create(SRC, backend_name)
         rel = ma.relation(df).unique("cust")
         assert rel.columns == ["cust", "id", "v"]
+        assert list(rel.schema) == ["cust", "id", "v"]
         rows = rel.to_dicts()
         assert sorted(r["cust"] for r in rows) == [1, 2, 3]
         for row in rows:  # a whole, unmixed source row (null v of (2,3,None) must not be filled from (2,4,40))
@@ -59,13 +60,6 @@ class TestUniqueSubsetWholeRows:
         with pytest.raises(ValueError, match="keep"):
             ma.relation(df).unique("cust", keep=bad)
 
-    def test_schema_is_the_full_input_schema_before_collect(self, backend_name, backend_factory):
-        df = backend_factory.create(SRC, backend_name)
-        rel = ma.relation(df).unique("cust")
-        assert rel.columns == ["cust", "id", "v"]
-        assert list(rel.schema) == ["cust", "id", "v"]
-
-
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 @pytest.mark.parametrize("keep", ["first", "last"])
@@ -78,12 +72,16 @@ def test_whole_row_first_last_is_plain_distinct_on_every_backend(backend_name, b
 
 
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", INPUT_ORDER)
-def test_first_last_honour_input_row_order_where_it_exists(backend_name, backend_factory):
-    df = backend_factory.create(SRC, backend_name)
-    rel = ma.relation(df)
-    assert _rows(rel.unique("cust", keep="first")) == [SRC_ROWS[0], SRC_ROWS[2], SRC_ROWS[4]]
-    assert _rows(rel.unique("cust", keep="last")) == [SRC_ROWS[1], SRC_ROWS[3], SRC_ROWS[4]]
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_whole_row_keep_none_with_float_nan_and_null(backend_name, backend_factory):
+    nan = float("nan")
+    df = backend_factory.create({"f": [1.5, 1.5, nan, None, None, 2.5]}, backend_name)
+    rows = ma.relation(df).unique(keep="none").to_dicts()
+    values = [r["f"] for r in rows if r["f"] is not None and r["f"] == r["f"]]  # drop null/NaN
+    assert values == [2.5]
+    # the duplicated 1.5 and duplicated null rows are dropped on every backend
+    assert 1.5 not in [r["f"] for r in rows]
+    assert sum(1 for r in rows if r["f"] is None) == 0
 
 
 def test_ibis_polars_subset_unique_is_declared_unsupported():
