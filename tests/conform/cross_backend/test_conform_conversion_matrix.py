@@ -699,3 +699,43 @@ def test_invalid_boolean_error_does_not_blame_a_valid_field(backend_name, good, 
         ma.relation(source).conform(spec).to_polars()
     assert "bad" in raised.value.field_names
     assert raised.value.field_name is None or raised.value.field_name == "bad"
+
+
+# ---------------------------------------------------------------------------
+# PR 484 confirmation review
+# ---------------------------------------------------------------------------
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_fractional_is_not_hidden_by_a_later_filter(backend_name):
+    rel = conform_column(backend_name, [1.5, 2.0], INTEGER, typed=pa.float64())
+    with pytest.raises(FractionalIntegerConversionError):
+        rel.filter(ma.col("x") > 0).to_polars()
+
+
+NESTED_DTYPES = {
+    "list-of-list": (
+        lambda: FieldDefinition(dtype=ListDtype(ListDtype(MountainashDtype.I64))),
+        pa.list_(pa.list_(pa.float64())), lambda v: [[v]],
+    ),
+    "struct-of-list": (
+        lambda: FieldDefinition(dtype=StructDtype((("a", ListDtype(MountainashDtype.I64)),))),
+        pa.struct([("a", pa.list_(pa.float64()))]), lambda v: {"a": [v]},
+    ),
+    "native-list": (
+        lambda: FieldDefinition(type=UniversalType.ARRAY, backend_type=__import__("polars").List(__import__("polars").Int64)),
+        pa.list_(pa.float64()), lambda v: [v],
+    ),
+}
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "ibis-duckdb"])
+@pytest.mark.parametrize("kind", NESTED_DTYPES)
+def test_nested_dtype_only_declarations_recurse(backend_name, kind):
+    build, typ, wrap = NESTED_DTYPES[kind]
+    if backend_name == "ibis-duckdb" and kind == "native-list":
+        pytest.skip("native Polars List type is a Polars-only declaration")
+    with pytest.raises(FractionalIntegerConversionError):
+        conformed(backend_name, [wrap(2.0), wrap(1.5)], build(), typed=typ)
+    assert conformed(backend_name, [wrap(2.0), wrap(3.0)], build(), typed=typ) == [wrap(2), wrap(3)]

@@ -898,31 +898,54 @@ def _integer_target(target: Any) -> "MountainashDtype | None":
     return target if target in INTEGER_DTYPES else None
 
 
+def _decoded(target: Any) -> Any:
+    from mountainash.core.dtypes import NativeDtype, registry
+
+    return registry.from_native(target.value, target=target.target) if isinstance(target, NativeDtype) else target
+
+
+def _float_reaches_integer(target: Any, shape: SourceShape | None) -> bool:
+    """Whether a float source member sits under an integer member of a (possibly nested) dtype target."""
+    from mountainash.core.dtypes import ArrayDtype, ListDtype, MountainashDtype, StructDtype
+
+    if shape is None:
+        return False
+    target = _decoded(target)
+    if _integer_target(target) is not None:
+        return shape.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+    if isinstance(target, (ListDtype, ArrayDtype)):
+        leaf = shape.item_shape
+        if isinstance(target, ArrayDtype) and isinstance(target.dimensions, tuple):
+            for _ in target.dimensions[1:]:
+                leaf = leaf.item_shape if leaf is not None else None
+        return _float_reaches_integer(target.element, leaf)
+    if isinstance(target, StructDtype) and isinstance(target.fields, tuple):
+        members = dict(shape.struct_fields)
+        return any(_float_reaches_integer(member, members.get(name)) for name, member in target.fields)
+    return False
+
+
 def _derived_integer_children(fld: "FieldDefinition", target: Any, shape: SourceShape) -> tuple[Any, Any, bool]:
     """``(element, fields, derived)``: the child declarations, completed from a dtype-only target.
 
     ``FieldDefinition(dtype=ListDtype(I64))`` declares integer elements without a child field; the
     float members are still a scale-0 rescale, so they take the same child conversion (and check).
+    A container member is derived as a dtype-only child, which derives its own children when lowered.
     """
-    from mountainash.core.dtypes import ArrayDtype, ListDtype, MountainashDtype, StructDtype
+    from mountainash.core.dtypes import ArrayDtype, ListDtype, StructDtype
     from mountainash.typespec.spec import FieldDefinition
     from mountainash.typespec.universal_types import UniversalType
 
-    floats = {MountainashDtype.FP32, MountainashDtype.FP64}
+    target = _decoded(target)
     if fld.type is UniversalType.ARRAY and fld.element is None and isinstance(target, (ListDtype, ArrayDtype)):
-        leaf = shape.item_shape
-        if isinstance(target, ArrayDtype) and isinstance(target.dimensions, tuple):
-            for _ in target.dimensions[1:]:
-                leaf = leaf.item_shape if leaf is not None else None
-        if leaf is not None and leaf.canonical_type in floats and _integer_target(target.element) is not None:
+        if _float_reaches_integer(target, shape):
             return FieldDefinition(dtype=target.element), fld.fields, True
     if fld.type is UniversalType.OBJECT and fld.fields is None and isinstance(target, StructDtype) and isinstance(target.fields, tuple):
         members = dict(shape.struct_fields)
         derived = {
             name: FieldDefinition(dtype=member)
             for name, member in target.fields
-            if _integer_target(member) is not None
-            and name in members and members[name].canonical_type in floats
+            if _float_reaches_integer(member, members.get(name))
         }
         if derived:
             return fld.element, derived, True
@@ -961,9 +984,10 @@ def _lower_float_to_integer(
             valid = valid & ~fractional
         return ma.when(valid).then(base).otherwise(ma.lit(None)).cast(effective_type)
     if fractional is not None and type_action == "coerce":
-        # The marker reports the fractional value; a whole stand-in keeps a strict engine cast
-        # (Arrow-backed pandas raises on truncation) from failing first.
-        converted = ma.when(fractional).then(ma.lit(0.0)).otherwise(base).cast(effective_type, failure_behavior=failure)
+        # The marker reports the fractional value; the nearest whole number as stand-in keeps a strict
+        # engine cast (Arrow-backed pandas raises on truncation) from failing first, and keeps the row
+        # visible to a later filter so the terminal marker still sees it.
+        converted = ma.when(fractional).then(expr.round(0)).otherwise(base).cast(effective_type, failure_behavior=failure)
         residue.append(MaterializationResidueCheck(
             converted.node.function_key, output_name, fractional,
             error=lambda: FractionalIntegerConversionError(output_name, integer_type.value),
@@ -1299,6 +1323,8 @@ def _lower_field_value(
             ))
             and source is not None
             and source.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+            or (child.dtype is not None and child.element is None and child.fields is None
+                and _float_reaches_integer(child.dtype, source))
         )
         return bool(
             semantic_text
