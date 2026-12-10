@@ -78,18 +78,21 @@ def _round_negative(x, k: int):
     """Half-even to a multiple of 10**k on |x| (wrapped-abs form; see the Polars lowering).
 
     Integer-minimum safe, dtype preserving for ints, floats and Decimals; non-finite input is
-    returned unchanged; ``k >= 19`` uses a float ``p``.
+    returned unchanged; ``k >= 19`` uses a float ``p``. Narwhals cannot see the operand dtype,
+    so no intermediate may overflow a narrow integer: the tie test compares the remainder with
+    ``p / 2`` instead of doubling it, and negation is ``0 - v`` (unsigned dtypes have no unary
+    minus).
     """
     p = 10**k if k < 19 else float(10**k)
+    half = p // 2 if k < 19 else p / 2
     a = x.abs()
     wrapped = a < 0
-    b = nw.when(wrapped).then(-(a + 1)).otherwise(a)
+    b = nw.when(wrapped).then(0 - (a + 1)).otherwise(a)
     e = nw.when(wrapped).then(nw.lit(1)).otherwise(nw.lit(0))
     r0 = b % p
     r = r0 + e
     base = b - r0
-    twice = r * 2
-    up = (twice > p) | ((twice == p) & ((base % (2 * p)) != 0))
+    up = (r > half) | ((r == half) & ((base % (2 * p)) != 0))
     m = base + nw.when(up).then(nw.lit(p)).otherwise(nw.lit(0))
-    out = nw.when(x < 0).then(-m).otherwise(m)
+    out = nw.when(x < 0).then(0 - m).otherwise(m)
     return nw.when((x - x) == 0).then(out).otherwise(x)

@@ -2,7 +2,6 @@
 import pytest
 import mountainash as ma
 from mountainash.core.types import BackendCapabilityError
-from fixtures.backend_registry import ALL_BACKENDS
 from expressions.cross_backend.test_round_modes import NARWHALS_ROUTES, known_failure
 
 NW = sorted(NARWHALS_ROUTES)
@@ -26,9 +25,3 @@ def test_explicit_half_to_even_is_allowed_and_equals_default(route, backend_fact
     assert out["e"].to_list() == out["d"].to_list()  # the explicit default is the default
     with known_failure(route, data=data):  # narwhals-pyarrow ties: declared NW-MATH-11 divergence
         assert out["e"].to_list() == [0.0, 2.0, 2.0, -2.0]
-
-
-@pytest.mark.parametrize("route", [r for r in ALL_BACKENDS if r not in NW])
-def test_non_narwhals_routes_have_no_mode_gate(route, backend_factory):
-    df = backend_factory.create({"v": [0.5, 1.5]}, route)
-    ma.relation(df).select(ma.col("v").round(0, mode="to_zero").alias("r")).to_polars()

@@ -102,31 +102,53 @@ def _to_zero_positive(x, s: int):
 
 
 def _round_negative(x, k: int, mode: str):
-    """Round to a multiple of 10**k on |x| with remainder arithmetic, then restore the sign.
+    """Round to a multiple of 10**k, dispatched on the operand dtype (schema-time, no data).
 
-    dtype preserving (int, float, Decimal) and safe across the whole integer domain:
-    ``abs`` of an integer dtype's minimum wraps to a negative value, so that magnitude is
-    rebuilt as ``-(a + 1) + 1`` (floats never satisfy ``a < 0``). A result that does not fit
-    the integer dtype is the documented unrepresentable case (engine overflow). ``k >= 19``
-    uses a float ``p`` (an int64 literal cannot hold it; ints round to 0 there). Non-finite
-    input is returned unchanged.
+    Integers are computed exactly in Int128 (no narrow-type wrap, no ``abs(MIN)`` wrap, unsigned
+    dtypes have no unary minus) and cast back to the input dtype; a result that does not fit it
+    raises (the documented unrepresentable case). Floats and Decimals use remainder arithmetic on
+    |x|; non-matching operands are replaced by zero before arithmetic and every branch is cast
+    to the operand dtype, so no branch changes the result type.
     """
+    dt = pl.dtype_of(x)
+    is_int = dt.matches(pl.selectors.integer())
+    as_int = _round_negative_int(pl.when(is_int).then(x).otherwise(pl.lit(0)).cast(pl.Int128), k, mode)
+    as_other = _round_negative_float(x, k, mode)
+    return pl.when(is_int).then(as_int.cast(dt)).otherwise(as_other.cast(dt, strict=False))
+
+
+def _round_negative_int(xi, k: int, mode: str):
+    if k > 37:  # 10**k no longer fits Int128 (and exceeds every integer dtype): rounds to zero
+        return xi * 0
+    p = pl.lit(10**k, dtype=pl.Int128)
+    a = xi.abs()
+    r = a % p
+    base = a - r
+    twice = r * 2
+    if mode == "half_to_even":
+        up = (twice > p) | ((twice == p) & ((base % (p * 2)) != 0))
+    elif mode == "half_away_from_zero":
+        up = twice >= p
+    else:
+        up = twice < 0
+    m = base + pl.when(up).then(p).otherwise(pl.lit(0, dtype=pl.Int128))
+    return pl.when(xi < 0).then(m * -1).otherwise(m)
+
+
+def _round_negative_float(x, k: int, mode: str):
+    """Floats and Decimals; ``k >= 19`` uses a float ``p``. Non-finite input is unchanged."""
     p = 10**k if k < 19 else float(10**k)
     a = x.abs()
-    wrapped = a < 0
-    b = pl.when(wrapped).then(-(a + 1)).otherwise(a)
-    e = pl.when(wrapped).then(pl.lit(1)).otherwise(pl.lit(0))
-    r0 = b % p
-    r = r0 + e
-    base = b - r0
+    r = a % p
+    base = a - r
     twice = r * 2
     tie = twice == p
     if mode == "half_to_even":
         up = (twice > p) | (tie & ((base % (2 * p)) != 0))
     elif mode == "half_away_from_zero":
         up = (twice > p) | tie
-    else:  # to_zero: never round up (always-false mask built from the operand)
+    else:
         up = twice < 0
     m = base + pl.when(up).then(pl.lit(p)).otherwise(pl.lit(0))
-    out = pl.when(x < 0).then(-m).otherwise(m)
+    out = pl.when(x < 0).then(m * -1).otherwise(m)
     return pl.when((x - x) == 0).then(out).otherwise(x)

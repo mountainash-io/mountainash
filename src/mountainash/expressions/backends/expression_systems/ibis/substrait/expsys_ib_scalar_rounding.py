@@ -19,14 +19,6 @@ if TYPE_CHECKING:
     from mountainash.core.types import IbisNumericExpr
 
 
-@ibis.udf.scalar.builtin(name="round_even")
-def _duckdb_round_even(x: float, digits: int) -> float: ...
-
-
-@ibis.udf.scalar.builtin(name="round")
-def _duckdb_round_away(x: float, digits: int) -> float: ...
-
-
 class SubstraitIbisScalarRoundingExpressionSystem(IbisBaseExpressionSystem, SubstraitScalarRoundingExpressionSystemProtocol["IbisNumericExpr"]):
     """Ibis implementation of ScalarRoundingExpressionProtocol.
 
@@ -68,17 +60,10 @@ class SubstraitIbisScalarRoundingExpressionSystem(IbisBaseExpressionSystem, Subs
             return x if s >= 0 else _round_int_negative(x, -s, mode)
         if dtype.is_decimal():
             return _round_decimal(x, s, mode)
-        if s >= 0 and self.dialect == "ibis-duckdb" and mode != "to_zero":
-            fn = _duckdb_round_even if mode == "half_to_even" else _duckdb_round_away
-            # DuckDB's round/round_even lose the tie at |x * 10**s| near 1e15 (999999999999998.5
-            # rounds to ...999); beyond 2**46 the exact arithmetic form takes over.
-            native = fn(x, s).cast(dtype)
-            return ibis.ifelse((x * 10**s).abs() < _NATIVE_LIMIT, native, _round_float_positive(x, s, mode))
         return _round_float_negative(x, -s, mode) if s < 0 else _round_float_positive(x, s, mode)
 
 
 _EXACT = 2**52
-_NATIVE_LIMIT = 2**46
 
 
 def _round_float_positive(x, s, mode):
@@ -118,12 +103,13 @@ def _round_int_negative(x, k, mode):
     t = x.type()
     if k >= 19:
         return x - x
+    x = x.cast("int64")                       # widen: narrow and unsigned ints must not wrap
     p = 10**k
-    q0 = (x / p).floor().cast(t)
+    q0 = (x / p).floor().cast("int64")
     m = int(9.3e18 / p * 2.4e-16) + 2
     q1 = ibis.ifelse(x >= 0, q0 - m, q0 + m)
     r1 = x - q1 * p
-    corr = (r1 / p).floor().cast(t)
+    corr = (r1 / p).floor().cast("int64")
     r2 = r1 - corr * p
     q = q1 + corr - ibis.ifelse(r2 < 0, 1, 0) + ibis.ifelse(r2 >= p, 1, 0)
     r = r2 + ibis.ifelse(r2 < 0, p, 0) - ibis.ifelse(r2 >= p, p, 0)

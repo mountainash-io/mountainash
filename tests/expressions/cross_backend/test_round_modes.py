@@ -21,9 +21,6 @@ NARWHALS_ROUTES = {n for n, s in REGISTRY.items() if s.family == "narwhals" or n
 PANDAS_ROUTES = {"pandas", "narwhals-pandas"}
 NARWHALS_REFUSED_MODES = {"half_away_from_zero", "to_zero"}
 
-# Routes whose behaviour this branch has fixed and pinned; each backend task extends it.
-ROUTES_COVERED: tuple[str, ...] = tuple(ALL_BACKENDS)
-ROUTES = [r for r in ALL_BACKENDS if r in ROUTES_COVERED]
 
 
 def oracle_round(x, s, mode="half_to_even"):
@@ -111,7 +108,14 @@ PYARROW_OVERFLOW_REASON = (
     "NW-MATH-11: pyarrow rounding multiplies by 10**s and raises ArrowInvalid on overflow "
     "(round(1e307, 2)); extreme edge, raises rather than returning a wrong value"
 )
-PYARROW_RANGE_REASON = "pyarrow cannot round int64 to >= 19 negative digits (ArrowInvalid; pre-existing)"
+PYARROW_RANGE_REASON = "pyarrow cannot round an integer type to more negative digits than its range holds (ArrowInvalid; pre-existing)"
+NARWHALS_POLARS = {"narwhals-polars", "narwhals-lazy"}
+NARWHALS_WIDEN_REASON = (
+    "Narwhals cannot see the operand dtype: a 10**k literal beyond the integer range widens the "
+    "result dtype (values are exact); Polars/Ibis keep the dtype"
+)
+SQLITE_UNTYPED = {"uint8", "uint16", "uint64"}
+SQLITE_UNSIGNED_REASON = "ibis-sqlite cannot type unsigned integer columns (UnknownColumn); engine/ingest limit, not rounding"
 NUMPY_PANDAS_REASON = "pandas Series.round on numpy int64 is float-based: inexact above 2**53 (pre-existing)"
 
 
@@ -119,12 +123,16 @@ def _product_overflows(data, s):
     return any(isinstance(x, float) and math.isfinite(x) and math.isinf(x * 10**s) for x in data)
 
 
-def known_failure(route, *, mode=None, s=0, data=(), typed=True):
+def known_failure(route, *, mode=None, s=0, data=(), typed=True, int_max=None, dtype=None):
     """Strict xfail for the declared, pre-existing engine limits; everything else must pass."""
     default_mode = mode in (None, "half_to_even")
     if route in NARWHALS_ROUTES and mode in NARWHALS_REFUSED_MODES:
         return expect_call_failure(reason=NARWHALS_REASON, errors=(BackendCapabilityError,))
-    if s <= -19 and route in PANDAS_ROUTES | {"narwhals-pyarrow"} and typed:
+    if route in NARWHALS_POLARS and int_max is not None and s < 0 and 10 ** (-s) > int_max:
+        return expect_call_failure(reason=NARWHALS_WIDEN_REASON, errors=(AssertionError,))
+    if route == "ibis-sqlite" and dtype in SQLITE_UNTYPED:
+        return expect_call_failure(reason=SQLITE_UNSIGNED_REASON, errors=(AttributeError, TypeError))
+    if s < 0 and 10 ** (-s) > (int_max or INT64_MAX) and route in PANDAS_ROUTES | {"narwhals-pyarrow"} and typed:
         return expect_call_failure(reason=PYARROW_RANGE_REASON, errors=(pa.lib.ArrowInvalid,))
     if route in PANDAS_ROUTES | {"narwhals-pyarrow"} and typed and s > 0 and _product_overflows(data, s):
         return expect_call_failure(reason=PYARROW_OVERFLOW_REASON, errors=(pa.lib.ArrowInvalid,))
@@ -135,10 +143,6 @@ def known_failure(route, *, mode=None, s=0, data=(), typed=True):
     ):
         return expect_call_failure(reason=NUMPY_PANDAS_REASON, errors=(AssertionError,))
     return expect_call_failure(when=False, reason="", errors=())
-
-
-def test_every_route_is_covered():
-    assert set(ROUTES_COVERED) == set(ALL_BACKENDS)
 
 
 def test_oracle_agrees_with_polars_reference():
@@ -165,7 +169,7 @@ def _extreme(s, mode):
 
 
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("route", ALL_BACKENDS)
 class TestDefaultIsHalfToEven:
     @pytest.mark.parametrize("s", [0, 1, 2])
     @pytest.mark.parametrize("data", [TIES, NEAR, HUGE, NONFINITE], ids=["ties", "near", "huge", "nonfinite"])
@@ -219,7 +223,7 @@ class TestDefaultIsHalfToEven:
 
 
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("route", ALL_BACKENDS)
 @pytest.mark.parametrize("mode", DECIMAL_ROUNDING_MODES)
 class TestExplicitMode:
     @pytest.mark.parametrize("s", [0, 1, 2])
@@ -265,7 +269,7 @@ class TestExplicitMode:
 
 
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", [r for r in ROUTES if r != "ibis-sqlite"])  # sqlite has no DECIMAL (declared refusal covered in test_arithmetic_essentials)
+@pytest.mark.parametrize("backend_name", [r for r in ALL_BACKENDS if r != "ibis-sqlite"])  # sqlite has no DECIMAL (declared refusal covered in test_arithmetic_essentials)
 @pytest.mark.parametrize("s", [3, 2, 0, -1, -2])
 @pytest.mark.parametrize("mode", [None, *DECIMAL_ROUNDING_MODES])
 @pytest.mark.parametrize("scale", [(12, 3), (38, 3)], ids=["dec12", "dec38"])
@@ -296,7 +300,7 @@ LARGE_FLOAT_REASON = (
 
 
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("route", ALL_BACKENDS)
 def test_large_float_negative_decimals(route):
     """Pins the accepted divergence: round(5.4340135638844944e23, -1) is exact on every route but
     the Polars engine, whose float remainder is inexact at this magnitude (one ulp)."""
@@ -307,3 +311,59 @@ def test_large_float_negative_decimals(route):
     ):
         actual, _ = run(route, data, ma.col("v").round(-1))
         same(actual, expected, route=route)
+
+
+def _narrow_cases():
+    out = []
+    for name, (at, lo, hi) in {
+        "int8": (pa.int8(), -(2**7), 2**7 - 1), "int16": (pa.int16(), -(2**15), 2**15 - 1),
+        "int32": (pa.int32(), -(2**31), 2**31 - 1), "uint8": (pa.uint8(), 0, 2**8 - 1),
+        "uint16": (pa.uint16(), 0, 2**16 - 1), "uint32": (pa.uint32(), 0, 2**32 - 1),
+        "uint64": (pa.uint64(), 0, 2**63 - 1),
+    }.items():
+        base = [65, -65, 15, 25, -25, 35, 5, 0, 1, 127, -128, lo, hi, hi - 1, lo + 1]
+        out.append(pytest.param(at, lo, hi, sorted({v for v in base if lo <= v <= hi}), id=name))
+    return out
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("route", ALL_BACKENDS)
+@pytest.mark.parametrize("arrow_type,lo,hi,base", _narrow_cases())
+@pytest.mark.parametrize("mode", [None, *DECIMAL_ROUNDING_MODES])
+@pytest.mark.parametrize("s", [-1, -2, -3, 0, 1])
+def test_narrow_and_unsigned_integers(route, arrow_type, lo, hi, base, mode, s):
+    """Narrow/unsigned ints: intermediates must not wrap; the input dtype is kept where the
+    correctly rounded result is representable (others are the documented overflow case)."""
+    data = [v for v in base if lo <= oracle_round(v, s, mode or "half_to_even") <= hi]
+    expr = ma.col("v").round(s) if mode is None else ma.col("v").round(s, mode=mode)
+    with known_failure(route, mode=mode, s=s, data=data, int_max=hi, dtype=str(arrow_type)):
+        actual, dtype = run(route, data, expr, arrow_type)
+        assert actual == [oracle_round(v, s, mode or "half_to_even") for v in data]
+        if route == "ibis-sqlite":  # SQLite has one integer storage class: width is not carried
+            assert dtype.is_integer()
+        else:
+            assert dtype == pl.from_arrow(pa.array([], type=arrow_type)).dtype
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("route", ALL_BACKENDS)
+@pytest.mark.parametrize("mode", [None, *DECIMAL_ROUNDING_MODES])
+@pytest.mark.parametrize("s", [1, 2, 3])
+def test_float_near_tie_sweep(route, mode, s):
+    """Every x.xx5-style decimal tie judged on the IEEE product, not the engine's own tie rule."""
+    data = [k / 200 for k in range(-400, 400)] + [4.85, 4.65, 0.285, 1.005, 2.675, 1.15]
+    expr = ma.col("v").round(s) if mode is None else ma.col("v").round(s, mode=mode)
+    with known_failure(route, mode=mode, s=s, data=data):
+        actual, _ = run(route, data, expr)
+        same(actual, [oracle_round(x, s, mode or "half_to_even") for x in data], route=route)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend", ["polars", "polars-lazy"])
+@pytest.mark.parametrize("rows", [3, 0])
+def test_literal_round_keeps_relation_cardinality(backend, rows):
+    """A projection of only a literal still has one row per input row (project broadcast)."""
+    df = pl.DataFrame({"a": pl.Series(list(range(rows)), dtype=pl.Int64)})
+    source = df.lazy() if backend == "polars-lazy" else df
+    out = ma.relation(source).select(ma.lit(1.239).round(2, mode="to_zero").alias("r")).to_polars()
+    assert out.height == rows

@@ -13,6 +13,7 @@
 
 ### Known divergences (declared, strict-xfail pinned; NW-MATH-11)
 - Narwhals-on-PyArrow rounds float and Decimal ties half away from zero (`round(0)` of `2.5` is `3.0`) and for negative `decimals`: Narwhals' PyArrow `Expr.round` has no mode (narwhals#3698) and no dtype-free Narwhals expression can correct it. It, and PyArrow-backed pandas, raise `ArrowInvalid` when `x * 10**decimals` overflows (`round(1e307, 2)`); both PyArrow routes cannot round int64 to 19 or more negative digits; numpy-backed pandas rounds large int64 through float.
+- Narwhals-on-Polars `round(-k)` on an integer column keeps exact values but widens the dtype when `10**k` exceeds the integer range (Int8 `round(-3)` returns Int16): Narwhals cannot see the operand dtype. Polars and Ibis keep the dtype.
 - Floats of magnitude 2**52 or more with negative `decimals` can be one ulp inexact on Polars-engine routes (`round(5.4340135638844944e23, -1)`), pinned by `test_large_float_negative_decimals`.
 
 ## Unreleased — 2026-12-10 (captured-source reuse, backlog 435)
