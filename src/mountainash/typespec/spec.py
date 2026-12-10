@@ -193,6 +193,26 @@ def _canonical_of(definition: "FieldDefinition") -> Any:
     return _resolve_broad_field_canonical(definition) or SchemaTypeStatus.UNKNOWN
 
 
+def declared_conversion_target(definition: "FieldDefinition") -> Any:
+    """The canonical type a field declares through ``dtype`` or ``backend_type`` (native types decoded), else None.
+
+    A native type string is target-specific, so it is accepted when any target reads it as decimal/integer.
+    """
+    declared = definition.dtype if definition.dtype is not None else definition.backend_type
+    if isinstance(declared, NativeDtype):
+        return registry.from_native(declared.value, target=declared.target)
+    if isinstance(declared, str):
+        decoded = None
+        for candidate in TypeTarget:
+            native = registry.parse_type_string(declared, candidate)
+            if native is not None:
+                decoded = registry.from_native(native, target=candidate)
+                if isinstance(decoded, DecimalDtype) or decoded in INTEGER_DTYPES:
+                    break
+        return decoded
+    return declared
+
+
 @dataclass(frozen=True, kw_only=True)
 class FieldDefinition:
     """An immutable, unnamed field declaration (Frictionless Table Schema compliant).
@@ -323,19 +343,7 @@ class FieldDefinition:
             integer_target = self.type is UniversalType.INTEGER or (
                 isinstance(self.dtype, MountainashDtype) and self.dtype in INTEGER_DTYPES
             )
-            declared = self.dtype if self.dtype is not None else self.backend_type
-            if isinstance(declared, NativeDtype):
-                declared = registry.from_native(declared.value, target=declared.target)
-            elif isinstance(declared, str):
-                # A native type string is target-specific: accept it if any target reads it as decimal/integer.
-                decoded = None
-                for candidate in TypeTarget:
-                    native = registry.parse_type_string(declared, candidate)
-                    if native is not None:
-                        decoded = registry.from_native(native, target=candidate)
-                        if isinstance(decoded, DecimalDtype) or decoded in INTEGER_DTYPES:
-                            break
-                declared = decoded
+            declared = declared_conversion_target(self)
             if not (isinstance(declared, DecimalDtype) or integer_target or declared in INTEGER_DTYPES):
                 raise InvalidDtypeDeclaration(None, "rounding requires a DecimalDtype or an integer field")
             if not isinstance(self.rounding, str) or self.rounding not in CONFORM_ROUNDING_POLICIES:

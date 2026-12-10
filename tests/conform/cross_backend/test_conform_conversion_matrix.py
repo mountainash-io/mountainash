@@ -968,3 +968,84 @@ def test_text_to_decimal_above_precision_16_is_a_declared_refusal(backend_name):
 
     with pytest.raises(InvalidOptionValueError):
         conformed(backend_name, ["12.345"], _decimal_field(38, 2))
+
+
+# ---------------------------------------------------------------------------
+# Decimal rescale overflow, nested native decimals, decimal children on Narwhals (PR 484 round 3)
+# ---------------------------------------------------------------------------
+
+NINES = "9" * 35
+BAND_CASES = [  # (source text at scale 3, {mode: expected at scale 2}) for a (38, 3) source near its maximum
+    (NINES + ".995", {"half_to_even": D("1E+35"), "half_away_from_zero": D("1E+35"), "to_zero": D(NINES + ".99")}),
+    (NINES + ".996", {"half_to_even": D("1E+35"), "half_away_from_zero": D("1E+35"), "to_zero": D(NINES + ".99")}),
+    (NINES + ".994", {"half_to_even": D(NINES + ".99"), "half_away_from_zero": D(NINES + ".99"), "to_zero": D(NINES + ".99")}),
+]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", DECIMAL_ROUTES)
+@pytest.mark.parametrize("mode", ["half_to_even", "half_away_from_zero", "to_zero"])
+@pytest.mark.parametrize("text,expected", BAND_CASES)
+@pytest.mark.parametrize("negative", [False, True])
+def test_rescale_of_a_38_digit_decimal_near_its_maximum(backend_name, mode, text, expected, negative):
+    sign = "-" if negative else ""
+    value = D(sign + text)
+    want = D(sign + str(expected[mode])) if negative else expected[mode]
+    out = conformed(backend_name, [value], _decimal_field(38, 2), typed=pa.decimal128(38, 3), schema_rounding=mode)
+    assert out == [want]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "ibis-duckdb", "pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow"])
+def test_rescale_carry_out_of_the_source_precision_converts(backend_name):
+    values = [D("999.995"), D("-999.995")]
+    out = conformed(backend_name, values, _decimal_field(6, 2), typed=pa.decimal128(6, 3))
+    assert out == [D("1000.00"), D("-1000.00")]
+
+
+NATIVE_DECIMAL_CHILD = {
+    "polars": __import__("polars").Decimal(10, 2),
+    "polars-lazy": __import__("polars").Decimal(10, 2),
+    "ibis-duckdb": "decimal(10,2)",
+}
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", list(NATIVE_DECIMAL_CHILD))
+@pytest.mark.parametrize("container", ["struct", "list"])
+def test_nested_native_decimal_children_follow_the_policy(backend_name, container):
+    native = NATIVE_DECIMAL_CHILD[backend_name]
+
+    def build(rounding):
+        child = FieldDefinition(type=UniversalType.NUMBER, backend_type=native, rounding=rounding)
+        if container == "struct":
+            return FieldDefinition(type=UniversalType.OBJECT, fields={"d": child})
+        return FieldDefinition(type=UniversalType.ARRAY, element=child)
+
+    typ = pa.struct([("d", pa.decimal128(10, 3))]) if container == "struct" else pa.list_(pa.decimal128(10, 3))
+    wrap = (lambda v: {"d": v}) if container == "struct" else (lambda v: [v])
+    rows = [wrap(D("1.235")), wrap(D("2.345"))]
+    assert conformed(backend_name, rows, build(None), typed=typ) == [wrap(D("1.24")), wrap(D("2.34"))]
+    assert conformed(backend_name, rows, build("half_away_from_zero"), typed=typ) == [wrap(D("1.24")), wrap(D("2.35"))]
+    with pytest.raises(DecimalConversionRequiredError):
+        conformed(backend_name, rows, build("error"), typed=typ)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow"])
+@pytest.mark.parametrize("kind", ["list", "struct"])
+def test_decimal_children_on_narwhals_follow_the_policy_or_refuse(backend_name, kind):
+    """The owner's Narwhals divergence covers float->integer only: Decimal children are never silently cast."""
+    build, typ, wrap = NESTED_DECIMALS[kind]
+    rows = [wrap(D("1.235")), wrap(D("2.345"))]
+    with pytest.raises(DecimalConversionRequiredError):
+        conformed(backend_name, rows, build(None), typed=typ, schema_rounding="error")
+    refused = kind == "list" or backend_name in {"pandas", "narwhals-pandas"}
+    if refused:
+        with pytest.raises(BackendCapabilityError):
+            conformed(backend_name, rows, build(None), typed=typ)
+        return
+    with expect_call_failure(
+        when=backend_name == "narwhals-pyarrow", reason=PYARROW_TIE, errors=(AssertionError,),
+    ):
+        assert conformed(backend_name, rows, build(None), typed=typ) == [wrap(D("1.24")), wrap(D("2.34"))]

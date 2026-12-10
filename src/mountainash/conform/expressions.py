@@ -31,6 +31,7 @@ from mountainash.conform.structured_transport import (
 )
 from mountainash.core.constants import DEFAULT_CONFORM_ROUNDING, ROUNDING_POLICY_ERROR
 from mountainash.core.dtypes import INTEGER_BOUNDS, INTEGER_DTYPES
+from mountainash.typespec.spec import declared_conversion_target
 from mountainash.typespec._fingerprint import declaration_fingerprint, freeze_table_schema
 from mountainash.typespec.source_shape import SourceShape
 
@@ -908,7 +909,7 @@ def _decoded(target: Any) -> Any:
     return registry.from_native(target.value, target=target.target) if isinstance(target, NativeDtype) else target
 
 
-def _lossy_reaches(target: Any, shape: SourceShape | None) -> bool:
+def _lossy_reaches(target: Any, shape: SourceShape | None, *, integers: bool = True) -> bool:
     """Whether a conversion that can lose fractional digits sits in a (possibly nested) dtype target.
 
     A float source under an integer member, or a float/other-scale decimal source under a decimal member.
@@ -919,7 +920,7 @@ def _lossy_reaches(target: Any, shape: SourceShape | None) -> bool:
         return False
     target = _decoded(target)
     if _integer_target(target) is not None:
-        return shape.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+        return integers and shape.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
     if isinstance(target, DecimalDtype):
         return shape.decimal != target and (
             shape.decimal is not None or shape.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
@@ -929,14 +930,16 @@ def _lossy_reaches(target: Any, shape: SourceShape | None) -> bool:
         if isinstance(target, ArrayDtype) and isinstance(target.dimensions, tuple):
             for _ in target.dimensions[1:]:
                 leaf = leaf.item_shape if leaf is not None else None
-        return _lossy_reaches(target.element, leaf)
+        return _lossy_reaches(target.element, leaf, integers=integers)
     if isinstance(target, StructDtype) and isinstance(target.fields, tuple):
         members = dict(shape.struct_fields)
-        return any(_lossy_reaches(member, members.get(name)) for name, member in target.fields)
+        return any(_lossy_reaches(member, members.get(name), integers=integers) for name, member in target.fields)
     return False
 
 
-def _derived_integer_children(fld: "FieldDefinition", target: Any, shape: SourceShape) -> tuple[Any, Any, bool]:
+def _derived_integer_children(
+    fld: "FieldDefinition", target: Any, shape: SourceShape, *, integers: bool,
+) -> tuple[Any, Any, bool]:
     """``(element, fields, derived)``: the child declarations, completed from a dtype-only target.
 
     ``FieldDefinition(dtype=ListDtype(I64))`` declares integer elements without a child field; the
@@ -949,14 +952,14 @@ def _derived_integer_children(fld: "FieldDefinition", target: Any, shape: Source
 
     target = _decoded(target)
     if fld.type is UniversalType.ARRAY and fld.element is None and isinstance(target, (ListDtype, ArrayDtype)):
-        if _lossy_reaches(target, shape):
+        if _lossy_reaches(target, shape, integers=integers):
             return FieldDefinition(dtype=target.element), fld.fields, True
     if fld.type is UniversalType.OBJECT and fld.fields is None and isinstance(target, StructDtype) and isinstance(target.fields, tuple):
         members = dict(shape.struct_fields)
         derived = {
             name: FieldDefinition(dtype=member)
             for name, member in target.fields
-            if _lossy_reaches(member, members.get(name))
+            if _lossy_reaches(member, members.get(name), integers=integers)
         }
         if derived:
             return fld.element, derived, True
@@ -1009,6 +1012,49 @@ def _lower_float_to_integer(
     return base.cast(effective_type, failure_behavior=failure)
 
 
+def _rescale_decimal(expr: Any, source: Any, target: Any, rounding: str, failure: Any) -> Any:
+    """Native decimal rescale ``source -> target`` by ``rounding``, exact up to precision 38.
+
+    Rounding carries one digit past the source's integer width, so a source below precision 38 is widened
+    by one digit first. A 38-digit source has no wider type: the values within half a target unit of its
+    maximum (the only ones whose carry would overflow) take their exact result directly instead.
+    """
+    import mountainash as ma
+
+    from mountainash.core.dtypes import DecimalDtype
+    from mountainash.expressions.core.expression_nodes import CastNode
+
+    def cast(value, dtype):
+        return value.create(CastNode(input=value._node, target_type=dtype, failure_behavior=failure.value))
+
+    source_type = DecimalDtype(source.precision, source.scale)
+    if target.scale >= source.scale:
+        return cast(expr, target)
+    if source.precision < 38:
+        return cast(cast(expr, DecimalDtype(source.precision + 1, source.scale)).round(target.scale, mode=rounding), target)
+    digits = 38 - source.scale  # integer digits of the source's range
+    scale = target.scale
+    fraction = "9" * scale
+    threshold = f"{10 ** digits - 1}.{fraction}5"
+    if rounding != "to_zero":
+        carried = str(10 ** digits)
+    else:
+        carried = f"{10 ** digits - 1}.{fraction}" if scale else str(10 ** digits - 1)
+
+    def literal(text: str, dtype: Any) -> Any:
+        # Through text: a large Decimal literal can compile as a float on some engines.
+        return cast(ma.lit(text), dtype)
+
+    upper = expr.ge(literal(threshold, source_type))
+    lower = expr.le(literal(f"-{threshold}", source_type))
+    guarded = ma.when(upper | lower).then(literal("0", source_type)).otherwise(expr)
+    ordinary = cast(guarded.round(scale, mode=rounding), target)
+    near_maximum = ma.when(upper).then(literal(carried, target)).otherwise(
+        ma.when(lower).then(literal(f"-{carried}", target)).otherwise(ordinary)
+    )
+    return near_maximum
+
+
 def _lower_decimal(
     expr: Any, *, output_name: str, target: Any, shape: SourceShape, rounding: str, failure: Any,
 ) -> Any:
@@ -1027,8 +1073,7 @@ def _lower_decimal(
             output_name, target, shape.detailed_dtype or shape.canonical_type or "an unknown type"
         )
     if shape.decimal is not None:
-        rescaled = expr.round(target.scale, mode=rounding)
-        return rescaled.create(CastNode(input=rescaled._node, target_type=target, failure_behavior=failure.value))
+        return _rescale_decimal(expr, shape.decimal, target, rounding, failure)
     return expr.cast(target, rounding=rounding, failure_behavior=failure)
 
 
@@ -1080,8 +1125,8 @@ def _lower_field_value(
     shape = source_shape or SourceShape(None)
     canonical = shape.canonical_type
     element_decl, fields_decl, derived_children = (
-        _derived_integer_children(fld, effective_type, shape)
-        if nested_float_check and type_action != "evolve"
+        _derived_integer_children(fld, effective_type, shape, integers=nested_float_check)
+        if type_action != "evolve"
         else (fld.element, fld.fields, False)
     )
     null_container_target = None
@@ -1355,18 +1400,20 @@ def _lower_field_value(
                 or source.canonical_type in {None, MountainashDtype.STRING, MountainashDtype.STRUCT}
             )
         )
-        float_to_integer = nested_float_check and (
-            (child.type is UniversalType.INTEGER or (
-                isinstance(child.dtype, MountainashDtype) and child.dtype in INTEGER_DTYPES
-            ))
-            and source is not None
-            and source.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
-            or (child.dtype is not None and child.element is None and child.fields is None
-                and _lossy_reaches(child.dtype, source))
+        target = declared_conversion_target(child)
+        float_source = source is not None and source.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+        # The Narwhals container-cast divergence covers float -> integer only: Decimal children always follow the policy.
+        float_to_integer = nested_float_check and float_source and (
+            child.type is UniversalType.INTEGER or target in INTEGER_DTYPES
+        )
+        lossy_dtype = (
+            target is not None and child.element is None and child.fields is None
+            and _lossy_reaches(target, source, integers=nested_float_check)
         )
         return bool(
             semantic_text
             or float_to_integer
+            or lossy_dtype
             or child.format not in (None, "default")
             or child.null_fill is not None
             or child.missing_values is not None
