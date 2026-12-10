@@ -131,22 +131,13 @@ schema = ma.table_schema({"name": "string", "age": "integer"})
 result = ma.relation({"name": ["Ada"], "age": ["37"]}).conform(schema).collect()
 ```
 
-Conversions are uniform across routes or declared. A float declared `integer` is a scale-0 rescale: a value
-with a fractional part raises `FractionalIntegerConversionError` unless the field declares
-`rounding` (`half_to_even`, `half_away_from_zero` or `to_zero`); whole values and nulls convert. Boolean
+Conversions are uniform across routes or declared. A float declared `integer`, or a Decimal whose scale shrinks, is
+rounded: `FieldDefinition.rounding` (`half_to_even`, `half_away_from_zero`, `to_zero`) per field, or
+`TableSchema.rounding` schema-wide, with `half_to_even` as the built-in default; `"error"` fails instead
+(`FractionalIntegerConversionError` / `DecimalConversionRequiredError`). Boolean
 becomes the text `true`/`false`, and a value outside a Boolean field's `true_values`/`false_values` raises
 `InvalidBooleanValueError`. Where a backend cannot convert (for example SQLite default-format datetimes) the
 refusal is a typed `BackendCapabilityError`.
-
-Python ingress builds Arrow, column by column. Source dtypes resolve per column: explicit
-`source_table_schema`, then dataclass/Pydantic scalar annotations, then inference from **every**
-value (there is no sampling window). Unrefined `ANY` leaves the next source of evidence in control.
-Declared nullable columns retain their types even when all values are null or the first non-null
-value is late. Construction only represents values: it never rounds, stringifies, parses or guesses,
-and a value it cannot hold exactly (`[1, "002"]`, `[True, 1]`, a fractional float declared integer)
-raises `PydataConstructionError`; lenient conversion is a `conform` rule. Python objects Arrow cannot
-represent (UUID, `Path`, `Enum`, arbitrary objects, timezone-aware `time`) stay as the original objects
-in a Polars `Object` column, and such a result is Polars-only.
 
 `table_schema` describes a conversion target, not the source representation:
 

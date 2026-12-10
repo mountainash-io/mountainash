@@ -71,7 +71,7 @@ def test_projected_decimal_conform_still_enforces_concrete_conversion(decimal_pr
 
     source_dtype = ma.DecimalDtype(precision=4, scale=2)
     target = ma.DecimalDtype(precision=3, scale=1)
-    spec = TableSchema(fields={"value": FieldDefinition(type=U.NUMBER, dtype=target)})
+    spec = TableSchema(fields={"value": FieldDefinition(type=U.NUMBER, dtype=target)}, rounding="error")
     with pytest.raises(DecimalConversionRequiredError):
         _ = decimal_projection_source.conform(spec).schema
     projected = decimal_projection_source.select(
@@ -87,7 +87,7 @@ def test_decimal_conform_terminal_unknown_requires_rounding():
     from mountainash.conform.errors import DecimalConversionRequiredError
     from mountainash.conform.expressions import resolve_conform_output
 
-    spec = TableSchema(fields={"value": FieldDefinition(type=U.NUMBER, dtype=ma.DecimalDtype(4, 2))})
+    spec = TableSchema(fields={"value": FieldDefinition(type=U.NUMBER, dtype=ma.DecimalDtype(4, 2))}, rounding="error")
     with pytest.raises(DecimalConversionRequiredError):
         resolve_conform_output(
             spec, available_columns=["value"],

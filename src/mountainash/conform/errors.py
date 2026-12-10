@@ -166,7 +166,7 @@ class ConformTransformError(ConformError):
 
 
 class DecimalConversionRequiredError(ConformError):
-    """Decimal conversion requires an explicit FieldDefinition rounding instruction."""
+    """A Decimal conversion lost digits while the effective rounding policy is 'error'."""
 
     def __init__(self, field_name: str, declared: Any, actual: Any) -> None:
         self.field_name = field_name
@@ -174,14 +174,14 @@ class DecimalConversionRequiredError(ConformError):
         self.actual = actual
         super().__init__(
             f"field {field_name!r} is declared {declared} but actual column is {actual}; "
-            f"declare FieldDefinition.rounding or convert first with "
+            f"its rounding policy is 'error'; declare a rounding mode (FieldDefinition.rounding or TableSchema.rounding) or convert first with "
             f".cast(DecimalDtype(precision={declared.precision}, "
             f"scale={declared.scale}), rounding=...)"
         )
 
 
 class FractionalIntegerConversionError(ConformError):
-    """A float value with a fractional part was converted to an integer field with no rounding declared."""
+    """A float value with a fractional part was converted to an integer field whose rounding policy is "error"."""
 
     def __init__(self, field_name: str, target: Any) -> None:
         from mountainash.core.constants import DECIMAL_ROUNDING_MODES
@@ -189,8 +189,8 @@ class FractionalIntegerConversionError(ConformError):
         self.field_name = field_name
         self.target = target
         super().__init__(
-            f"field {field_name!r} is declared {target} but a value has a fractional part; "
-            f"declare FieldDefinition.rounding (one of {', '.join(DECIMAL_ROUNDING_MODES)}) to convert"
+            f"field {field_name!r} is declared {target} but a value has a fractional part and its rounding "
+            f"policy is 'error'; use a rounding mode (one of {', '.join(DECIMAL_ROUNDING_MODES)}) to convert"
         )
 
 

@@ -6,6 +6,12 @@ from dataclasses import dataclass
 
 DECIMAL_ROUNDING_MODES = ("half_to_even", "half_away_from_zero", "to_zero")
 
+# Conform policy for conversions that lose fractional digits (float -> integer, Decimal scale reduction):
+# a rounding mode, or "error" to fail. Field > schema-wide (TableSchema.rounding) > built-in default.
+ROUNDING_POLICY_ERROR = "error"
+CONFORM_ROUNDING_POLICIES = (*DECIMAL_ROUNDING_MODES, ROUNDING_POLICY_ERROR)
+DEFAULT_CONFORM_ROUNDING = "half_to_even"
+
 # Engine-visible sentinel that makes an invalid boolean token fail the native cast.
 INVALID_BOOLEAN_SENTINEL = "__invalid_boolean_token__"
 

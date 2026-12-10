@@ -18,7 +18,7 @@ from copy import deepcopy
 from dataclasses import InitVar, dataclass, field, fields as dataclass_fields, replace
 from typing import Any, Dict, List, Optional, Union
 
-from mountainash.core.constants import DECIMAL_ROUNDING_MODES
+from mountainash.core.constants import CONFORM_ROUNDING_POLICIES
 from mountainash.core.dtypes import (
     ArrayDtype, DecimalDtype, DurationDtype, ListDtype, MountainashDtype,
     INTEGER_DTYPES, NativeDtype, PortableDtype, SchemaTypeStatus, StructDtype, TimeDtype,
@@ -325,7 +325,7 @@ class FieldDefinition:
             )
             if not (isinstance(self.dtype, DecimalDtype) or integer_target):
                 raise InvalidDtypeDeclaration(None, "rounding requires a DecimalDtype or an integer field")
-            if not isinstance(self.rounding, str) or self.rounding not in DECIMAL_ROUNDING_MODES:
+            if not isinstance(self.rounding, str) or self.rounding not in CONFORM_ROUNDING_POLICIES:
                 raise InvalidDtypeDeclaration(None, "invalid decimal rounding mode", self.rounding)
 
     def _declare_composition(self, set_: Any) -> None:
@@ -446,6 +446,8 @@ class TableSchema:
 
     contract: Optional[Dict[str, str]] = None  # item 48: reconciliation contract, layered
                                                 # under conform(contract=...) overrides
+    rounding: Optional[str] = None  # schema-wide default for conversions that lose fractional digits
+                                    # (field rounding > this > half_to_even); a mode or "error"
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name == "schema_url" and getattr(self, "_schema_url_frozen", False):
@@ -477,6 +479,10 @@ class TableSchema:
         # `from_preset=False` on any non-None contract) — normalise to None.
         if self.contract is not None and len(self.contract) == 0:
             self.contract = None
+        if self.rounding is not None and (
+            not isinstance(self.rounding, str) or self.rounding not in CONFORM_ROUNDING_POLICIES
+        ):
+            raise InvalidDtypeDeclaration(None, "invalid schema rounding policy", self.rounding)
         if self.primary_key is not None:
             _validate_key_shape(self.primary_key, "primary_key")
         if self.unique_keys is not None:
