@@ -42,9 +42,9 @@ See [One logic, many engines](chapters/01-what-mountainash-does/index.md#one-log
 
 ## Expressions and relations
 
-### Why does `relation.filter()` reject my ternary expression?
+### How does `relation.filter()` treat a ternary expression?
 
-Relation methods compile ternary expressions as they are, so a `t_` expression reaches the engine as an integer column of -1, 0 and 1, and the engine rejects it as a filter predicate. `expr.compile(df)` is the one path that booleanizes automatically. Name the policy explicitly with a booleanizer method:
+It keeps only the TRUE rows, as `expr.compile(df)` does: a `t_` expression passed to `filter` is booleanized with `t_is_true`. A terminal booleanizer such as `t_maybe_true()` changes the policy, and projections (`select`, `with_columns`) keep the raw -1, 0 and 1:
 
 ```python
 import polars as pl
@@ -53,17 +53,11 @@ import mountainash as ma
 scores = pl.DataFrame({"score": [80, -99999, None]})
 passed = ma.t_col("score", unknown={-99999, None}).t_gt(70)
 
-try:
-    ma.relation(scores).filter(passed).to_polars()
-except Exception as exc:
-    print(type(exc).__name__, exc)
-
-print(ma.relation(scores).filter(passed.t_is_true()).to_dicts())
+print(ma.relation(scores).filter(passed).to_dicts())
 print(ma.relation(scores).filter(passed.t_maybe_true()).to_dicts())
 ```
 
 ```text
-ComputeError filter predicate must be of type `Boolean`, got `i32`
 [{'score': 80}]
 [{'score': 80}, {'score': -99999}, {'score': None}]
 ```
@@ -72,11 +66,11 @@ ComputeError filter predicate must be of type `Boolean`, got `i32`
 
 ### Why are my ternary results wrong when I use a boolean column?
 
-Automatic conversion between boolean and ternary values applies to operation results. A bare column reference keeps its storage value, so a boolean column used directly as a ternary operand reads `false` as UNKNOWN. Convert the column first with `.to_ternary()`, or compare it (`ma.col("active").eq(True)`). See [Booleanization](chapters/06-ternary-logic/index.md#booleanization).
+A bare Boolean column and a Python `True`/`False` are coerced automatically; see [Boolean and integer columns as ternary operands](chapters/06-ternary-logic/index.md#boolean-and-integer-columns-as-ternary-operands). A float or text column raises `TernaryOperandTypeError`.
 
 ### What is the difference between `ma.col` and `ma.t_col`?
 
-Both reference a column, and any expression can start a ternary chain. `ma.t_col(name, unknown={...})` also declares sentinel values that count as UNKNOWN in ternary comparisons. The set replaces the default: once `unknown=` is given, null is UNKNOWN only when `None` is in the set. See [Ternary columns and sentinels](chapters/06-ternary-logic/index.md#ternary-columns-and-sentinels).
+Both reference a column, and any expression can start a ternary chain. `ma.t_col(name, unknown={...})` also declares sentinel values that count as UNKNOWN in ternary comparisons. A null is always UNKNOWN; the set only adds values. See [Ternary columns and sentinels](chapters/06-ternary-logic/index.md#ternary-columns-and-sentinels).
 
 ### Why does `(a > 1) and (b > 2)` give the wrong answer without an error?
 

@@ -3,8 +3,8 @@
 Execution mechanics (OutcomeProjection): the raw rule result is projected
 as a temporary column via with_columns — never a bare filter, so boolean
 NULLs cannot vanish as filter-mask drops. Non-terminal ternary expressions
-reach the backend as raw -1/0/1 sentinels because the relation visitor's
-compile_expression() applies no booleanization; boolean expressions keep
+reach the backend as raw -1/0/1 sentinels because projection bindings apply no
+booleanization (only ``filter``/``remove`` predicates do); boolean expressions keep
 their NULLs. The outcome column ('pass'|'fail'|'unknown') is derived from
 the raw column, counts aggregate through the relation API on the source
 backend, and only small results materialise to Polars.

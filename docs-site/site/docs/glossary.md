@@ -98,7 +98,7 @@ See [Booleanization](chapters/06-ternary-logic/index.md#booleanization).
 
 ### Booleanizer
 
-A rule that maps a ternary result (1, 0, -1) to a boolean. Six are built in, such as `t_is_true` (the default) and `t_maybe_true`. `compile()` applies one to ternary expressions automatically. Relation methods take ternary values as they are, so a filter needs an explicit booleanizer.
+A rule that maps a ternary result (1, 0, -1) to a boolean. Six are built in, such as `t_is_true` (the default) and `t_maybe_true`. `compile()` applies one to ternary expressions automatically. Relation `filter` and `remove` apply the default to a ternary predicate; projections keep the raw integers.
 
 See [Booleanization](chapters/06-ternary-logic/index.md#booleanization).
 
@@ -959,7 +959,7 @@ See [Bound calls and value classes](chapters/20-capability-spine/index.md#bound-
 
 ### Sentinel
 
-A value declared with `ma.t_col(name, unknown={...})` that ternary comparisons on that column treat as UNKNOWN. The set replaces the default, so null counts as UNKNOWN only when `None` is included.
+A value declared with `ma.t_col(name, unknown={...})` that ternary comparisons on that column treat as UNKNOWN. A null is always UNKNOWN; the set only adds values.
 
 See [Ternary columns and sentinels](chapters/06-ternary-logic/index.md#ternary-columns-and-sentinels).
 

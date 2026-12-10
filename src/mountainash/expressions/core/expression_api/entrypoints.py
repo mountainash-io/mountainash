@@ -425,12 +425,14 @@ def t_col(name: str, unknown: set[Any] | None = None) -> BaseExpressionAPI:
     """
     Create a ternary-aware column reference with optional sentinel values.
 
-    Unlike regular col(), t_col() tracks which values should be treated
-    as UNKNOWN in ternary comparisons.
+    A null is always UNKNOWN in a ternary operation on this column. ``unknown``
+    names further values that also mean UNKNOWN; it only adds to null, so
+    ``None`` in the set is accepted but redundant. To make a null a definite
+    FALSE, ``fill_null`` the column first.
 
     Args:
         name: Column name
-        unknown: Set of values to treat as UNKNOWN (default: {None})
+        unknown: Extra values to treat as UNKNOWN (null is always UNKNOWN)
 
     Returns:
         BooleanExpressionAPI for chaining ternary operations
@@ -439,11 +441,11 @@ def t_col(name: str, unknown: set[Any] | None = None) -> BaseExpressionAPI:
         >>> # Default: NULL is UNKNOWN
         >>> expr = t_col("score").t_gt(50)
 
-        >>> # Custom sentinel: -99999 means "not evaluated"
-        >>> expr = t_col("legacy_score", unknown={-99999, None}).t_gt(50)
+        >>> # -99999 means "not evaluated"; null is still UNKNOWN
+        >>> expr = t_col("legacy_score", unknown={-99999}).t_gt(50)
 
         >>> # Multiple sentinels
-        >>> expr = t_col("status", unknown={"NA", "<MISSING>", None}).t_eq("active")
+        >>> expr = t_col("status", unknown={"NA", "<MISSING>"}).t_eq("active")
     """
     from ..expression_api import BooleanExpressionAPI
 

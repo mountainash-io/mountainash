@@ -4,6 +4,17 @@
 
 ### Changed
 - Validating an untouched `snapshot()` (with `validate_relation`, or as a `RelationDAG` resource) uses the snapshot as the prepared source instead of preparing it again: no second owned copy on Ibis, no second collect on Polars. A run of N row checks with F failing now costs the snapshot plus `N + F` on Polars (`execution_counts["source_prepare"]` 0); Ibis still reads the captured table once into the validation snapshot (`source_prepare` 1). Relations derived from a snapshot, runs with a `plan=` or a different `backend=`, and other placements prepare as before.
+## Unreleased — 2026-12-10 (ternary semantics, backlog 396, 423, 424)
+
+### Breaking
+- `ma.t_col(name, unknown={...})` sentinels are additive: a null is always UNKNOWN. A set that omitted `None` used to turn a null into FALSE (and, on pandas, `t_ne` into TRUE); it now gives UNKNOWN on every operation and backend. Callers who relied on null → FALSE must `fill_null` first. `{None}` and `set()` are accepted and equal the default (backlog 396).
+
+### Fixed
+- `Relation.filter(ternary_expr)` and `remove(...)` booleanize a non-terminal ternary predicate with `t_is_true` on every backend (Polars and Ibis raised, pandas raised `KeyError`, Narwhals-Polars silently kept UNKNOWN/FALSE rows); a terminal booleanizer such as `t_maybe_true()` is never re-wrapped. `select`, `with_columns` and aggregates keep raw -1/0/1 (backlog 423).
+- A Boolean column or Python `True`/`False` used as an operand of `t_and`/`t_or`/`t_not`/`t_xor`/`t_xor_parity` is read as ternary (True=1, False=-1, null=0) on every backend. Bare columns are coerced at compile time from resolved column metadata, so ternary integer columns (-1/0/1) keep working; a float or text column raises the new `TernaryOperandTypeError`, and a column whose type cannot be read (pandas object dtype, a missing column) or a `ma.native(...)` operand raises `BackendCapabilityError`. `False` used to read as UNKNOWN on Polars and Narwhals and failed with untyped errors on pandas and Ibis (backlog 424).
+
+### Added
+- `TernaryOperandTypeError` in `mountainash.exceptions`.
 
 ## Unreleased — 2026-12-10 (GeoJSON residuals, backlog 404)
 
