@@ -134,7 +134,8 @@ class MountainashPolarsExtensionRelationSystem(MountainashExtensionRelationSyste
     def top_k(
         self, relation: pl.LazyFrame, /, *, k: int, by: str, descending: bool = True
     ) -> pl.LazyFrame:
-        return relation.sort(by, descending=descending).head(k)
+        # Null placement is nulls-last by contract; it must not follow sort's nulls-first default.
+        return relation.sort(by, descending=descending, nulls_last=True).head(k)
 
     def unnest(
         self, relation: pl.LazyFrame, /, *, columns: list[str], separator: str

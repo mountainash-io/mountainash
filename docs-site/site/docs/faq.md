@@ -36,7 +36,7 @@ Names, parameters and chaining follow Polars. mountainash covers a subset of Pol
 - `ma.when(...).then("A")` produces the string `"A"`, not the column `A`.
 - `remove()` drops rows where the predicate is null.
 - `ma.sum_horizontal()` does not skip nulls.
-- `sort` has no `nulls_last` parameter; the backend decides null placement.
+- `sort` puts nulls first by default, as in Polars; pass `nulls_last=True` for the opposite (Narwhals-backed sources take one value for all columns).
 
 See [One logic, many engines](chapters/01-what-mountainash-does/index.md#one-logic-many-engines), [Columns, literals and conditions](chapters/04-building-expressions/index.md#columns-literals-and-conditions) and [Filtering, selecting and sorting](chapters/07-relations/index.md#filtering-selecting-and-sorting).
 
