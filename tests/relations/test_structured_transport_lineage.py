@@ -837,3 +837,233 @@ def test_opaque_aggregate_join_never_guesses_carrier_collision(backend_name, bac
         # Metadata needs complete names; failing explicitly is safe.
         return
     assert rows == [{"id": 1, "payload": 5, "payload_right": [7]}]
+
+
+# --- Backlog 249 F4: native values and provenance ---------------------------
+
+def native_plan(name: str = "payload", **changes) -> StructuredFieldPlan:
+    from dataclasses import replace
+
+    return replace(transport_plan(name), carrier=StructuredCarrier.NATIVE, **changes)
+
+
+def _structured_schema(column: str):
+    from mountainash.typespec.spec import FieldDefinition, TableSchema
+    from mountainash.typespec.universal_types import UniversalType as U
+
+    return TableSchema(fields={
+        "id": FieldDefinition(type=U.INTEGER),
+        column: FieldDefinition(type=U.ARRAY if column == "tags" else U.OBJECT),
+    })
+
+
+# SQLite has no list or struct type, so it cannot hold a native carrier. Its
+# JSON-text carrier stays covered by the rejection tests above.
+NATIVE_STRUCTURED_BACKENDS = [name for name in ALL_BACKENDS if name != "ibis-sqlite"]
+# A pandas object column gives no schema evidence of what its cells hold, so
+# its carrier is opaque, not native.
+OPAQUE_STRUCTURED_BACKENDS = {"pandas", "narwhals-pandas"}
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", NATIVE_STRUCTURED_BACKENDS)
+@pytest.mark.parametrize(
+    ("column", "values"),
+    [("tags", [["a"], None, ["b"]]), ("obj", [{"k": 1}, None, {"k": 2}])],
+)
+def test_native_structured_field_filters_the_same_after_conform(
+    backend_name, backend_factory, column, values,
+):
+    """A native list or struct is an ordinary value: conform does not turn it
+    into unresolved transport, so a predicate reading it still runs. An
+    opaque carrier may hold undecoded JSON, so it stays rejected."""
+    data = backend_factory.create({"id": [1, 2, 3], column: values}, backend_name)
+    predicate = ma.col(column).is_not_null()
+    expected = [{"id": 1, column: values[0]}, {"id": 3, column: values[2]}]
+
+    assert ma.relation(data).filter(predicate).sort("id").to_dicts() == expected
+    conformed = ma.relation(data).conform(_structured_schema(column))
+    if backend_name in OPAQUE_STRUCTURED_BACKENDS:
+        with pytest.raises(UnsupportedStructuredTransportUse, match=column):
+            conformed.filter(predicate).to_dicts()
+    else:
+        assert conformed.filter(predicate).sort("id").to_dicts() == expected
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize(
+    ("backend_name", "cells"),
+    [(name, "json") for name in ALL_BACKENDS]
+    + [(name, "list") for name in NATIVE_STRUCTURED_BACKENDS],
+)
+def test_independently_conformed_inputs_concatenate(backend_name, backend_factory, cells):
+    """Two inputs conformed separately to the same declaration are compatible:
+    which conform node produced a plan does not decide whether values combine."""
+    cell = (lambda items: items) if cells == "list" else (lambda items: str(items).replace("'", '"'))
+    schema = _structured_schema("tags")
+    left = ma.relation(backend_factory.create({"id": [1], "tags": [cell(["a"])]}, backend_name))
+    right = ma.relation(backend_factory.create({"id": [2], "tags": [cell(["b"])]}, backend_name))
+
+    result = ma.concat([left.conform(schema), right.conform(schema)]).sort("id").to_dicts()
+
+    assert result == [{"id": 1, "tags": ["a"]}, {"id": 2, "tags": ["b"]}]
+
+
+def test_union_all_ignores_provenance_but_not_declared_semantics():
+    """Origin node and schema fingerprint are provenance. Decoding facts are not."""
+    from dataclasses import replace
+
+    plan = transport_plan()
+    other_origin = replace(plan, origin_node_id="conform:1", declaration_fingerprint="other")
+    merged = propagate_structured_plans(
+        node(RS.UNION_ALL),
+        [MappingProxyType({"payload": plan}), MappingProxyType({"payload": other_origin})],
+        MappingProxyType({}),
+    )
+    assert merged == {"payload": plan}
+
+    for incompatible in (
+        replace(plan, missing_values=("n/a",)),
+        replace(plan, configured_action="discard_row"),
+        replace(plan, carrier=StructuredCarrier.NATIVE),
+    ):
+        with pytest.raises(UnsupportedStructuredTransportUse, match="UNION_ALL"):
+            propagate_structured_plans(
+                node(RS.UNION_ALL),
+                [MappingProxyType({"payload": plan}), MappingProxyType({"payload": incompatible})],
+                MappingProxyType({}),
+            )
+
+
+def test_union_all_of_native_and_undeclared_input_carries_no_plan():
+    """A native column unioned with an undeclared one is a plain native column."""
+    merged = propagate_structured_plans(
+        node(RS.UNION_ALL),
+        [MappingProxyType({"payload": native_plan()}), MappingProxyType({})],
+        MappingProxyType({}),
+    )
+    assert merged == {}
+
+
+@pytest.mark.parametrize(
+    ("operation", "attrs"),
+    [
+        (RS.FILTER, {"predicate": ma.col("payload").is_not_null()}),
+        (RS.SORT, {"sort_fields": ["payload"]}),
+        (RM.DROP_NULLS, {"options": {"subset": ["payload"]}}),
+        (RM.DROP_NULLS, {"options": {}}),
+        (RM.TOP_K, {"options": {"by": "payload"}}),
+        (RS.DISTINCT, {}),
+        (RS.UNION_DISTINCT, {}),
+    ],
+)
+def test_native_structured_consumers_keep_the_plan(operation, attrs):
+    plans = MappingProxyType({"payload": native_plan()})
+    assert propagate_structured_plans(node(operation, **attrs), [plans], MappingProxyType({})) == plans
+
+
+@pytest.mark.parametrize("operation", [RM.EXPLODE, RM.UNNEST])
+def test_reshaping_a_native_structured_field_drops_its_plan(operation):
+    """Explode and unnest replace the list or struct, so its declaration no
+    longer describes the output column. Untouched fields keep theirs."""
+    plans = MappingProxyType({"payload": native_plan(), "other": native_plan("other")})
+    carried = propagate_structured_plans(
+        node(operation, options={"columns": ["payload"]}), [plans], MappingProxyType({}),
+    )
+    assert carried == {"other": plans["other"]}
+
+
+def test_mixed_native_and_transported_consumers_reject_only_the_transported_field():
+    plans = MappingProxyType({"native": native_plan("native"), "payload": transport_plan()})
+    propagate_structured_plans(
+        node(RS.FILTER, predicate=ma.col("native").is_not_null()), [plans], MappingProxyType({}),
+    )
+    with pytest.raises(UnsupportedStructuredTransportUse, match="payload"):
+        propagate_structured_plans(node(RS.DISTINCT), [plans], MappingProxyType({}))
+
+
+@pytest.mark.parametrize("action", ["discard_value", "discard_row"])
+def test_native_field_with_a_pending_discard_is_still_rejected(action):
+    """Decoding can still null a native value or drop its row under a discard
+    action, so reading it first would give a different answer."""
+    plans = MappingProxyType({"payload": native_plan(configured_action=action)})
+    for operation, attrs in (
+        (RS.FILTER, {"predicate": ma.col("payload").is_null()}),
+        (RM.TOP_K, {"options": {"by": "payload"}}),
+        (RS.DISTINCT, {}),
+    ):
+        with pytest.raises(UnsupportedStructuredTransportUse, match="payload"):
+            propagate_structured_plans(node(operation, **attrs), [plans], MappingProxyType({}))
+
+    # A declared action that is not applied changes nothing later.
+    structural = MappingProxyType({
+        "payload": native_plan(configured_action=action, apply_value_transforms=False),
+    })
+    propagate_structured_plans(
+        node(RS.FILTER, predicate=ma.col("payload").is_null()), [structural], MappingProxyType({}),
+    )
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize(
+    "backend_name",
+    [name for name in NATIVE_STRUCTURED_BACKENDS if name not in OPAQUE_STRUCTURED_BACKENDS],
+)
+def test_native_discard_value_filter_is_rejected_end_to_end(backend_name, backend_factory):
+    """`discard_value` nulls a native list holding a non-finite number at
+    decoding, so a null test before decoding would miss that row."""
+    from mountainash.typespec.spec import FieldDefinition, TableSchema
+    from mountainash.typespec.universal_types import UniversalType as U
+
+    data = backend_factory.create(
+        {"id": [1, 2], "payload": [[float("inf")], [1.0]]}, backend_name,
+    )
+    relation = ma.relation(data).conform(
+        TableSchema(fields={
+            "id": FieldDefinition(type=U.INTEGER), "payload": FieldDefinition(type=U.ARRAY),
+        }),
+        contract={"data_type": "discard_value"},
+    )
+    with pytest.raises(UnsupportedStructuredTransportUse, match="payload"):
+        relation.filter(ma.col("payload").is_null()).to_dicts()
+
+
+def test_union_all_compares_declared_values_type_sensitively():
+    """`[True]` and `[1]` are equal in Python but decode to different fills."""
+    import polars as pl
+
+    from mountainash.typespec.spec import FieldDefinition, TableSchema
+    from mountainash.typespec.universal_types import UniversalType as U
+
+    def filled(fill):
+        return ma.relation(pl.DataFrame({"payload": pl.Series([None], dtype=pl.String)})).conform(
+            TableSchema(fields={"payload": FieldDefinition(type=U.ARRAY, null_fill=fill)})
+        )
+
+    assert ma.concat([filled([1]), filled([1])]).to_dicts() == [{"payload": [1]}, {"payload": [1]}]
+    with pytest.raises(UnsupportedStructuredTransportUse, match="UNION_ALL"):
+        ma.concat([filled([True]), filled([1])]).to_dicts()
+
+
+def test_unresolved_overwrite_fails_closed_for_native_plans():
+    """A raw backend expression hides which column it replaces, so a native
+    plan cannot be carried past it either: it might describe a stale column."""
+    import polars as pl
+
+    from mountainash.typespec.spec import FieldDefinition, TableSchema
+    from mountainash.typespec.universal_types import UniversalType as U
+
+    relation = ma.relation(pl.DataFrame({"payload": [[1]]})).conform(
+        TableSchema(fields={"payload": FieldDefinition(type=U.ARRAY)})
+    )
+    with pytest.raises(UnsupportedStructuredTransportUse, match="payload"):
+        relation.with_columns(pl.lit(7).alias("payload")).to_dicts()
+
+
+def test_unnest_separator_is_not_a_reshaped_column():
+    plans = MappingProxyType({"payload": native_plan(), "other": native_plan("other")})
+    carried = propagate_structured_plans(
+        node(RM.UNNEST, options={"columns": ["payload"], "separator": "other"}),
+        [plans], MappingProxyType({}),
+    )
+    assert carried == {"other": plans["other"]}
