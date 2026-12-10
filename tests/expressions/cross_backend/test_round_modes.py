@@ -22,10 +22,7 @@ PANDAS_ROUTES = {"pandas", "narwhals-pandas"}
 NARWHALS_REFUSED_MODES = {"half_away_from_zero", "to_zero"}
 
 # Routes whose behaviour this branch has fixed and pinned; each backend task extends it.
-ROUTES_COVERED: tuple[str, ...] = (
-    "polars", "polars-lazy",
-    "pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow",
-)
+ROUTES_COVERED: tuple[str, ...] = tuple(ALL_BACKENDS)
 ROUTES = [r for r in ALL_BACKENDS if r in ROUTES_COVERED]
 
 
@@ -138,6 +135,10 @@ def known_failure(route, *, mode=None, s=0, data=(), typed=True):
     ):
         return expect_call_failure(reason=NUMPY_PANDAS_REASON, errors=(AssertionError,))
     return expect_call_failure(when=False, reason="", errors=())
+
+
+def test_every_route_is_covered():
+    assert set(ROUTES_COVERED) == set(ALL_BACKENDS)
 
 
 def test_oracle_agrees_with_polars_reference():
@@ -285,3 +286,24 @@ def test_decimal_operands_honour_mode(backend_name, s, mode, scale, declared_dec
         if s >= 0 and route.startswith("ibis"):
             assert out.schema["r"].scale == s            # Ibis types Decimal.round(s) as scale s
         assert out["r"].to_list() == expected
+
+
+POLARS_ENGINE_ROUTES = {"polars", "polars-lazy", "narwhals-polars", "narwhals-lazy"}
+LARGE_FLOAT_REASON = (
+    "known divergence (round, negative decimals): floats >= 2**52 can be one ulp inexact on "
+    "Polars-engine routes because Polars float % is a - floor(a / p) * p"
+)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("route", ROUTES)
+def test_large_float_negative_decimals(route):
+    """Pins the accepted divergence: round(5.4340135638844944e23, -1) is exact on every route but
+    the Polars engine, whose float remainder is inexact at this magnitude (one ulp)."""
+    data = [5.4340135638844944e23]
+    expected = [oracle_round(x, -1) for x in data]
+    with expect_call_failure(
+        when=route in POLARS_ENGINE_ROUTES, reason=LARGE_FLOAT_REASON, errors=(AssertionError,)
+    ):
+        actual, _ = run(route, data, ma.col("v").round(-1))
+        same(actual, expected, route=route)
