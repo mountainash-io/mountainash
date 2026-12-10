@@ -141,6 +141,20 @@ def _resolve_prepared_snapshot(
     return snapshot, logical_snapshot
 
 
+def _record_reused_read(native: "NativeExecutionValue") -> None:
+    """A reused Ibis snapshot is still read once into the logical snapshot.
+
+    Without reuse that read follows the owned copy inside one counted
+    preparation; with reuse it is the preparation.
+    """
+    from mountainash.core.types import is_ibis_table
+    from mountainash.relations.core.execution.observation import record
+
+    if is_ibis_table(native.value):
+        identity = native.value_identity
+        record("source_prepare", identity.family, identity.dialect)
+
+
 def prepare_validation_input(
     relation: "Relation | Any",
     *,
@@ -161,14 +175,18 @@ def prepare_validation_input(
     from mountainash.core.capabilities.identity import BackendIdentity
     from mountainash.relations import Relation
     from mountainash.relations import relation as as_relation
+    from mountainash.core.backend_detection import native_identity
+    from mountainash.core.types import is_ibis_table
     from mountainash.relations.core.materialization import (
+        ExecutionForm,
         MaterializationPurpose,
+        NativeExecutionValue,
         materialize_native,
     )
 
     rel = relation if isinstance(relation, Relation) else as_relation(relation)
     from mountainash.relations.core.execution.preparation import ExecutionPhase, prepare_execution
-    from mountainash.relations.core.owned_copy import require_copy_idle
+    from mountainash.relations.core.owned_copy import require_copy_idle, reusable_snapshot_leaf
 
     dag = getattr(rel, "_dag", None)
     prepared = prepare_execution(
@@ -181,10 +199,20 @@ def prepare_validation_input(
         target=backend, execution_context=execution_context,
     )
     compiler_identity = BackendIdentity(visitor.backend.backend_type, visitor.backend.dialect)
-    native = materialize_native(
-        result, compiler_identity, MaterializationPurpose.VALIDATION_SOURCE,
-        execution_context=visitor.execution_context, scope=scope,
-    )
+    leaf = None if prepared.root_key in prepared.transfers else reusable_snapshot_leaf(rel._node)
+    if leaf is not None:
+        # An untouched snapshot at its own location is already prepared.
+        native = NativeExecutionValue(
+            leaf, compiler_identity, native_identity(leaf),
+            ExecutionForm.DEFERRED if is_ibis_table(leaf) else ExecutionForm.EAGER,
+            target=visitor.execution_context.target,
+        )
+        _record_reused_read(native)
+    else:
+        native = materialize_native(
+            result, compiler_identity, MaterializationPurpose.VALIDATION_SOURCE,
+            execution_context=visitor.execution_context, scope=scope,
+        )
     assert_prepared_identity(native, native.value)
     snapshot, logical_snapshot = _resolve_prepared_snapshot(native, visitor.structured_field_plans)
     return PreparedValidationInput(
@@ -226,6 +254,8 @@ def prepare_validation_input_from_session(
     from mountainash.relations import relation as as_relation
 
     native, visitor = session.validation_native(name)
+    if session.reuses_snapshot(name):
+        _record_reused_read(native)
     assert_prepared_identity(native, native.value)
     snapshot, logical_snapshot = _resolve_prepared_snapshot(native, visitor.structured_field_plans)
     return PreparedValidationInput(
