@@ -35,11 +35,32 @@ SORT_MIXED_NULLS_MESSAGE = (
 UNIQUE_FIRST_LAST_KEY = CapabilityKey(
     operation=RKEY_SUBSTRAIT_REL.DISTINCT,
     subject="keep",
-    selector=Selector("predicate", Predicate((Clause("keep", ClauseOp.IN, frozenset({"first", "last"})),))),
+    selector=Selector(
+        "predicate",
+        Predicate((
+            Clause("keep", ClauseOp.IN, frozenset({"first", "last"})),
+            Clause("order_by", ClauseOp.IS_NULL),
+        )),
+    ),
+)
+UNIQUE_MAINTAIN_ORDER_KEY = CapabilityKey(
+    operation=RKEY_SUBSTRAIT_REL.DISTINCT,
+    subject="maintain_order",
+    selector=Selector(
+        "predicate",
+        Predicate((
+            Clause("maintain_order", ClauseOp.EQ, True),
+            Clause("order_by", ClauseOp.IS_NULL),
+        )),
+    ),
 )
 UNIQUE_FIRST_LAST_MESSAGE = (
     "Narwhals LazyFrame makes no row-order assumption; unique(keep='first'/'last') over a subset "
-    "is unsupported. Use keep='any' or 'none'."
+    "is unsupported. Pass order_by= (ascending, nulls first) for a portable result."
+)
+UNIQUE_MAINTAIN_ORDER_MESSAGE = (
+    "Narwhals LazyFrame makes no row-order assumption; unique(maintain_order=True) is unsupported. "
+    "Pass order_by= (ascending, nulls first) for a portable result."
 )
 
 SEGMENT = CapabilitySegment(

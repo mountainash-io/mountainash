@@ -25,6 +25,8 @@ from mountainash.relations.backends.capabilities.narwhals.family.substrait.relat
     SORT_MIXED_NULLS_MESSAGE,
     UNIQUE_FIRST_LAST_KEY,
     UNIQUE_FIRST_LAST_MESSAGE,
+    UNIQUE_MAINTAIN_ORDER_KEY,
+    UNIQUE_MAINTAIN_ORDER_MESSAGE,
 )
 from mountainash.relations.core.relation_system.relation_keys.enums import RKEY_SUBSTRAIT_REL
 
@@ -61,6 +63,13 @@ SEGMENT = CapabilitySegment(
             message=UNIQUE_FIRST_LAST_MESSAGE,
             applicability=unbounded,
         ),
+        CapabilityInformation(
+            key=UNIQUE_MAINTAIN_ORDER_KEY,
+            layer=InformationLayer.PUBLIC,
+            level=CapabilityLevel.UNSUPPORTED,
+            message=UNIQUE_MAINTAIN_ORDER_MESSAGE,
+            applicability=unbounded,
+        ),
     ),
     policies=(
         CapabilityPolicyRule(
@@ -83,6 +92,14 @@ SEGMENT = CapabilitySegment(
             key=UNIQUE_FIRST_LAST_KEY,
             level=CapabilityLevel.UNSUPPORTED,
             message=UNIQUE_FIRST_LAST_MESSAGE,
+            consumer=PolicyConsumer.GATE,
+            action=PolicyAction.BLOCK,
+            applicability=unbounded,
+        ),
+        CapabilityPolicyRule(
+            key=UNIQUE_MAINTAIN_ORDER_KEY,
+            level=CapabilityLevel.UNSUPPORTED,
+            message=UNIQUE_MAINTAIN_ORDER_MESSAGE,
             consumer=PolicyConsumer.GATE,
             action=PolicyAction.BLOCK,
             applicability=unbounded,

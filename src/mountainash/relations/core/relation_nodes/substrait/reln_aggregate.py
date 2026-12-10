@@ -4,7 +4,7 @@ Corresponds to Substrait's AggregateRel message.
 """
 
 from __future__ import annotations
-from typing import Any
+from typing import Any, Optional
 
 from mountainash.relations.core.relation_system.relation_keys.enums import (
     RKEY_SUBSTRAIT_REL,
@@ -23,12 +23,16 @@ class AggregateRelNode(RelationNode):
         keys: Grouping key expressions
         measures: Aggregate measure expressions
         keep: Which duplicate rows DISTINCT keeps (any/first/last/none)
+        order_by: Ascending (nulls first) order defining first/last and kept-row order
+        maintain_order: Return kept rows in (ordered) input position order
     """
 
     input: RelationNode
     keys: list[Any]
     measures: list[Any]
     keep: str = "any"
+    order_by: Optional[list[str]] = None
+    maintain_order: bool = False
 
     @property
     def needs_row_number(self) -> bool:

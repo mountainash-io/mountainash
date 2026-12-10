@@ -107,9 +107,23 @@ def _normalize_sort_fields(
 _UNIQUE_KEEP = ("any", "first", "last", "none")
 
 
-def _effective_keep(keys: list[Any], keep: str) -> str:
-    """Whole-row ``first``/``last`` choose between identical rows, so they are plain DISTINCT."""
-    return "any" if not keys and keep in ("first", "last") else keep
+def _effective_keep(
+    keys: list[Any], keep: str, maintain_order: bool, order_by: Optional[list[str]],
+) -> str:
+    """Whole-row ``first``/``last`` pick between identical rows: plain DISTINCT, unless the
+    caller asks for kept-row positions (``maintain_order``) with no ``order_by`` to define them."""
+    if not keys and keep in ("first", "last") and (not maintain_order or order_by):
+        return "any"
+    return keep
+
+
+def _normalize_order_by(order_by: Union[str, Sequence[str], None]) -> Optional[list[str]]:
+    if order_by is None:
+        return None
+    cols = [order_by] if isinstance(order_by, str) else list(order_by)
+    if not cols or not all(isinstance(c, str) and c for c in cols):
+        raise ValueError("order_by must be a column name or a non-empty sequence of column names")
+    return cols
 
 
 def _to_relation_node(other: Any) -> RelationNode:
@@ -533,13 +547,24 @@ class Relation(RelationBase):
         *columns: Any,
         subset: Optional[list[str]] = None,
         keep: str = "any",
+        maintain_order: bool = False,
+        order_by: Union[str, Sequence[str], None] = None,
     ) -> Relation:
-        """Return distinct rows (whole rows), as Polars ``unique``."""
+        """Return distinct rows (whole rows), as Polars ``unique``.
+
+        ``first``/``last``/``maintain_order`` follow the input row order where the backend
+        has one, or ``order_by`` (ascending, nulls first) when given.
+        """
         if keep not in _UNIQUE_KEEP:
             raise ValueError(f"keep must be one of {_UNIQUE_KEEP}, got {keep!r}")
+        order_cols = _normalize_order_by(order_by)
         keys = list(columns) if columns else (subset or [])
         return self._make(
-            AggregateRelNode(input=self._node, keys=keys, measures=[], keep=_effective_keep(keys, keep))
+            AggregateRelNode(
+                input=self._node, keys=keys, measures=[],
+                keep=_effective_keep(keys, keep, maintain_order, order_cols),
+                order_by=order_cols, maintain_order=bool(maintain_order),
+            )
         )
 
     # --- Extension operations ---

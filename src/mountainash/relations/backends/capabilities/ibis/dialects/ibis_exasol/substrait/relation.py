@@ -8,6 +8,8 @@ from mountainash.core.capabilities.schema import CapabilityLevel, PolicyAction, 
 from mountainash.relations.backends.capabilities.ibis.family.substrait.relation import (
     UNIQUE_FIRST_LAST_KEY,
     UNIQUE_FIRST_LAST_MESSAGE,
+    UNIQUE_MAINTAIN_ORDER_KEY,
+    UNIQUE_MAINTAIN_ORDER_MESSAGE,
 )
 
 SEGMENT = CapabilitySegment(
@@ -17,6 +19,14 @@ SEGMENT = CapabilitySegment(
             key=UNIQUE_FIRST_LAST_KEY,
             level=CapabilityLevel.UNSUPPORTED,
             message=UNIQUE_FIRST_LAST_MESSAGE,
+            consumer=PolicyConsumer.GATE,
+            action=PolicyAction.BLOCK,
+            applicability=unbounded,
+        ),
+        CapabilityPolicyRule(
+            key=UNIQUE_MAINTAIN_ORDER_KEY,
+            level=CapabilityLevel.UNSUPPORTED,
+            message=UNIQUE_MAINTAIN_ORDER_MESSAGE,
             consumer=PolicyConsumer.GATE,
             action=PolicyAction.BLOCK,
             applicability=unbounded,
