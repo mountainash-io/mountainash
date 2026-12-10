@@ -67,21 +67,24 @@ _EXACT = 2**52
 
 
 def _round_float_positive(x, s, mode):
-    """Ties judged on the IEEE product y = x*10**s. The floor operand is guarded: Ibis-Polars
+    """Ties judged on the IEEE product y = x*10**s, on its magnitude: ``|y| - floor(|y|)`` is
+    exact, so a fraction can never be rounded up to a tie (``y - floor(y)`` for negative ``y``
+    turns -0.49999999999999994 into exactly 0.5). The floor operand is guarded: Ibis-Polars
     lowers floor() to a cast to Int64 that fails on 1e307, inf and nan even when the outer
     result is guarded."""
     p = 10**s
     y = x * p
     ok = y.abs() < _EXACT                       # False for nan / inf / huge
-    ys = ibis.ifelse(ok, y, 0.0)
-    f = ys.floor()                              # int64
-    diff = ys - f
+    ya = ibis.ifelse(ok, y.abs(), 0.0)
+    f = ya.floor()                              # int64
+    diff = ya - f
     if mode == "to_zero":
-        r = ibis.ifelse(ys >= 0, f, ys.ceil())
+        r = f
     else:
-        tie = ibis.ifelse((f & 1) == 0, f, f + 1) if mode == "half_to_even" else ibis.ifelse(ys > 0, f + 1, f)
+        tie = ibis.ifelse((f & 1) == 0, f, f + 1) if mode == "half_to_even" else f + 1
         r = ibis.cases((diff < 0.5, f), (diff > 0.5, f + 1), else_=tie)
-    return ibis.ifelse(ok, r / p, x).cast(x.type())
+    signed = ibis.ifelse(y < 0, -r, r)
+    return ibis.ifelse(ok, signed / p, x).cast(x.type())
 
 
 def _up(mode, twice, p, tie_odd, positive):
@@ -155,6 +158,8 @@ def _round_decimal(x, s, mode):
     so ``s < 0`` splits |x| into its integer part and fraction.
     """
     if s >= 0:
+        if x.type().scale is not None and s >= x.type().scale:
+            return x                                       # no digit to drop: identity in every mode
         ra = x.round(s)                                    # decimal(p, s), half away
         if mode == "half_away_from_zero":
             return ra

@@ -71,6 +71,8 @@ EXTREME_INTS = [INT64_MIN, INT64_MIN + 1, INT64_MIN + 2, INT64_MIN + 4, INT64_MA
                 INT64_MAX - 2, INT64_MAX - 4, 5, -5]                                 # no nulls; filtered per (s, mode)
 DEC = [Decimal(v) if v is not None else None
        for v in ["-2.345", "0.000", "1.239", "1.235", "-1.235", "2.500", "-0.005", "15.000", "35.500", None]]
+DEC_CARRY21 = [Decimal(v) if v is not None else None for v in ["9.5", "-9.5", "9.4", "5.0", "-0.5", "0.0", None]]
+DEC_CARRY32 = [Decimal(v) if v is not None else None for v in ["9.99", "-9.99", "9.50", "0.05", "5.55", None]]
 DEC38 = [Decimal(v) if v is not None else None
          for v in ["1234567890123456.785", "-1234567890123456.785", "1234567890123456.775",
                    "99999999999999999999999999999999.995", None]]
@@ -109,6 +111,14 @@ PYARROW_OVERFLOW_REASON = (
     "(round(1e307, 2)); extreme edge, raises rather than returning a wrong value"
 )
 PYARROW_RANGE_REASON = "pyarrow cannot round an integer type to more negative digits than its range holds (ArrowInvalid; pre-existing)"
+PYARROW_ULP_REASON = (
+    "native pyarrow float round returns a value within one ulp of a representable result unchanged "
+    "(round(1.9000000000000001, 1) is 1.9000000000000001; observed at 1 and 2 digits); pre-existing"
+)
+PYARROW_DECIMAL_REASON = (
+    "pyarrow Decimal round keeps the input precision: a carry into a new digit overflows silently "
+    "(wrong value) and negative digits beyond precision - scale raise ArrowInvalid (pre-existing, native)"
+)
 NARWHALS_POLARS = {"narwhals-polars", "narwhals-lazy"}
 NARWHALS_WIDEN_REASON = (
     "Narwhals cannot see the operand dtype: a 10**k literal beyond the integer range widens the "
@@ -123,11 +133,22 @@ def _product_overflows(data, s):
     return any(isinstance(x, float) and math.isfinite(x) and math.isinf(x * 10**s) for x in data)
 
 
-def known_failure(route, *, mode=None, s=0, data=(), typed=True, int_max=None, dtype=None):
+def known_failure(route, *, mode=None, s=0, data=(), typed=True, int_max=None, dtype=None, decimal=None, ulp_neighbors=False):
     """Strict xfail for the declared, pre-existing engine limits; everything else must pass."""
     default_mode = mode in (None, "half_to_even")
     if route in NARWHALS_ROUTES and mode in NARWHALS_REFUSED_MODES:
         return expect_call_failure(reason=NARWHALS_REASON, errors=(BackendCapabilityError,))
+    if ulp_neighbors and route in PANDAS_ROUTES and default_mode and s in (1, 2):
+        return expect_call_failure(reason=PYARROW_ULP_REASON, errors=(AssertionError,))
+    if decimal is not None and route in PANDAS_ROUTES | {"narwhals-pyarrow"}:
+        precision, scale = decimal
+        if s < 0 and -s >= precision - scale:
+            return expect_call_failure(reason=PYARROW_DECIMAL_REASON, errors=(pa.lib.ArrowInvalid,))
+        if s >= 0 and any(
+            x is not None and abs(oracle_round(x, s, mode or "half_to_even")) >= 10 ** (precision - scale)
+            for x in data
+        ):
+            return expect_call_failure(reason=PYARROW_DECIMAL_REASON, errors=(AssertionError, pa.lib.ArrowInvalid))
     if route in NARWHALS_POLARS and int_max is not None and s < 0 and 10 ** (-s) > int_max:
         return expect_call_failure(reason=NARWHALS_WIDEN_REASON, errors=(AssertionError,))
     if route == "ibis-sqlite" and dtype in SQLITE_UNTYPED:
@@ -272,15 +293,16 @@ class TestExplicitMode:
 @pytest.mark.parametrize("backend_name", [r for r in ALL_BACKENDS if r != "ibis-sqlite"])  # sqlite has no DECIMAL (declared refusal covered in test_arithmetic_essentials)
 @pytest.mark.parametrize("s", [3, 2, 0, -1, -2])
 @pytest.mark.parametrize("mode", [None, *DECIMAL_ROUNDING_MODES])
-@pytest.mark.parametrize("scale", [(12, 3), (38, 3)], ids=["dec12", "dec38"])
+@pytest.mark.parametrize("scale", [(12, 3), (38, 3), (2, 1), (3, 2)], ids=["dec12", "dec38", "dec21", "dec32"])
 def test_decimal_operands_honour_mode(backend_name, s, mode, scale, declared_decimal_frame):
+    """Includes carry into a new digit (Decimal(2,1) 9.5 -> 10; Decimal(3,2) 9.99 -> 10.00)."""
     route = backend_name
-    data = DEC if scale == (12, 3) else DEC38
+    data = {(12, 3): DEC, (38, 3): DEC38, (2, 1): DEC_CARRY21, (3, 2): DEC_CARRY32}[scale]
     frame_ = declared_decimal_frame({"a": data}, {"a": scale})
     expr = ma.col("a").round(s) if mode is None else ma.col("a").round(s, mode=mode)
     expected = [oracle_round(x, s, mode or "half_to_even") for x in data]
     default_tie = route == "narwhals-pyarrow" and mode in (None, "half_to_even") and has_tie(data, s)
-    with known_failure(route, mode=mode, s=s, data=data) if not default_tie else expect_call_failure(
+    with known_failure(route, mode=mode, s=s, data=data, decimal=scale) if not default_tie else expect_call_failure(
         reason="NW-MATH-11: Narwhals-on-PyArrow Decimal ties round half away from zero (declared; "
                "equally for the default and an explicit half_to_even)",
         errors=(AssertionError, pa.lib.ArrowInvalid),
@@ -288,7 +310,7 @@ def test_decimal_operands_honour_mode(backend_name, s, mode, scale, declared_dec
         out = ma.relation(frame_).select(expr.alias("r")).to_polars()
         assert out.schema["r"].is_decimal()
         if s >= 0 and route.startswith("ibis"):
-            assert out.schema["r"].scale == s            # Ibis types Decimal.round(s) as scale s
+            assert out.schema["r"].scale == min(s, scale[1])  # Ibis types Decimal.round(s) as scale s
         assert out["r"].to_list() == expected
 
 
@@ -348,12 +370,17 @@ def test_narrow_and_unsigned_integers(route, arrow_type, lo, hi, base, mode, s):
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("route", ALL_BACKENDS)
 @pytest.mark.parametrize("mode", [None, *DECIMAL_ROUNDING_MODES])
-@pytest.mark.parametrize("s", [1, 2, 3])
+@pytest.mark.parametrize("s", [0, 1, 2, 3])
 def test_float_near_tie_sweep(route, mode, s):
     """Every x.xx5-style decimal tie judged on the IEEE product, not the engine's own tie rule."""
-    data = [k / 200 for k in range(-400, 400)] + [4.85, 4.65, 0.285, 1.005, 2.675, 1.15]
+    grid = [k / 200 for k in range(-400, 400)]
+    near = [math.nextafter(v, d) for v in grid for d in (math.inf, -math.inf)]  # one ulp either side of each tie
+    data = grid + near + [4.85, 4.65, 0.285, 1.005, 2.675, 1.15] + [
+        -0.49999999999999994, 0.49999999999999994, -0.049999999999999996, 0.049999999999999996,
+        -0.004999999999999999, 0.004999999999999999,
+    ]
     expr = ma.col("v").round(s) if mode is None else ma.col("v").round(s, mode=mode)
-    with known_failure(route, mode=mode, s=s, data=data):
+    with known_failure(route, mode=mode, s=s, data=data, ulp_neighbors=True):
         actual, _ = run(route, data, expr)
         same(actual, [oracle_round(x, s, mode or "half_to_even") for x in data], route=route)
 

@@ -107,14 +107,18 @@ def _round_negative(x, k: int, mode: str):
     Integers are computed exactly in Int128 (no narrow-type wrap, no ``abs(MIN)`` wrap, unsigned
     dtypes have no unary minus) and cast back to the input dtype; a result that does not fit it
     raises (the documented unrepresentable case). Floats and Decimals use remainder arithmetic on
-    |x|; non-matching operands are replaced by zero before arithmetic and every branch is cast
-    to the operand dtype, so no branch changes the result type.
+    |x|; every branch is cast to one result dtype, so no branch changes the result type.
     """
     dt = pl.dtype_of(x)
+    # Result dtype: the operand's own arithmetic type. Identical for ints and floats; Decimal
+    # arithmetic widens to precision 38, which is what a carry into a new digit needs.
+    out_dt = pl.dtype_of(x - x)
     is_int = dt.matches(pl.selectors.integer())
     as_int = _round_negative_int(pl.when(is_int).then(x).otherwise(pl.lit(0)).cast(pl.Int128), k, mode)
-    as_other = _round_negative_float(x, k, mode)
-    return pl.when(is_int).then(as_int.cast(dt)).otherwise(as_other.cast(dt, strict=False))
+    # Integer operands are zeroed before the float/Decimal arithmetic (and its literals) can
+    # overflow or widen them; their result comes from ``as_int``.
+    as_other = _round_negative_float(pl.when(is_int).then(x * 0).otherwise(x), k, mode)
+    return pl.when(is_int).then(as_int.cast(out_dt)).otherwise(as_other.cast(out_dt))
 
 
 def _round_negative_int(xi, k: int, mode: str):
