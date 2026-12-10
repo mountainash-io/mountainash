@@ -1344,8 +1344,9 @@ def _lower_field_value(
         fmt = fld.format if fld.format in {"default", "topojson"} else "default"
         expr = expr.geo.serialize_geojson(format=fmt, field_name=output_name)
     elif fld.type == UniversalType.GEOJSON and lexical:
-        fmt = fld.format if fld.format in {"default", "topojson"} else "default"
-        expr = expr.geo.parse_geojson(format=fmt, field_name=output_name, failure_behavior=failure)
+        # JSON text passes through unchanged, as ARRAY/OBJECT text does; the
+        # type_format and geojson checks decode it, so invalid text fails row-level.
+        pass
     elif fld.type == UniversalType.YEAR and canonical in {
         MountainashDtype.I8, MountainashDtype.I16, MountainashDtype.I32, MountainashDtype.I64,
         MountainashDtype.U8, MountainashDtype.U16, MountainashDtype.U32, MountainashDtype.U64,

@@ -1,14 +1,14 @@
 """GEOJSON fields validate their values on non-empty data (backlog 404).
 
-Conform turns a GeoJSON value into JSON text; the ``<field>_type_format`` and
+Conform passes GeoJSON JSON text through (struct sources are serialized on Polars); the ``<field>_type_format`` and
 ``<field>_geojson`` checks decode that text with conform's strict structured loader
 (unique object keys, finite numbers, object root) before judging it. Valid values pass,
 invalid ones fail with row-level failure cases, undecodable text fails ``type_format`` and
 is unknown to the other value checks, and null passes.
 
 Two levels are tested. The value rules run on every backend over a text column, with no
-conform step. The compiled datacontract also runs conform: that step lowers GEOJSON on
-Polars only, so the other backends carry a strict xfail for the declared conform refusal.
+conform step. The compiled datacontract also runs conform, which passes GEOJSON text through
+unchanged on every backend; the checks decode it.
 """
 from __future__ import annotations
 
@@ -88,19 +88,6 @@ class TestValueRulesDecodeText:
         assert summary["unknown_count"] == 1
 
 
-def _contract_backend(name: str):
-    if name in ("polars", "polars-lazy"):
-        return name
-    return pytest.param(
-        name,
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="conform lowers GEOJSON to JSON text on Polars only; Narwhals and Ibis raise "
-            "ConformTransformError (capability: GeoJSON unavailable)",
-        ),
-    )
-
-
 def _contract_summaries(backend_name, backend_factory, values):
     schema = ma.TableSchema(
         fields={"area": ma.FieldDefinition(type=UniversalType.GEOJSON)}
@@ -113,7 +100,7 @@ def _contract_summaries(backend_name, backend_factory, values):
 
 
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", [_contract_backend(name) for name in ALL_BACKENDS])
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestCompiledDatacontract:
     def test_valid_geojson_passes_type_format_and_geojson(self, backend_name, backend_factory):
         summaries, result = _contract_summaries(backend_name, backend_factory, [VALID, VALID])
