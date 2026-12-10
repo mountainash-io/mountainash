@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — 2026-12-10 (round half-to-even, backlog 244, sweep 434)
+
+### Breaking
+- `round()` ties now go to even on every backend except Narwhals-on-PyArrow floats. Ibis-DuckDB and Ibis-SQLite rounded ties away from zero (`2.5 → 3`, `round(2)` of `0.125 → 0.13`); they now match Polars, pandas and Narwhals (`2.5 → 2`, `0.12`). Float `round(0)` on Ibis returns float64 (was int64) and no longer raises on `inf`/`1e307`. Callers relying on half-away use `round(n, mode="half_away_from_zero")`.
+
+### Fixed
+- `round(-1)` (negative `decimals`) no longer raises `OverflowError` on Polars and Narwhals-Polars, and rounds integers exactly over the whole int64 domain on Polars, Narwhals-Polars and Ibis. Decimal `round` on Ibis-DuckDB is exact (no float intermediate) and honours `mode`.
+
+### Added
+- `round(decimals, mode=)` with `"half_to_even"`, `"half_away_from_zero"`, `"to_zero"`. Narwhals routes accept `"half_to_even"` and refuse the other two through a declared capability policy (narwhals#3698).
+
+### Known divergences (declared, strict-xfail pinned; NW-MATH-11)
+- Narwhals-on-PyArrow rounds float and Decimal ties half away from zero (`round(0)` of `2.5` is `3.0`) and for negative `decimals`: Narwhals' PyArrow `Expr.round` has no mode (narwhals#3698) and no dtype-free Narwhals expression can correct it. It, and PyArrow-backed pandas, raise `ArrowInvalid` when `x * 10**decimals` overflows (`round(1e307, 2)`); both PyArrow routes cannot round int64 to 19 or more negative digits; numpy-backed pandas rounds large int64 through float.
+- Floats of magnitude 2**52 or more with negative `decimals` can be one ulp inexact on Polars-engine routes (`round(5.4340135638844944e23, -1)`), pinned by `test_large_float_negative_decimals`.
+
 ## Unreleased — 2026-12-10 (captured-source reuse, backlog 435)
 
 ### Changed

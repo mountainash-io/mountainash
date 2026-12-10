@@ -280,7 +280,7 @@ print(
 These are ordinary boolean operations on nullable columns. Mountainash also has explicit ternary operations (`t_and`, `t_gt` and the rest) that treat unknown as a value in its own right and let sentinel values count as unknown; they are described in [Ternary logic](../06-ternary-logic/index.md).
 
 <!-- concept:347 -->
-Rounding methods are `ceil()`, `floor()` and `round(decimals)`, where `decimals` must be a literal `int` (an expression raises `TypeError`). Logarithms are `ln()`, `log10()`, `log2()`, `log1p()` and `log(base)`.
+Rounding methods are `ceil()`, `floor()` and `round(decimals, mode=None)`, where `decimals` must be a literal `int` and `mode` a literal `str` (an expression raises `TypeError`; an unknown mode raises `InvalidOptionValueError`). Logarithms are `ln()`, `log10()`, `log2()`, `log1p()` and `log(base)`.
 
 ```python
 values = pl.DataFrame({"v": [2.345, -1.5, 100.0]})
@@ -311,7 +311,7 @@ shape: (3, 5)
 ```
 
 !!! warning "Backend limit"
-    `round()` uses the backend's tie-breaking rule, and `%` uses the backend's sign convention. Polars rounds halves to even and gives the remainder the divisor's sign; DuckDB through Ibis rounds halves away from zero, returns an integer from `round()`, and gives the remainder the dividend's sign. The cross-backend tests accept either result (source: `tests/expressions/cross_backend/test_edge_cases_numeric.py`). For exact, explicit rounding, cast to a `DecimalDtype` with a `rounding=` mode.
+    `round(decimals)` rounds ties to even on every backend except Narwhals-on-PyArrow floats (`2.5 → 2`). For floats with `decimals >= 0` ties are judged on the IEEE product `x * 10**decimals` (`round(2)` of `2.675` is `2.68`, of `1.005` is `1.0`); with negative `decimals` they are exact on the binary value (floats of magnitude 2**52 or more may be off by a few ulps on Polars-engine routes). Pass `mode="half_away_from_zero"` or `mode="to_zero"` to choose another rule; `mode="half_to_even"` restates the default. Narwhals-backed routes (`narwhals-polars`, `narwhals-lazy`, `narwhals-pandas`, `narwhals-pyarrow`, `pandas`) accept the default and `mode="half_to_even"` and refuse the other two modes with a `BackendCapabilityError` until narwhals#3698 lands. Float input returns float64; integer input with non-negative `decimals` is returned unchanged in every mode; negative `decimals` rounds to tens, hundreds, … and keeps the integer dtype, exact over the whole int64 domain except where the correctly rounded result does not fit int64. `Decimal` operands keep their scale and honour every mode exactly (no float intermediate). Known, declared limits: Narwhals-on-PyArrow rounds ties away from zero for floats, `Decimal` and negative `decimals` (NW-MATH-11), and raises `ArrowInvalid` when `x * 10**decimals` overflows (`round(1e307, 2)`), as does PyArrow-backed pandas; PyArrow and ArrowDtype pandas cannot round int64 to 19 or more negative digits; numpy-backed pandas rounds large int64 through float. `%` uses the backend's sign convention: Polars gives the remainder the divisor's sign and DuckDB through Ibis gives it the dividend's sign (source: `tests/expressions/cross_backend/test_round_modes.py`). For exact, explicit rounding, cast to a `DecimalDtype` with a `rounding=` mode.
 
     ```python
     edge = pl.DataFrame({"v": [0.5, 1.5, 2.5, -2.5], "a": [-7, 7, -7, 7], "b": [3, -3, -3, 3]})
@@ -321,7 +321,7 @@ shape: (3, 5)
 
     ```text
     {'v': [0.0, 2.0, 2.0, -2.0], 'mod': [2, -2, -1, 1]}
-    {'v': [1, 2, 3, -3], 'mod': [-1, 1, -1, 1]}
+    {'v': [0.0, 2.0, 2.0, -2.0], 'mod': [-1, 1, -1, 1]}
     ```
 
 ## Casting, cast safety and nulls
