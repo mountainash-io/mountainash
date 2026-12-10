@@ -5,6 +5,7 @@
 ### Fixed
 - A field declared `type=GEOJSON` with a JSON text source passes through conform unchanged on every backend, as ARRAY and OBJECT text does; the `<field>_type_format` and `<field>_geojson` checks decode it. Compiled contracts now validate on all nine backends (valid passes, invalid fails row-level, null passes) instead of reporting `error` outside Polars. Invalid text no longer throws in conform: it fails `type_format(geojson)`.
 - Nested GEOJSON members and ARRAY elements decode JSON text before the GeoJSON checks (`/shape geojson.object` no longer fails valid text), and struct-typed members and elements are serialized to JSON text in conform, so valid values pass and null-coordinate rows fail row-level instead of erroring with a struct-to-string cast.
+- A decoded object or array reaching a JSON-dtype leaf in structured transport (a GEOJSON member of OBJECT text, a GEOJSON element of ARRAY text) is carried as compact JSON text instead of failing with `BackendCapabilityError: Structured conversion to JSON is unsupported by direct Arrow casting`, so these payloads validate on all nine backends (backlog 404).
 
 ### Changed
 - Struct-typed GEOJSON sources, and `parse_geojson`/`serialize_geojson` directly, are refused outside Polars through a declared GATE/BLOCK capability policy (`BackendCapabilityError` with the function key) instead of a raw `NotImplementedError`, on every Narwhals and Ibis dialect.

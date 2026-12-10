@@ -175,3 +175,61 @@ def test_struct_source_serializes_on_polars_and_is_a_declared_refusal_elsewhere(
         ):
             assert errors["area_type_format"] is not None
             assert errors["area_type_format"].startswith("BackendCapabilityError:"), errors
+
+
+# -- GEOJSON embedded as an object inside OBJECT / ARRAY text (backlog 404) ----
+
+def _embedded_summaries(backend_name, backend_factory, field, texts):
+    schema = ma.TableSchema(fields_match="open", fields={"payload": field})
+    frame = backend_factory.create({"payload": texts}, backend_name)
+    result = ValidationRunner().validate_relation(
+        ma.relation(frame), plan=compile_datacontract(schema)
+    )
+    return {r["check_id"]: r for r in result.check_summaries.to_dicts()}, result
+
+
+_SHAPE_OBJECT = ma.FieldDefinition(
+    type=UniversalType.OBJECT,
+    fields={"shape": ma.FieldDefinition(type=UniversalType.GEOJSON)},
+)
+_SHAPE_ARRAY = ma.FieldDefinition(
+    type=UniversalType.ARRAY, element=ma.FieldDefinition(type=UniversalType.GEOJSON)
+)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+class TestEmbeddedGeojsonObjects:
+    def test_object_text_with_valid_and_null_members_passes(self, backend_name, backend_factory):
+        summaries, result = _embedded_summaries(
+            backend_name, backend_factory, _SHAPE_OBJECT,
+            ['{"shape": {"type":"Point","coordinates":[1,2]}}', '{"shape": null}'],
+        )
+
+        assert summaries["payload_type_format"]["status"] == "passed"
+        assert summaries["payload_nested"]["status"] == "passed"
+        assert result.failure_cases.height == 0
+
+    def test_object_text_with_invalid_member_fails_at_the_member_path(
+        self, backend_name, backend_factory
+    ):
+        summaries, result = _embedded_summaries(
+            backend_name, backend_factory, _SHAPE_OBJECT,
+            ['{"shape": {"type":"Point","coordinates":[1,2]}}', '{"shape": {"type":"Point"}}'],
+        )
+
+        assert summaries["payload_nested"]["status"] == "failed"
+        cases = result.failure_cases.filter(result.failure_cases["check_id"] == "payload_nested")
+        assert cases.height >= 1
+        assert all(path.startswith("/shape") for path in cases["instance_path"].to_list())
+
+    def test_array_text_with_geojson_elements(self, backend_name, backend_factory):
+        summaries, result = _embedded_summaries(
+            backend_name, backend_factory, _SHAPE_ARRAY,
+            ['[{"type":"Point","coordinates":[1,2]}, null]', '[{"type":"Point"}]'],
+        )
+
+        assert summaries["payload_nested"]["status"] == "failed"
+        cases = result.failure_cases.filter(result.failure_cases["check_id"] == "payload_nested")
+        assert cases.height >= 1
+        assert all(path.startswith("/0") for path in cases["instance_path"].to_list())
