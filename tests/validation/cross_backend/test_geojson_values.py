@@ -145,23 +145,33 @@ def test_struct_source_serializes_on_polars_and_is_a_declared_refusal_elsewhere(
     schema = ma.TableSchema(
         fields={"area": ma.FieldDefinition(type=UniversalType.GEOJSON)}
     )
-    if backend_name in ("pandas", "narwhals-pandas"):
-        pytest.skip("pandas object columns carry no struct shape evidence")
-    try:
-        frame = backend_factory.create({"area": STRUCT_ROWS}, backend_name)
-    except Exception as exc:  # backend cannot even hold a struct column
-        pytest.skip(f"{backend_name} cannot build a struct column: {exc}")
-    def run():
-        return ValidationRunner().validate_relation(
-            ma.relation(frame), plan=compile_datacontract(schema)
-        )
+    from ibis.common.exceptions import UnsupportedBackendType
 
-    if backend_name in ("polars", "polars-lazy"):
-        summaries = {r["check_id"]: r for r in run().check_summaries.to_dicts()}
-        assert summaries["area_type_format"]["status"] == "passed"
-        assert summaries["area_geojson"]["status"] == "passed"
-        return
-    result = run()
-    errors = {r["check_id"]: r["error"] for r in result.check_summaries.to_dicts()}
-    assert errors["area_type_format"] is not None
-    assert errors["area_type_format"].startswith("BackendCapabilityError:"), errors
+    from fixtures.call_expectations import expect_call_failure
+
+    with expect_call_failure(
+        when=backend_name == "ibis-sqlite",
+        errors=(UnsupportedBackendType,),
+        reason="ibis-sqlite has no struct type, so a struct source cannot exist (intrinsic)",
+    ):
+        frame = backend_factory.create({"area": STRUCT_ROWS}, backend_name)
+
+        def run():
+            return ValidationRunner().validate_relation(
+                ma.relation(frame), plan=compile_datacontract(schema)
+            )
+
+        if backend_name in ("polars", "polars-lazy"):
+            summaries = {r["check_id"]: r for r in run().check_summaries.to_dicts()}
+            assert summaries["area_type_format"]["status"] == "passed"
+            assert summaries["area_geojson"]["status"] == "passed"
+            return
+        errors = {r["check_id"]: r["error"] for r in run().check_summaries.to_dicts()}
+        with expect_call_failure(
+            when=backend_name in ("pandas", "narwhals-pandas"),
+            errors=(AssertionError,),
+            reason="pandas object columns carry no struct shape evidence: "
+            "UnresolvedSourceTypeError precedes the serialize_geojson gate",
+        ):
+            assert errors["area_type_format"] is not None
+            assert errors["area_type_format"].startswith("BackendCapabilityError:"), errors
