@@ -50,24 +50,50 @@ class SubstraitWindowArithmeticExpressionSystemProtocol(Protocol[ExpressionT]):
         """
         ...
 
-    def percent_rank(self) -> ExpressionT:
+    def percent_rank(
+        self,
+        *,
+        order_by: Sequence[tuple[ExpressionT, bool]] = (),
+        partition_by: Sequence[ExpressionT] = (),
+    ) -> ExpressionT:
         """the relative rank of the current row.
+
+        order_by: visitor-supplied (key, descending) pairs in priority order.
+        partition_by: native partition expressions, for backends that cannot infer partitioning from ``.over()``.
 
         Substrait: percent_rank
         URI: https://raw.githubusercontent.com/substrait-io/substrait/main/extensions/functions_arithmetic.yaml
         """
         ...
 
-    def cume_dist(self) -> ExpressionT:
+    def cume_dist(
+        self,
+        *,
+        order_by: Sequence[tuple[ExpressionT, bool]] = (),
+        partition_by: Sequence[ExpressionT] = (),
+    ) -> ExpressionT:
         """the cumulative distribution.
+
+        order_by: visitor-supplied (key, descending) pairs in priority order.
+        partition_by: native partition expressions, for backends that cannot infer partitioning from ``.over()``.
 
         Substrait: cume_dist
         URI: https://raw.githubusercontent.com/substrait-io/substrait/main/extensions/functions_arithmetic.yaml
         """
         ...
 
-    def ntile(self, x: ExpressionT, /) -> ExpressionT:
+    def ntile(
+        self,
+        x: ExpressionT,
+        /,
+        *,
+        order_by: Sequence[tuple[ExpressionT, bool]] = (),
+        partition_by: Sequence[ExpressionT] = (),
+    ) -> ExpressionT:
         """Return an integer ranging from 1 to the argument value,dividing the partition as equally as possible.
+
+        order_by: visitor-supplied (key, descending) pairs in priority order.
+        partition_by: native partition expressions, for backends that cannot infer partitioning from ``.over()``.
 
         Substrait: ntile
         URI: https://raw.githubusercontent.com/substrait-io/substrait/main/extensions/functions_arithmetic.yaml

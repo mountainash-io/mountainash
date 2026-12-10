@@ -125,6 +125,7 @@ SUBSTRAIT_OPERATIONS = [
         substrait_rel="SortRel",
         protocol_method=SubstraitSortRelationSystemProtocol.sort,
         args=(_IN, ArgBinding("sort_fields", ArgKind.LITERAL)),
+        gate_params=("mixed_nulls_last",),
     ),
     RelationOperationDef(
         operation_key=RS.FETCH,
@@ -159,6 +160,8 @@ SUBSTRAIT_OPERATIONS = [
         substrait_rel="AggregateRel",  # groupings-only AggregateRel
         protocol_method=SubstraitAggregateRelationSystemProtocol.distinct,
         args=(_IN, ArgBinding("keys", ArgKind.EXPRESSION_LIST)),
+        options=("keep", "order_by", "maintain_order"),
+        gate_params=("needs_row_number",),
     ),
     RelationOperationDef(
         operation_key=RS.UNION_ALL,

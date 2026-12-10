@@ -7,6 +7,44 @@
 - Keyed identity on plain columns (`RowIdentity("keyed", ...)` with no structured fields) is checked with native aggregate queries using the backend's own key equality. Diagnostics and `IdentityInvalidError` are unchanged.
 - If the shared read fails, only the checks that need local values report `"error"`; other checks run. When keyed identity needs the read, every check reports `"error"`, as a preparation failure does.
 - `ValidationResult._materialized_source` is kept only for a failed datacontract `Validator` run, where `processor.pivot_all_fields()` and `interpolate_messages()` need it; other results no longer retain the source.
+## Unreleased — 2026-12-10 (windows and ranks, backlog 398, 376)
+
+### Fixed
+- Ibis `.over(rows_between=...)` frames with preceding bounds: `(-1, 0)` and `(-2, -1)` raised `IbisInputError` and `(-1, 1)` returned a shifted frame. Preceding offsets are now signed as Ibis expects, so every frame shape matches SQL `ROWS BETWEEN` on DuckDB and SQLite (backlog 398 part 1).
+- A row whose sort keys are all null gets a null rank for `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist` and `ntile` on every backend; with several sort keys a partially-null row is ranked with its null keys first. DuckDB and SQLite ranked null keys last, Polars `percent_rank`/`cume_dist` ranked nulls first and treated ties as distinct, `ntile` was 0-based on Ibis and used `floor(i*n/N)` sizes on Polars; it is now 1-based with SQL bucket sizes, over the ranked rows only. Narwhals multi-key ranks order null keys first (they ranked them last). `percent_rank` is `0.0` when one row is ranked (backlog 376).
+
+### Changed
+- `.over(rows_between=...)` is refused with `BackendCapabilityError` on Polars (it silently returned whole-partition results; row-frame lowering is backlog 398 part 2) and on every Narwhals dialect, through a declared GATE/BLOCK policy keyed on the new `__window__.framed` window-shape fact. Ibis (DuckDB, SQLite) refuses one framed `.over()` expression that mixes a rank function with an aggregate, because the rank function drops the frame.
+- `percent_rank`, `cume_dist` and `ntile` on Narwhals raise `BackendCapabilityError` through a declared gate (was a backend-raised `NotImplementedError`).
+## Unreleased — 2026-12-10 (round half-to-even, backlog 244, sweep 434)
+
+### Breaking
+- `round()` ties now go to even on every backend except Narwhals-on-PyArrow floats. Ibis-DuckDB and Ibis-SQLite rounded ties away from zero (`2.5 → 3`, `round(2)` of `0.125 → 0.13`); they now match Polars, pandas and Narwhals (`2.5 → 2`, `0.12`). Float `round(0)` on Ibis returns float64 (was int64) and no longer raises on `inf`/`1e307`. Callers relying on half-away use `round(n, mode="half_away_from_zero")`.
+
+### Fixed
+- `round(-1)` (negative `decimals`) no longer raises `OverflowError` on Polars and Narwhals-Polars, and rounds integers exactly over the whole int64 domain on Polars, Narwhals-Polars and Ibis. Decimal `round` on Ibis-DuckDB is exact (no float intermediate) and honours `mode`.
+
+### Added
+- `round(decimals, mode=)` with `"half_to_even"`, `"half_away_from_zero"`, `"to_zero"`. Narwhals routes accept `"half_to_even"` and refuse the other two through a declared capability policy (narwhals#3698).
+
+### Known divergences (declared, strict-xfail pinned; NW-MATH-11)
+- Narwhals-on-PyArrow rounds float and Decimal ties half away from zero (`round(0)` of `2.5` is `3.0`) and for negative `decimals`: Narwhals' PyArrow `Expr.round` has no mode (narwhals#3698) and no dtype-free Narwhals expression can correct it. It, and PyArrow-backed pandas, raise `ArrowInvalid` when `x * 10**decimals` overflows (`round(1e307, 2)`); both PyArrow routes cannot round int64 to 19 or more negative digits; numpy-backed pandas rounds large int64 through float.
+- Narwhals-on-Polars `round(-k)` on an integer column keeps exact values but widens the dtype when `10**k` exceeds the integer range (Int8 `round(-3)` returns Int16): Narwhals cannot see the operand dtype. Polars and Ibis keep the dtype.
+- PyArrow-backed pandas and Narwhals-on-PyArrow `Decimal` `round` keep the input precision: a carry into a new digit (`Decimal(2,1)` `9.5.round(0)`) overflows silently and negative digits beyond `precision - scale` raise `ArrowInvalid`; native pyarrow float `round` also returns values within one ulp of a representable result unchanged (`round(1.9000000000000001, 1)`).
+- Floats of magnitude 2**52 or more with negative `decimals` can be one ulp inexact on Polars-engine routes (`round(5.4340135638844944e23, -1)`), pinned by `test_large_float_negative_decimals`.
+## Unreleased — 2026-12-10 (relation verbs, backlog 405, 406)
+
+### Fixed
+- `Relation.unique("col", ...)` returns whole rows on every backend; Ibis returned only the key columns. `keep="none"` keeps only keys that occur once everywhere; `keep="any"` returns one whole row per key; an invalid `keep` raises `ValueError`; schema inference reports the full input schema for subset `unique` (backlog 406).
+- `top_k`/`bottom_k` rank nulls after every non-null value on every backend, as Polars does; Polars/pandas/Narwhals ranked them first (backlog 405).
+
+### Added
+- `Relation.sort(..., nulls_last=False)` (`bool` or one bool per column; Narwhals-backed sources refuse mixed values with `BackendCapabilityError`).
+- `Relation.unique(..., maintain_order=False, order_by=None)`. Keyed `keep="first"`/`"last"` and `maintain_order=True` follow input row order on Polars, pandas and Narwhals-eager, and raise `BackendCapabilityError` on Ibis and Narwhals-lazy unless `order_by=` is given; whole-row `unique(keep="first"/"last")` is ordinary DISTINCT everywhere (backlog 406).
+
+### Breaking
+- `sort` puts nulls FIRST by default in both directions on every backend, matching Polars. Polars-backed and Ibis relations previously put nulls last; pandas/Narwhals already put them first. Pass `nulls_last=True` for the old placement. Window `order_by` null placement is unchanged (backlog 405).
+- `unique` on the Ibis Polars backend with columns or `keep` raises `BackendCapabilityError` (it lowers to a window function that backend lacks, IB-REL-01); it returned key columns only before.
 
 ## Unreleased — 2026-12-10 (captured-source reuse, backlog 435)
 

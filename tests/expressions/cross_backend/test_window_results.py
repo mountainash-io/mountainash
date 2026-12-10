@@ -323,7 +323,7 @@ class TestWindowNtile:
         with expect_call_failure(
             when=backend_name in ('ibis-duckdb', 'ibis-sqlite') or backend_name in ('narwhals-polars', 'narwhals-pandas', 'narwhals-lazy', 'narwhals-pyarrow', 'pandas'),
             reason=(('ntile() is unsupported off Polars' if backend_name in ('ibis-duckdb', 'ibis-sqlite') else 'ntile() is unsupported off Polars')),
-            errors=(((SignatureValidationError,) if backend_name in ('ibis-duckdb', 'ibis-sqlite') else (NotImplementedError,))),
+            errors=(((SignatureValidationError,) if backend_name in ('ibis-duckdb', 'ibis-sqlite') else (BackendCapabilityError,))),
         ):
             result = (
                 ma.relation(df)
@@ -340,7 +340,7 @@ class TestWindowNtile:
         with expect_call_failure(
             when=backend_name in ('pandas', 'narwhals-pandas', 'narwhals-polars', 'narwhals-lazy', 'narwhals-pyarrow') or backend_name in ('ibis-duckdb', 'ibis-sqlite'),
             reason=('ntile() is unsupported off Polars' if backend_name in ('pandas', 'narwhals-pandas', 'narwhals-polars', 'narwhals-lazy', 'narwhals-pyarrow') else ('ntile() is unsupported off Polars' if backend_name in ('ibis-duckdb', 'ibis-sqlite') else 'ntile() is unsupported off Polars')),
-            errors=((NotImplementedError,) if backend_name in ('pandas', 'narwhals-pandas', 'narwhals-polars', 'narwhals-lazy', 'narwhals-pyarrow') else ((SignatureValidationError,) if backend_name in ('ibis-duckdb', 'ibis-sqlite') else (OperationNotDefinedError,))),
+            errors=((BackendCapabilityError,) if backend_name in ('pandas', 'narwhals-pandas', 'narwhals-polars', 'narwhals-lazy', 'narwhals-pyarrow') else ((SignatureValidationError,) if backend_name in ('ibis-duckdb', 'ibis-sqlite') else (OperationNotDefinedError,))),
         ):
             result = (
                 ma.relation(df)
@@ -626,8 +626,8 @@ class TestWindowPercentRank:
         expr = ma.col("score").percent_rank().over("group", order_by="score")
         with expect_call_failure(
             when=backend_name in ('pandas', 'narwhals-polars', 'narwhals-pandas', 'narwhals-lazy', 'narwhals-pyarrow'),
-            reason=('percent_rank/cume_dist/nth_value and diff(n>1) raise on pandas/narwhals'),
-            errors=((NotImplementedError,)),
+            reason=('percent_rank/cume_dist are refused on Narwhals by a declared gate'),
+            errors=((BackendCapabilityError,)),
         ):
             result = (
                 ma.relation(df)
@@ -650,8 +650,8 @@ class TestWindowCumeDist:
         expr = ma.col("score").cume_dist().over("group", order_by="score")
         with expect_call_failure(
             when=backend_name in ('pandas', 'narwhals-polars', 'narwhals-pandas', 'narwhals-lazy', 'narwhals-pyarrow'),
-            reason=('percent_rank/cume_dist/nth_value and diff(n>1) raise on pandas/narwhals'),
-            errors=((NotImplementedError,)),
+            reason=('percent_rank/cume_dist are refused on Narwhals by a declared gate'),
+            errors=((BackendCapabilityError,)),
         ):
             result = (
                 ma.relation(df)

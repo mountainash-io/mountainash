@@ -41,6 +41,8 @@ class SubstraitScalarRoundingExpressionSystemProtocol(Protocol[ExpressionT]):
     def round(self, x: ExpressionT, /, s: int, rounding: Optional[str] = None) -> ExpressionT:
         """Rounding the value `x` to `s` decimal places.
 
+        `rounding`: None => half_to_even; else one of `DECIMAL_ROUNDING_MODES` (mountainash
+        vocabulary, not the Substrait `TIE_*` enum). 432 conform reuses this method.
 
         Substrait: round
         URI: https://raw.githubusercontent.com/substrait-io/substrait/main/extensions/functions_rounding.yaml

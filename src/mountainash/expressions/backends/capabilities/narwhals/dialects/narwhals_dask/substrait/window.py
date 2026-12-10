@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+from mountainash.expressions.backends.capabilities._framed_window import (
+    FRAMED_SUBSTRAIT_WINDOW_KEYS as _FRAMED_KEYS,
+    DISTRIBUTION_MESSAGE_NARWHALS,
+    FRAMED_MESSAGE_NARWHALS,
+    NARWHALS_DISTRIBUTION_KEYS,
+    with_refusals,
+)
+from mountainash.expressions.backends.capabilities.narwhals.dialects.narwhals_dask._scope import SCOPE as _DIALECT_SCOPE
+
 from mountainash.core.capabilities.applicability import unbounded
 from mountainash.core.capabilities.declarations import (
     CapabilityKey,
@@ -43,7 +52,7 @@ _DESCENDING_KEYS = tuple(
     )
 )
 
-SEGMENT = CapabilitySegment(
+_SEGMENT = CapabilitySegment(
     domain=Domain.WINDOW,
     changes=(),
     policies=tuple(
@@ -59,4 +68,11 @@ SEGMENT = CapabilitySegment(
         )
         for key in _DESCENDING_KEYS
     ),
+)
+
+SEGMENT = with_refusals(
+    with_refusals(_SEGMENT, _DIALECT_SCOPE, _FRAMED_KEYS, FRAMED_MESSAGE_NARWHALS),
+    _DIALECT_SCOPE,
+    NARWHALS_DISTRIBUTION_KEYS,
+    DISTRIBUTION_MESSAGE_NARWHALS,
 )

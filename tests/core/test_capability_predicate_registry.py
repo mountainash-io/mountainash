@@ -630,6 +630,21 @@ def test_window_shape_policy_rejected_on_non_window_operation(isolated):
         CapabilityRegistry.register_segment(_window_segment(_window_shape_policy(_OP, "multi_key")))
 
 
+def test_window_shape_policy_accepted_on_aggregate_operation(isolated):
+    """Window-shape facts are bound for window functions and aggregates (framed aggregates)."""
+    from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_SUBSTRAIT_SCALAR_AGGREGATE
+
+    segment = BoundSegment(
+        "mountainash.expressions.backends.capabilities.polars.dialects.polars.substrait.aggregate.shape",
+        _SCOPE,
+        CapabilitySegment(
+            Domain.AGGREGATE,
+            policies=(_window_shape_policy(FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM, "framed"),),
+        ),
+    )
+    CapabilityRegistry.register_segment(segment)
+
+
 def test_window_root_is_reserved_as_call_binding():
     from mountainash.core.capabilities.predicates import WINDOW_ROOT, bind_expression_call
 

@@ -73,25 +73,57 @@ def _normalize_execution_target(value: Any) -> ExecutionTarget | None:
     raise ValueError("execute_on must be None, 'left', 'right', or ExecutionTarget")
 
 
+def _broadcast_sort_flags(name: str, value: Union[bool, Sequence[bool]], count: int) -> list[bool]:
+    if isinstance(value, bool):
+        return [value] * count
+    flags = list(value)
+    if len(flags) != count:
+        raise ValueError(
+            f"Length of {name} ({len(flags)}) does not match "
+            f"number of sort columns ({count})"
+        )
+    return flags
+
+
 def _normalize_sort_fields(
     columns: tuple[Any, ...],
-    descending: Union[bool, list[bool]],
+    descending: Union[bool, Sequence[bool]],
+    nulls_last: Union[bool, Sequence[bool]] = False,
 ) -> list[SortField]:
-    """Convert column names and descending flags to SortField objects."""
+    """Convert column names and flags to SortField objects.
+
+    Null placement is decided here (default nulls first, as Polars), NOT in
+    SortField's own default, which window ``order_by`` shares.
+    """
     cols = list(columns)
-    if isinstance(descending, bool):
-        desc_list = [descending] * len(cols)
-    else:
-        desc_list = list(descending)
-        if len(desc_list) != len(cols):
-            raise ValueError(
-                f"Length of descending ({len(desc_list)}) does not match "
-                f"number of sort columns ({len(cols)})"
-            )
+    desc_list = _broadcast_sort_flags("descending", descending, len(cols))
+    nulls_list = _broadcast_sort_flags("nulls_last", nulls_last, len(cols))
     return [
-        SortField(column=c, descending=d)
-        for c, d in zip(cols, desc_list)
+        SortField(column=c, descending=d, nulls_last=n)
+        for c, d, n in zip(cols, desc_list, nulls_list)
     ]
+
+
+_UNIQUE_KEEP = ("any", "first", "last", "none")
+
+
+def _effective_keep(
+    keys: list[Any], keep: str, maintain_order: bool, order_by: Optional[list[str]],
+) -> str:
+    """Whole-row ``first``/``last`` pick between identical rows: plain DISTINCT, unless the
+    caller asks for kept-row positions (``maintain_order``) with no ``order_by`` to define them."""
+    if not keys and keep in ("first", "last") and (not maintain_order or order_by):
+        return "any"
+    return keep
+
+
+def _normalize_order_by(order_by: Union[str, Sequence[str], None]) -> Optional[list[str]]:
+    if order_by is None:
+        return None
+    cols = [order_by] if isinstance(order_by, str) else list(order_by)
+    if not cols or not all(isinstance(c, str) and c for c in cols):
+        raise ValueError("order_by must be a column name or a non-empty sequence of column names")
+    return cols
 
 
 def _to_relation_node(other: Any) -> RelationNode:
@@ -401,9 +433,10 @@ class Relation(RelationBase):
         self,
         *by: Any,
         descending: Union[bool, list[bool]] = False,
+        nulls_last: Union[bool, Sequence[bool]] = False,
     ) -> Relation:
-        """Sort rows."""
-        sort_fields = _normalize_sort_fields(by, descending)
+        """Sort rows. Nulls come first unless ``nulls_last`` (Polars semantics)."""
+        sort_fields = _normalize_sort_fields(by, descending, nulls_last)
         return self._make(
             SortRelNode(input=self._node, sort_fields=sort_fields)
         )
@@ -514,11 +547,24 @@ class Relation(RelationBase):
         *columns: Any,
         subset: Optional[list[str]] = None,
         keep: str = "any",
+        maintain_order: bool = False,
+        order_by: Union[str, Sequence[str], None] = None,
     ) -> Relation:
-        """Return distinct rows.  Implemented as an aggregate with no measures."""
+        """Return distinct rows (whole rows), as Polars ``unique``.
+
+        ``first``/``last``/``maintain_order`` follow the input row order where the backend
+        has one, or ``order_by`` (ascending, nulls first) when given.
+        """
+        if keep not in _UNIQUE_KEEP:
+            raise ValueError(f"keep must be one of {_UNIQUE_KEEP}, got {keep!r}")
+        order_cols = _normalize_order_by(order_by)
         keys = list(columns) if columns else (subset or [])
         return self._make(
-            AggregateRelNode(input=self._node, keys=keys, measures=[])
+            AggregateRelNode(
+                input=self._node, keys=keys, measures=[],
+                keep=_effective_keep(keys, keep, maintain_order, order_cols),
+                order_by=order_cols, maintain_order=bool(maintain_order),
+            )
         )
 
     # --- Extension operations ---

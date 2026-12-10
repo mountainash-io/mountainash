@@ -38,12 +38,13 @@ class SubstraitNarwhalsWindowArithmeticExpressionSystem(NarwhalsBaseExpressionSy
 
     @staticmethod
     def _rank_key(order_by: Sequence[Tuple[NarwhalsExpr, bool]]) -> Tuple[NarwhalsExpr, bool]:
-        """One rankable key for several sort keys (backlog 364).
+        """One rankable key for several sort keys (backlog 364, 376).
 
         Dense ranks are folded lexicographically, then compressed at each step.
         UInt64 arithmetic avoids overflowing Polars' UInt32 ranks. A null key
-        ranks last at the row count: when nulls exist, every non-null dense rank
-        is strictly smaller. Unsupported dialects are gated before lowering.
+        ranks first (rank 0, below every non-null dense rank), as Polars sorts a
+        partially-null struct; a row whose keys are all null is masked to a null
+        key and so unranked. Unsupported dialects are gated before lowering.
         """
         if len(order_by) == 1:
             return order_by[0]
@@ -51,9 +52,10 @@ class SubstraitNarwhalsWindowArithmeticExpressionSystem(NarwhalsBaseExpressionSy
         base = size + 1
         key = None
         for col, desc in order_by:
-            r = col.rank("dense", descending=desc).fill_null(size)
+            r = col.rank("dense", descending=desc).fill_null(0).cast(nw.UInt64)
             key = r if key is None else (key * base + r).rank("dense")
-        return key, False
+        present = nw.any_horizontal(*(~col.is_null() for col, _ in order_by), ignore_nulls=True)
+        return nw.when(present).then(key), False
 
     def row_number(self, *, order_by: Sequence[Tuple[NarwhalsExpr, bool]] = ()) -> NarwhalsExpr:
         """The number of the current row within its partition, starting at 1.
@@ -104,8 +106,15 @@ class SubstraitNarwhalsWindowArithmeticExpressionSystem(NarwhalsBaseExpressionSy
             "dense_rank() is not supported by the Narwhals backend without order_by."
         )
 
-    def percent_rank(self) -> NarwhalsExpr:
+    def percent_rank(
+        self,
+        *,
+        order_by: Sequence[Tuple[NarwhalsExpr, bool]] = (),
+        partition_by: Sequence[NarwhalsExpr] = (),
+    ) -> NarwhalsExpr:
         """The relative rank of the current row.
+
+        Refused before dispatch by the declared GATE; unreachable through the visitor.
 
         Raises:
             NotImplementedError: Narwhals doesn't support percent_rank.
@@ -114,8 +123,15 @@ class SubstraitNarwhalsWindowArithmeticExpressionSystem(NarwhalsBaseExpressionSy
             "percent_rank() is not supported by the Narwhals backend."
         )
 
-    def cume_dist(self) -> NarwhalsExpr:
+    def cume_dist(
+        self,
+        *,
+        order_by: Sequence[Tuple[NarwhalsExpr, bool]] = (),
+        partition_by: Sequence[NarwhalsExpr] = (),
+    ) -> NarwhalsExpr:
         """The cumulative distribution.
+
+        Refused before dispatch by the declared GATE; unreachable through the visitor.
 
         Raises:
             NotImplementedError: Narwhals doesn't support cume_dist.
@@ -128,8 +144,17 @@ class SubstraitNarwhalsWindowArithmeticExpressionSystem(NarwhalsBaseExpressionSy
     # Distribution Functions
     # =========================================================================
 
-    def ntile(self, x: NarwhalsExpr, /) -> NarwhalsExpr:
+    def ntile(
+        self,
+        x: NarwhalsExpr,
+        /,
+        *,
+        order_by: Sequence[Tuple[NarwhalsExpr, bool]] = (),
+        partition_by: Sequence[NarwhalsExpr] = (),
+    ) -> NarwhalsExpr:
         """Return an integer ranging from 1 to the argument value.
+
+        Refused before dispatch by the declared GATE; unreachable through the visitor.
 
         Args:
             x: Number of buckets (must be positive integer).
@@ -271,6 +296,7 @@ class SubstraitNarwhalsWindowArithmeticExpressionSystem(NarwhalsBaseExpressionSy
         order_by: List[Tuple[Any, bool]],
         lower_bound: Optional[WindowBound] = None,
         upper_bound: Optional[WindowBound] = None,
+        nulls_last: bool = False,
     ) -> NarwhalsExpr:
         """Apply window context to a Narwhals expression.
 
@@ -283,6 +309,7 @@ class SubstraitNarwhalsWindowArithmeticExpressionSystem(NarwhalsBaseExpressionSy
             order_by: List of (expression, descending) tuples.
             lower_bound: Optional frame lower bound.
             upper_bound: Optional frame upper bound.
+            nulls_last: Accepted for signature parity with Ibis; the engine's rank skips null keys natively.
 
         Returns:
             Expression with window context applied via .over().

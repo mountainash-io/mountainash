@@ -39,17 +39,20 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
     def _rank_key(order_by: Sequence[Tuple[PolarsExpr, bool]]) -> Tuple[PolarsExpr, bool]:
         """One rankable key for several sort keys, with its direction.
 
-        One key ranks natively with its direction. Several keys rank as a
-        struct; a descending key is replaced by its descending dense rank,
-        which sorts ascending in that key's descending order for any dtype.
+        One key ranks natively with its direction (Polars rank skips null keys).
+        Several keys rank as a struct; a descending key is replaced by its
+        descending dense rank, which sorts ascending in that key's descending
+        order for any dtype. A row whose keys are all null is masked to a null
+        struct (unranked); a partially-null row is ranked with its null fields first.
         """
         if len(order_by) == 1:
             return order_by[0]
+        present = pl.any_horizontal(*(key.is_not_null() for key, _ in order_by))
         fields = [
             (key.rank("dense", descending=True) if desc else key).alias(f"_k{i}")
             for i, (key, desc) in enumerate(order_by)
         ]
-        return pl.struct(fields), False
+        return pl.when(present).then(pl.struct(fields)).otherwise(None), False
 
     def row_number(self, *, order_by: Sequence[Tuple[PolarsExpr, bool]] = (), **kwargs: Any) -> PolarsExpr:
         """The number of the current row within its partition, starting at 1.
@@ -95,55 +98,72 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
             return key.rank(method="dense", descending=descending)
         return pl.int_range(1, pl.len() + 1)
 
-    def percent_rank(self, *, order_by_col: PolarsExpr | None = None, descending: bool = False) -> PolarsExpr:
-        """The relative rank of the current row.
+    def percent_rank(
+        self,
+        *,
+        order_by: Sequence[Tuple[PolarsExpr, bool]] = (),
+        partition_by: Sequence[PolarsExpr] = (),
+    ) -> PolarsExpr:
+        """The relative rank of the current row, over the ranked (non-null key) rows.
 
-        Args:
-            order_by_col: Optional ordering column for rank computation.
-            descending: Whether to rank in descending order.
-
-        Returns:
-            Percent rank expression (0 to 1).
+        Without a sort key the rank is positional.
         """
-        if order_by_col is not None:
-            r = order_by_col.rank(method="min", descending=descending)
+        if not order_by:
             n = pl.len()
-            return (r.cast(pl.Float64) - 1) / (n - 1).cast(pl.Float64)
-        n = pl.len()
-        return (pl.int_range(0, n).cast(pl.Float64)) / (n - 1).cast(pl.Float64)
+            return pl.int_range(0, n).cast(pl.Float64) / (n - 1).cast(pl.Float64)
+        key, descending = self._rank_key(order_by)
+        r = key.rank(method="min", descending=descending)
+        n = key.count()
+        ranked = (r - 1).cast(pl.Float64) / (n - 1).cast(pl.Float64)
+        return pl.when(r.is_null()).then(pl.lit(None, dtype=pl.Float64)).when(n > 1).then(ranked).otherwise(0.0)
 
-    def cume_dist(self) -> PolarsExpr:
-        """The cumulative distribution.
+    def cume_dist(
+        self,
+        *,
+        order_by: Sequence[Tuple[PolarsExpr, bool]] = (),
+        partition_by: Sequence[PolarsExpr] = (),
+    ) -> PolarsExpr:
+        """The cumulative distribution, over the ranked (non-null key) rows.
 
-        Returns:
-            Cumulative distribution expression (0 to 1).
-
-        Note:
-            Calculated as row_number / total_rows.
+        Without a sort key it is positional (row_number / total_rows).
         """
-        n = pl.len()
-        return (pl.int_range(1, n + 1).cast(pl.Float64)) / n.cast(pl.Float64)
+        if not order_by:
+            n = pl.len()
+            return pl.int_range(1, n + 1).cast(pl.Float64) / n.cast(pl.Float64)
+        key, descending = self._rank_key(order_by)
+        return key.rank(method="max", descending=descending).cast(pl.Float64) / key.count().cast(pl.Float64)
 
     # =========================================================================
     # Distribution Functions
     # =========================================================================
 
-    def ntile(self, x: PolarsExpr, /) -> PolarsExpr:
-        """Return an integer ranging from 1 to the argument value.
+    def ntile(
+        self,
+        x: PolarsExpr,
+        /,
+        *,
+        order_by: Sequence[Tuple[PolarsExpr, bool]] = (),
+        partition_by: Sequence[PolarsExpr] = (),
+    ) -> PolarsExpr:
+        """Return an integer ranging from 1 to the argument value (SQL bucket sizes).
 
-        Divides the partition as equally as possible.
+        The first ``N mod x`` buckets hold one extra row. ``N`` counts the ranked
+        (non-null key) rows; without a sort key it is the positional row count.
 
         Args:
             x: Number of buckets (must be positive integer).
-
-        Returns:
-            Bucket number for each row.
         """
-        # x is the number of buckets
-        n = pl.len()
-        # Bucket assignment: floor((row_num - 1) * buckets / n) + 1
-        row_nums = pl.int_range(0, n)
-        return (row_nums * x / n).floor().cast(pl.Int64) + 1
+        if not order_by:
+            n = pl.len().cast(pl.Int64)
+            rn0 = pl.int_range(0, pl.len()).cast(pl.Int64)
+        else:
+            key, descending = self._rank_key(order_by)
+            n = key.count().cast(pl.Int64)
+            rn0 = key.rank(method="ordinal", descending=descending).cast(pl.Int64) - 1
+        q, r = n // x, n % x
+        big = r * (q + 1)  # rows held by the r buckets that get one extra row
+        bucket = pl.when(rn0 < big).then(rn0 // (q + 1) + 1).otherwise(r + (rn0 - big) // q + 1)
+        return pl.when(rn0.is_null()).then(None).otherwise(bucket)
 
     # =========================================================================
     # Value Access Functions
@@ -243,6 +263,7 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
         order_by: List[Tuple[Any, bool]],
         lower_bound: Optional[WindowBound] = None,
         upper_bound: Optional[WindowBound] = None,
+        nulls_last: bool = False,
     ) -> PolarsExpr:
         """Apply window context to a Polars expression.
 
@@ -252,6 +273,7 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
             order_by: List of (expression, descending) tuples.
             lower_bound: Optional frame lower bound.
             upper_bound: Optional frame upper bound.
+            nulls_last: Accepted for signature parity with Ibis; the Polars rank skips null keys natively.
 
         Returns:
             Expression with window context applied via .over().
