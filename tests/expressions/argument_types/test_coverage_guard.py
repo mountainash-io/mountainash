@@ -522,6 +522,7 @@ _KNOWN_METADATA_ONLY_TESTED_PARAMS: dict[tuple[str, str | None, str, str], Known
         ('test_arg_types_boolean', 'MountainAshScalarTernaryExpressionSystemProtocol', 't_xor', 'right'),
         ('test_arg_types_boolean', 'MountainAshScalarTernaryExpressionSystemProtocol', 't_xor_parity', 'left'),
         ('test_arg_types_boolean', 'MountainAshScalarTernaryExpressionSystemProtocol', 't_xor_parity', 'right'),
+        ('test_arg_types_boolean', 'MountainAshScalarTernaryExpressionSystemProtocol', 'ternary_operand', 'x'),
         ('test_arg_types_boolean', 'MountainAshScalarTernaryExpressionSystemProtocol', 'to_ternary', 'operand'),
         ('test_arg_types_boolean', 'SubstraitScalarBooleanExpressionSystemProtocol', 'and_', 'args'),
         ('test_arg_types_boolean', 'SubstraitScalarBooleanExpressionSystemProtocol', 'and_not', 'a'),

@@ -246,6 +246,8 @@ def _init_shared_fkey_builders() -> dict[Enum, Callable[[], Any]]:
         FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST: lambda: s.cast(
             ma.DecimalDtype(precision=10, scale=3), rounding="half_to_even"
         ),
+        # Internal marker emitted by every ternary logic operator on a bare column.
+        FKEY_MOUNTAINASH_SCALAR_TERNARY.TERNARY_OPERAND: lambda: c.t_and(),
         FKEY_MOUNTAINASH_SCALAR_TERNARY.ALWAYS_TRUE: lambda: ma.always_true(),
         FKEY_MOUNTAINASH_SCALAR_TERNARY.ALWAYS_FALSE: lambda: ma.always_false(),
         FKEY_MOUNTAINASH_SCALAR_TERNARY.IS_TRUE: lambda: c.t_is_true(),

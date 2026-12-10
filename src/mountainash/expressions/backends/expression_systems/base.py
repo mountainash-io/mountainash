@@ -83,6 +83,32 @@ class BaseExpressionSystem(ABC):
             function_key=None,
         )
 
+    def ternary_operand_kind(self) -> str:
+        """Classify the operand under ternary coercion: ``"boolean"`` or ``"integer"``.
+
+        Reads only the declared operand metadata (item 67); refuses every other kind.
+        """
+        from mountainash.core.errors import TernaryOperandTypeError
+        from mountainash.core.types import BackendCapabilityError
+        from mountainash.expressions.core.expression_system.function_keys.enums import (
+            FKEY_MOUNTAINASH_SCALAR_TERNARY,
+        )
+
+        kind = self.operand_type("x").logical_kind
+        if kind in ("boolean", "integer"):
+            return kind
+        if kind == "unknown":
+            raise BackendCapabilityError(
+                "operand metadata is unresolved: the column has object or dynamic storage; "
+                "cast it to a Boolean or integer dtype before using it as a ternary operand",
+                backend=self.BACKEND_NAME,
+                function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.TERNARY_OPERAND,
+            )
+        raise TernaryOperandTypeError(
+            f"a ternary operand must be Boolean (True=1, False=-1, null=0) or a ternary integer "
+            f"(-1/0/1); got a {kind} column. Compare it first (for example col.eq(...)) or cast it."
+        )
+
     def field_operand_type(self, input_data: Any, field: str) -> Any:
         """Resolve a direct field through the backend's metadata-only adapter."""
         raise NotImplementedError(

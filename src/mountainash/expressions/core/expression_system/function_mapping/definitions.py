@@ -1765,6 +1765,15 @@ def _builtin_function_definitions() -> tuple[ExpressionFunctionDef, ...]:
             is_extension=True,
             protocol_method=MountainAshScalarTernaryExpressionSystemProtocol.to_ternary,
         ),
+        ExpressionFunctionDef(
+            function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.TERNARY_OPERAND,
+            projection_rule=PROPAGATE_FIRST,
+            substrait_uri=MountainashExtension.TERNARY,
+            substrait_name="ternary_operand",
+            is_extension=True,
+            protocol_method=MountainAshScalarTernaryExpressionSystemProtocol.ternary_operand,
+            type_arguments=("x",),
+        ),
         # Ternary constants
         ExpressionFunctionDef(
             function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.ALWAYS_TRUE,

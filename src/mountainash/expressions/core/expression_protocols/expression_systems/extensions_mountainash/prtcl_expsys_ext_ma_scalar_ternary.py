@@ -208,6 +208,15 @@ class MountainAshScalarTernaryExpressionSystemProtocol(Protocol[ExpressionT]):
         """True -> 1, False -> -1."""
         ...
 
+    def ternary_operand(self, x: ExpressionT, /) -> ExpressionT:
+        """Read a bare column operand as ternary from its resolved metadata.
+
+        Boolean -> ``to_ternary`` (True=1, False=-1, null=0); integer -> unchanged;
+        any other dtype -> ``TernaryOperandTypeError``; unresolvable metadata ->
+        ``BackendCapabilityError``. Emitted by the ternary builder; not public API.
+        """
+        ...
+
     # ========================================
     # Utility Functions
     # ========================================

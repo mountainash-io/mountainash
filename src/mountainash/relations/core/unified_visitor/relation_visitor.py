@@ -23,6 +23,7 @@ from mountainash.expressions.core.expression_system.function_keys.enums import (
     FKEY_MOUNTAINASH_SCALAR_LIST,
     FKEY_MOUNTAINASH_SCALAR_STRING,
     FKEY_MOUNTAINASH_SCALAR_STRUCT,
+    FKEY_MOUNTAINASH_SCALAR_TERNARY,
     FKEY_SUBSTRAIT_CAST,
     FKEY_SUBSTRAIT_SCALAR_DATETIME,
 )
@@ -740,6 +741,8 @@ class UnifiedRelationVisitor:
                 ]
             return results
         if binding.kind is ArgKind.EXPRESSION:
+            if binding.booleanize:
+                return self.compile_predicate(value)
             return self.compile_expression(value)
         if binding.kind is ArgKind.EXPRESSION_LIST:
             return [self.compile_expression(v) for v in value]
@@ -1157,6 +1160,21 @@ class UnifiedRelationVisitor:
         ):
             return self._transfer_native(value, anchor_location)
         return value
+
+    def compile_predicate(self, expr: Any) -> Any:
+        """Compile a predicate-position expression (``filter``).
+
+        A non-terminal ternary predicate (-1/0/1) is wrapped in the default booleanizer
+        ``t_is_true``, as ``expr.compile(df)`` does. Terminal ternary functions
+        (``t_maybe_true`` ...), Boolean expressions and native expressions pass through
+        unchanged. Projection positions use ``compile_expression`` and keep raw integers.
+        """
+        node = expr._node if isinstance(expr, BaseExpressionAPI) else expr
+        if isinstance(node, ScalarFunctionNode) and node.is_ternary_non_terminal:
+            node = ScalarFunctionNode(
+                function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.IS_TRUE, arguments=[node]
+            )
+        return self.compile_expression(node)
 
     def compile_expression(self, expr: Any) -> Any:
         """Compile an expression AST node, or pass through native/string expressions.
