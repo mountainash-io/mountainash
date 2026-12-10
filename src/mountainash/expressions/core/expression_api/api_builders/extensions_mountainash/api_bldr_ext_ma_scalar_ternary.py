@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Union
 
+from mountainash.core.constants import CONST_TERNARY_LOGIC_VALUES
+
 from ..api_builder_base import BaseExpressionAPIBuilder
 
 from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_TERNARY
-from mountainash.expressions.core.expression_nodes import ScalarFunctionNode, ExpressionNode
+from mountainash.expressions.core.expression_nodes import ScalarFunctionNode, ExpressionNode, LiteralNode
 from mountainash.expressions.core.expression_protocols.api_builders.extensions_mountainash import MountainAshScalarTernaryAPIBuilderProtocol
 from mountainash.expressions.membership.classify import classify_members
 from mountainash.expressions.membership.encode import encode_membership
@@ -87,6 +89,19 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
                 arguments=[node],
             )
         # Non-ScalarFunctionNode (LiteralNode, FieldReferenceNode) - no coercion
+        return node
+
+    def _ternary_operand(self, value: Any) -> "ExpressionNode":
+        """Build one operand of a ternary logic operator (t_and, t_or, t_not, t_xor, t_xor_parity).
+
+        Applies the namespace coercion (boolean-valued operation results are wrapped with
+        ``to_ternary``) and reads a Python ``bool`` literal as a ternary value (True=1,
+        False=-1), which is known at build time without a schema. Comparison operands do
+        not use this method: ``t_eq(ma.lit(True))`` still compares against ``True``.
+        """
+        node = self._to_substrait_node(value)
+        if isinstance(node, LiteralNode) and not node.is_native and type(node.value) is bool:
+            return LiteralNode(value=int(CONST_TERNARY_LOGIC_VALUES.from_boolean(node.value)))
         return node
 
     # ========================================
@@ -250,11 +265,11 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         F ∧ F = F
         """
         if not others:
-            return self._build(self._coerce_if_needed(self._node))
+            return self._build(self._ternary_operand(self._node))
 
-        # _to_substrait_node() automatically applies coercion via hook
-        operands = [self._coerce_if_needed(self._node)] + [
-            self._to_substrait_node(o) for o in others
+        # _ternary_operand() coerces boolean results and Boolean literals
+        operands = [self._ternary_operand(self._node)] + [
+            self._ternary_operand(o) for o in others
         ]
         result = operands[0]
         for operand in operands[1:]:
@@ -278,11 +293,11 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         F ∨ F = F
         """
         if not others:
-            return self._build(self._coerce_if_needed(self._node))
+            return self._build(self._ternary_operand(self._node))
 
-        # _to_substrait_node() automatically applies coercion via hook
-        operands = [self._coerce_if_needed(self._node)] + [
-            self._to_substrait_node(o) for o in others
+        # _ternary_operand() coerces boolean results and Boolean literals
+        operands = [self._ternary_operand(self._node)] + [
+            self._ternary_operand(o) for o in others
         ]
         result = operands[0]
         for operand in operands[1:]:
@@ -302,7 +317,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         """
         node = ScalarFunctionNode(
             function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.T_NOT,
-            arguments=[self._coerce_if_needed(self._node)],
+            arguments=[self._ternary_operand(self._node)],
         )
         return self._build(node)
 
@@ -316,11 +331,11 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         Automatically coerces boolean expressions to ternary via to_ternary().
         """
         if not others:
-            return self._build(self._coerce_if_needed(self._node))
+            return self._build(self._ternary_operand(self._node))
 
-        # _to_substrait_node() automatically applies coercion via hook
-        operands = [self._coerce_if_needed(self._node)] + [
-            self._to_substrait_node(o) for o in others
+        # _ternary_operand() coerces boolean results and Boolean literals
+        operands = [self._ternary_operand(self._node)] + [
+            self._ternary_operand(o) for o in others
         ]
         result = operands[0]
         for operand in operands[1:]:
@@ -340,11 +355,11 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         Automatically coerces boolean expressions to ternary via to_ternary().
         """
         if not others:
-            return self._build(self._coerce_if_needed(self._node))
+            return self._build(self._ternary_operand(self._node))
 
-        # _to_substrait_node() automatically applies coercion via hook
-        operands = [self._coerce_if_needed(self._node)] + [
-            self._to_substrait_node(o) for o in others
+        # _ternary_operand() coerces boolean results and Boolean literals
+        operands = [self._ternary_operand(self._node)] + [
+            self._ternary_operand(o) for o in others
         ]
         result = operands[0]
         for operand in operands[1:]:

@@ -89,3 +89,25 @@ class TestTernaryConversion:
         assert isinstance(node, ScalarFunctionNode)
         assert node.function_key == FKEY_MOUNTAINASH_SCALAR_TERNARY.TO_TERNARY
         assert len(node.arguments) == 1
+
+
+class TestBooleanLiteralOperands:
+    @pytest.mark.parametrize("literal,expected", [(True, 1), (False, -1), (ma.lit(True), 1), (ma.lit(False), -1)])
+    def test_boolean_literal_operand_becomes_a_ternary_value_at_build_time(self, literal, expected):
+        node = ma.col("x").t_gt(10).t_and(literal)._node
+        right = node.arguments[1]
+        assert isinstance(right, LiteralNode)
+        assert right.value == expected and type(right.value) is int
+
+    def test_literal_first_operand_is_coerced_too(self):
+        node = ma.lit(False).t_or(ma.col("x").t_gt(10))._node
+        assert isinstance(node.arguments[0], LiteralNode) and node.arguments[0].value == -1
+
+    def test_comparison_operands_and_non_boolean_literals_are_untouched(self):
+        eq = ma.col("flag").t_eq(ma.lit(True))._node
+        assert eq.arguments[1].value is True
+        kept = ma.col("x").t_gt(10).t_and(1)._node
+        assert kept.arguments[1].value == 1 and type(kept.arguments[1].value) is int
+        none = ma.col("x").t_gt(10).t_and(None)._node
+        assert none.arguments[1].value is None
+
