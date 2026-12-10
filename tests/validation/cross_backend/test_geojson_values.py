@@ -151,9 +151,11 @@ def test_struct_source_serializes_on_polars_and_is_a_declared_refusal_elsewhere(
         frame = backend_factory.create({"area": STRUCT_ROWS}, backend_name)
     except Exception as exc:  # backend cannot even hold a struct column
         pytest.skip(f"{backend_name} cannot build a struct column: {exc}")
-    run = lambda: ValidationRunner().validate_relation(
-        ma.relation(frame), plan=compile_datacontract(schema)
-    )
+    def run():
+        return ValidationRunner().validate_relation(
+            ma.relation(frame), plan=compile_datacontract(schema)
+        )
+
     if backend_name in ("polars", "polars-lazy"):
         summaries = {r["check_id"]: r for r in run().check_summaries.to_dicts()}
         assert summaries["area_type_format"]["status"] == "passed"
