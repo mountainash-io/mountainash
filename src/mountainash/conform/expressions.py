@@ -1320,6 +1320,15 @@ def _lower_field_value(
             type_action=type_action, failure=failure, residue=residue,
         )
         target_applied = True
+    elif (
+        canonical is MountainashDtype.BOOL
+        and fld.type is UniversalType.STRING
+        and effective_type is MountainashDtype.STRING
+    ):
+        # Canonical lowercase text on every route (engines spell it True/False or 1/0 otherwise).
+        text = ma.when(expr).then(ma.lit("true")).otherwise(ma.lit("false"))
+        expr = ma.when(expr.is_null()).then(ma.lit(None)).otherwise(text).cast(MountainashDtype.STRING)
+        target_applied = True
     elif fld.type == UniversalType.LIST and lexical:
         expr = expr.str.parse_list(
             item_type=fld.item_type or "string",

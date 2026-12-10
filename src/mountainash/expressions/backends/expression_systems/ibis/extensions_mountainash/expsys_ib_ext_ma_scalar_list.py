@@ -1,6 +1,8 @@
 """Ibis backend for mountainash list operations."""
 from __future__ import annotations
 
+from mountainash.core.constants import INVALID_BOOLEAN_SENTINEL
+
 from typing import Any, FrozenSet, Literal, Optional
 
 import ibis
@@ -119,7 +121,7 @@ class MountainAshIbisScalarListExpressionSystem(IbisBaseExpressionSystem, Mounta
             invalid = (
                 ibis.null().cast("boolean")
                 if failure_behavior == "null"
-                else ibis.literal("__invalid_boolean_token__").cast("boolean")
+                else ibis.literal(INVALID_BOOLEAN_SENTINEL).cast("boolean")
             )
             parsed = values.map(
                 lambda item: ibis.cases(

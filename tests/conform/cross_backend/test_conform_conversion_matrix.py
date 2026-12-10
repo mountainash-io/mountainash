@@ -7,7 +7,7 @@ import pytest
 import mountainash as ma
 from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
 from fixtures.call_expectations import expect_call_failure
-from mountainash.conform import FractionalIntegerConversionError
+from mountainash.conform import FractionalIntegerConversionError, InvalidBooleanValueError
 from mountainash.core.types import BackendCapabilityError
 from mountainash.typespec import FieldDefinition, TableSchema, UniversalType
 
@@ -344,3 +344,69 @@ def test_bare_cast_keeps_engine_semantics():
     assert out == [2]
     pol = REGISTRY["polars"].build({"x": [1.1, 2.9]}, "t")
     assert ma.relation(pol).select(ma.col("x").cast("i64").name.alias("x")).to_polars()["x"].to_list() == [1, 2]
+
+
+# ---------------------------------------------------------------------------
+# Boolean -> text canonical; typed boolean errors (D2, e)
+# ---------------------------------------------------------------------------
+
+TEXT = FieldDefinition(type=UniversalType.STRING)
+BOOLEAN = FieldDefinition(type=UniversalType.BOOLEAN)
+SENTINEL = "__invalid_boolean_token__"
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_boolean_to_text_is_canonical(backend_name):
+    assert conformed(backend_name, [True, False], TEXT) == ["true", "false"]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_boolean_to_text_keeps_null(backend_name):
+    assert conformed(backend_name, [True, None, False], TEXT, typed=pa.bool_()) == ["true", None, "false"]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("values", [[0, 1, 2], [2]])
+def test_integer_outside_tokens_to_boolean_is_typed(backend_name, values):
+    if backend_name == "ibis-sqlite":
+        with pytest.raises(BackendCapabilityError) as raised:
+            conformed(backend_name, values, BOOLEAN)
+        assert raised.value.limitation is not None
+        assert "SQLite CAST leniency" in str(raised.value)
+        return
+    with pytest.raises(InvalidBooleanValueError) as raised:
+        conformed(backend_name, values, BOOLEAN)
+    assert raised.value.field_name == "x"
+    assert SENTINEL not in str(raised.value)
+    assert SENTINEL not in repr(raised.value.__cause__)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_outside_tokens_to_boolean_is_typed(backend_name):
+    if backend_name == "ibis-sqlite":
+        with pytest.raises(BackendCapabilityError):
+            conformed(backend_name, ["true", "no"], BOOLEAN)
+        return
+    with pytest.raises(InvalidBooleanValueError):
+        conformed(backend_name, ["true", "no"], BOOLEAN)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_integer_zero_one_to_boolean(backend_name):
+    if backend_name == "ibis-sqlite":
+        with pytest.raises(BackendCapabilityError):
+            conformed(backend_name, [0, 1], BOOLEAN)
+        return
+    assert conformed(backend_name, [0, 1], BOOLEAN) == [False, True]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_invalid_token_under_discard_value_is_null(backend_name):
+    out = conformed(backend_name, ["true", "no"], BOOLEAN, contract=DISCARD_VALUE)
+    assert out == [True, None]

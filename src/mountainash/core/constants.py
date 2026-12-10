@@ -6,6 +6,9 @@ from dataclasses import dataclass
 
 DECIMAL_ROUNDING_MODES = ("half_to_even", "half_away_from_zero", "to_zero")
 
+# Engine-visible sentinel that makes an invalid boolean token fail the native cast.
+INVALID_BOOLEAN_SENTINEL = "__invalid_boolean_token__"
+
 
 class CONST_BACKEND(StrEnum):
     """
