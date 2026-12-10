@@ -1064,8 +1064,6 @@ def _lower_decimal(
     precision 38; any other source goes through the exact text-parsing ``DECIMAL_CAST`` (precision <= 16).
     Policy ``"error"`` refuses a conversion that is not already the declared decimal.
     """
-    from mountainash.expressions.core.expression_nodes import CastNode
-
     if rounding == ROUNDING_POLICY_ERROR:
         if shape.decimal == target:
             return expr
