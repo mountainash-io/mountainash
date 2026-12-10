@@ -1,0 +1,106 @@
+"""Keys of the framed-window refusal (backlog 398); import-safe data only."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from mountainash.core.capabilities.applicability import unbounded
+from mountainash.core.capabilities.declarations import (
+    CapabilityInformation,
+    CapabilityKey,
+    CapabilityPolicyRule,
+    CapabilitySegment,
+    QualifiedInformationKey,
+    Selector,
+)
+from mountainash.core.capabilities.predicates import WINDOW_ROOT
+from mountainash.core.capabilities.schema import (
+    CapabilityIssueClass,
+    CapabilityLevel,
+    Clause,
+    ClauseOp,
+    InformationLayer,
+    PolicyAction,
+    PolicyConsumer,
+    Predicate,
+)
+from mountainash.expressions.core.expression_system.function_keys.enums import (
+    FKEY_MOUNTAINASH_SCALAR_AGGREGATE,
+    FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
+    SUBSTRAIT_ARITHMETIC_WINDOW,
+)
+
+FRAMED_MESSAGE_POLARS = (
+    "Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition "
+    "results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398)."
+)
+FRAMED_MESSAGE_NARWHALS = (
+    "Narwhals has no row-frame window: .over(rows_between=...) is unsupported. "
+    "Use an Ibis backend, or omit rows_between."
+)
+
+
+def _window_fact_keys(operations, fact: str) -> tuple[CapabilityKey, ...]:
+    return tuple(
+        CapabilityKey(
+            operation=operation,
+            subject=WINDOW_ROOT,
+            selector=Selector(kind="predicate", value=Predicate(clauses=(
+                Clause(path=f"{WINDOW_ROOT}.{fact}", op=ClauseOp.EQ, operand=True),
+            ))),
+        )
+        for operation in operations
+    )
+
+
+def framed_keys(operations) -> tuple[CapabilityKey, ...]:
+    return _window_fact_keys(operations, "framed")
+
+
+# Frame-sensitive: every aggregate under .over(), and the SQL value-access functions that honour a frame.
+# Excluded on purpose: cum_* (frame intrinsic, native on every backend), ranks, lag/lead (frame ignored by SQL).
+# SUM0 and STRING_AGG have no expression-registry definition (no expression can reach them), so are excluded.
+FRAMED_SUBSTRAIT_AGGREGATE_KEYS = framed_keys(tuple(
+    member for member in FKEY_SUBSTRAIT_SCALAR_AGGREGATE
+    if member not in (FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM0, FKEY_SUBSTRAIT_SCALAR_AGGREGATE.STRING_AGG)
+))
+FRAMED_MOUNTAINASH_AGGREGATE_KEYS = framed_keys(tuple(FKEY_MOUNTAINASH_SCALAR_AGGREGATE))
+FRAMED_SUBSTRAIT_WINDOW_KEYS = framed_keys((
+    SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE,
+    SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE,
+    SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE,
+))
+
+
+def with_refusals(
+    segment: CapabilitySegment, scope, keys: tuple[CapabilityKey, ...], message: str,
+) -> CapabilitySegment:
+    """Return ``segment`` plus a GATE/BLOCK policy (and its information) for every key, owned by ``scope``."""
+    information = tuple(
+        CapabilityInformation(
+            key=key,
+            layer=InformationLayer.NATIVE,
+            level=CapabilityLevel.UNSUPPORTED,
+            message=message,
+            applicability=unbounded,
+        )
+        for key in keys
+    )
+    policies = tuple(
+        CapabilityPolicyRule(
+            key=key,
+            level=CapabilityLevel.UNSUPPORTED,
+            message=message,
+            consumer=PolicyConsumer.GATE,
+            action=PolicyAction.BLOCK,
+            information=QualifiedInformationKey(scope, key, InformationLayer.NATIVE),
+            applicability=unbounded,
+            issue_classes=frozenset({CapabilityIssueClass.AVAILABILITY}),
+        )
+        for key in keys
+    )
+    return replace(
+        segment,
+        information=(*segment.information, *information),
+        policies=(*segment.policies, *policies),
+    )

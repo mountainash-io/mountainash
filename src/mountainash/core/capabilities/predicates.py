@@ -22,19 +22,33 @@ if TYPE_CHECKING:
     from mountainash.core.dtypes.metadata import OperandType
 
 OPERAND_TYPES_ROOT = "__operand_types__"
-# Derived window shape of a window-function call (order_keys, multi_key,
-# partitioned, any_descending); bound by the compiler, never by the caller.
+# Derived window shape of a window-function or aggregate call (order_keys,
+# multi_key, partitioned, any_descending, framed); bound by the compiler, never
+# by the caller.
 WINDOW_ROOT = "__window__"
 
 
 def is_window_operation(operation_key: Any) -> bool:
-    """Whether window-shape metadata is bound for calls to this operation."""
+    """Whether window-shape metadata is bound for calls to this operation.
+
+    Window functions and aggregates: an aggregate under ``.over()`` is windowed too.
+    """
     from mountainash.expressions.core.expression_system.function_keys.enums import (
+        FKEY_MOUNTAINASH_SCALAR_AGGREGATE,
         FKEY_MOUNTAINASH_WINDOW,
+        FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
         SUBSTRAIT_ARITHMETIC_WINDOW,
     )
 
-    return isinstance(operation_key, (SUBSTRAIT_ARITHMETIC_WINDOW, FKEY_MOUNTAINASH_WINDOW))
+    return isinstance(
+        operation_key,
+        (
+            SUBSTRAIT_ARITHMETIC_WINDOW,
+            FKEY_MOUNTAINASH_WINDOW,
+            FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
+            FKEY_MOUNTAINASH_SCALAR_AGGREGATE,
+        ),
+    )
 
 
 @dataclass(frozen=True)

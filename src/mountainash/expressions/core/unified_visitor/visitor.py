@@ -477,6 +477,9 @@ class UnifiedExpressionVisitor:
                 "multi_key": len(keys) > 1,
                 "partitioned": bool(effective_window is not None and effective_window.partition_by),
                 "any_descending": any(sf.descending for sf in keys),
+                "framed": effective_window is not None and (
+                    effective_window.lower_bound is not None or effective_window.upper_bound is not None
+                ),
             }})
         from mountainash.core.capabilities import CapabilityRegistry
 

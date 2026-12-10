@@ -254,17 +254,18 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
 
     @staticmethod
     def _bound_to_rows(bound: Optional[WindowBound]) -> Any:
-        """Convert a WindowBound to an Ibis rows-tuple value.
+        """Convert a WindowBound to an Ibis ``rows=(lower, upper)`` value.
 
-        Uses the rows=(lower, upper) convention where:
-        - None = unbounded
-        - 0 = current row
-        - positive int = offset (sign is determined by position in tuple)
+        Signed offsets, as Ibis expects: ``None`` unbounded, ``0`` current row,
+        ``-n`` n rows preceding, ``+n`` n rows following. ``WindowBound.offset``
+        is the absolute distance, so PRECEDING negates it.
         """
         if bound is None:
             return None
         if bound.bound_type == WindowBoundType.CURRENT_ROW:
             return 0
-        elif bound.bound_type in (WindowBoundType.PRECEDING, WindowBoundType.FOLLOWING):
+        if bound.bound_type == WindowBoundType.PRECEDING:
+            return -bound.offset
+        if bound.bound_type == WindowBoundType.FOLLOWING:
             return bound.offset
         return None  # UNBOUNDED_PRECEDING or UNBOUNDED_FOLLOWING
