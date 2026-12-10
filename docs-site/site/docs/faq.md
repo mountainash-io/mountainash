@@ -282,9 +282,9 @@ pandas stores a missing number as NaN, and a comparison with NaN evaluates to fa
 
 Validation checks a natural key or primary key before any rule runs, and null keys or duplicate key tuples break it. Fix the key, or pass `allow_imperfect_key=True` to run anyway: `identity_diagnostics` records the problem and `primary_key_unique` reports it. See [Declaring a contract](chapters/12-data-contracts/index.md#declaring-a-contract) and [Results, row identity and failure cases](chapters/13-validation/index.md#results-row-identity-and-failure-cases).
 
-### Why does every row fail my GeoJSON field checks?
+### Why does my GeoJSON field report `error` on a non-Polars backend?
 
-A field declared with `type=UniversalType.GEOJSON` currently conforms to JSON text, and its compiled checks then fail on every non-null row. Validate GeoJSON with a `ValueRule` over a column that already holds GeoJSON objects, and keep the `geojson` type off that column in the contract. See [Check IR and rule kinds](chapters/13-validation/index.md#check-ir-and-rule-kinds).
+A field declared with `type=UniversalType.GEOJSON` passes JSON text through conform on every backend, and its `<field>_type_format` and `<field>_geojson` checks decode the text: valid GeoJSON passes, invalid text fails row-level, and null passes. A source column holding GeoJSON as a struct is serialized to JSON text on Polars only; every other backend refuses it through a declared capability refusal (`BackendCapabilityError` naming `serialize_geojson`). Convert the struct to JSON text before validating. See [Check IR and rule kinds](chapters/13-validation/index.md#check-ir-and-rule-kinds).
 
 ### Is `mountainash.validation` a stable API?
 

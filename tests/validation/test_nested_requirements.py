@@ -318,3 +318,64 @@ def test_root_collection_unique_still_compares_whole_cells_across_rows() -> None
 
     assert _failed_rows(result, "payload_unique") == [0, 1]
     assert _failed_rows(result, "payload_nested_unique") == []
+
+
+# -- nested GeoJSON through conform (backlog 404) -----------------------------
+
+_POINT_TEXT = '{"type":"Point","coordinates":[1.0,2.0]}'
+_BAD_TEXT = '{"type":"Point"}'
+_POINT_STRUCT = pl.Struct({"type": pl.String, "coordinates": pl.List(pl.Float64)})
+_GEOJSON = FieldDefinition(type=UniversalType.GEOJSON)
+
+
+def _geojson_failed_keys(result):
+    cases = _cases(result, "payload_nested")
+    return sorted(set(cases["row"].struct.field("k").to_list())) if cases.height else []
+
+
+def test_text_member_geojson_conforms_and_is_decoded_by_the_check() -> None:
+    result = _run(
+        _record(shape=_GEOJSON),
+        [{"shape": _POINT_TEXT}, {"shape": _BAD_TEXT}, {"shape": None}, None],
+        pl.Struct({"shape": pl.String}),
+    )
+
+    assert _geojson_failed_keys(result) == [1]
+    assert _cases(result, "payload_nested")["instance_path"].to_list()[0].startswith("/shape")
+
+
+def test_struct_member_geojson_serializes_through_conform() -> None:
+    result = _run(
+        _record(shape=_GEOJSON),
+        [
+            {"shape": {"type": "Point", "coordinates": [1.0, 2.0]}},
+            {"shape": {"type": "Point", "coordinates": None}},
+            {"shape": {"type": None, "coordinates": [1.0, 2.0]}},
+            {"shape": None},
+        ],
+        pl.Struct({"shape": _POINT_STRUCT}),
+    )
+
+    assert _geojson_failed_keys(result) == [1, 2]
+    assert result.check_summaries.filter(pl.col("check_id") == "payload_nested")["error"].to_list() == [None]
+
+
+def test_array_element_geojson_text_and_struct_conform() -> None:
+    text = _run(
+        _collection(_GEOJSON),
+        [[_POINT_TEXT, _POINT_TEXT], [_POINT_TEXT, _BAD_TEXT], [], None],
+        pl.List(pl.String),
+    )
+    assert _geojson_failed_keys(text) == [1]
+
+    struct = _run(
+        _collection(_GEOJSON),
+        [
+            [{"type": "Point", "coordinates": [1.0, 2.0]}],
+            [{"type": "Point", "coordinates": None}],
+            None,
+        ],
+        pl.List(_POINT_STRUCT),
+    )
+    assert _geojson_failed_keys(struct) == [1]
+

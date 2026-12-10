@@ -1,14 +1,14 @@
 """GEOJSON fields validate their values on non-empty data (backlog 404).
 
-Conform turns a GeoJSON value into JSON text; the ``<field>_type_format`` and
+Conform passes GeoJSON JSON text through (struct sources are serialized on Polars); the ``<field>_type_format`` and
 ``<field>_geojson`` checks decode that text with conform's strict structured loader
 (unique object keys, finite numbers, object root) before judging it. Valid values pass,
 invalid ones fail with row-level failure cases, undecodable text fails ``type_format`` and
 is unknown to the other value checks, and null passes.
 
 Two levels are tested. The value rules run on every backend over a text column, with no
-conform step. The compiled datacontract also runs conform: that step lowers GEOJSON on
-Polars only, so the other backends carry a strict xfail for the declared conform refusal.
+conform step. The compiled datacontract also runs conform, which passes GEOJSON text through
+unchanged on every backend; the checks decode it.
 """
 from __future__ import annotations
 
@@ -88,19 +88,6 @@ class TestValueRulesDecodeText:
         assert summary["unknown_count"] == 1
 
 
-def _contract_backend(name: str):
-    if name in ("polars", "polars-lazy"):
-        return name
-    return pytest.param(
-        name,
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="conform lowers GEOJSON to JSON text on Polars only; Narwhals and Ibis raise "
-            "ConformTransformError (capability: GeoJSON unavailable)",
-        ),
-    )
-
-
 def _contract_summaries(backend_name, backend_factory, values):
     schema = ma.TableSchema(
         fields={"area": ma.FieldDefinition(type=UniversalType.GEOJSON)}
@@ -113,7 +100,7 @@ def _contract_summaries(backend_name, backend_factory, values):
 
 
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", [_contract_backend(name) for name in ALL_BACKENDS])
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestCompiledDatacontract:
     def test_valid_geojson_passes_type_format_and_geojson(self, backend_name, backend_factory):
         summaries, result = _contract_summaries(backend_name, backend_factory, [VALID, VALID])
@@ -140,3 +127,51 @@ class TestCompiledDatacontract:
 
         assert summaries["area_type_format"]["status"] == "passed"
         assert summaries["area_geojson"]["status"] == "passed"
+
+
+STRUCT_ROWS = [{"type": "Point", "coordinates": [1.0, 2.0]}, None]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_struct_source_serializes_on_polars_and_is_a_declared_refusal_elsewhere(
+    backend_name, backend_factory
+):
+    """Struct-typed GEOJSON sources are serialized to JSON text on Polars only.
+
+    Every other backend refuses through the declared GATE/BLOCK capability on
+    ``serialize_geojson`` (public information, no backend-raised error).
+    """
+    schema = ma.TableSchema(
+        fields={"area": ma.FieldDefinition(type=UniversalType.GEOJSON)}
+    )
+    from ibis.common.exceptions import UnsupportedBackendType
+
+    from fixtures.call_expectations import expect_call_failure
+
+    with expect_call_failure(
+        when=backend_name == "ibis-sqlite",
+        errors=(UnsupportedBackendType,),
+        reason="ibis-sqlite has no struct type, so a struct source cannot exist (intrinsic)",
+    ):
+        frame = backend_factory.create({"area": STRUCT_ROWS}, backend_name)
+
+        def run():
+            return ValidationRunner().validate_relation(
+                ma.relation(frame), plan=compile_datacontract(schema)
+            )
+
+        if backend_name in ("polars", "polars-lazy"):
+            summaries = {r["check_id"]: r for r in run().check_summaries.to_dicts()}
+            assert summaries["area_type_format"]["status"] == "passed"
+            assert summaries["area_geojson"]["status"] == "passed"
+            return
+        errors = {r["check_id"]: r["error"] for r in run().check_summaries.to_dicts()}
+        with expect_call_failure(
+            when=backend_name in ("pandas", "narwhals-pandas"),
+            errors=(AssertionError,),
+            reason="pandas object columns carry no struct shape evidence: "
+            "UnresolvedSourceTypeError precedes the serialize_geojson gate",
+        ):
+            assert errors["area_type_format"] is not None
+            assert errors["area_type_format"].startswith("BackendCapabilityError:"), errors
