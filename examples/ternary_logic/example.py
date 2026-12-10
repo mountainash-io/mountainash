@@ -26,7 +26,7 @@ def main() -> None:
     plan = ma.relation(orders_frame())
 
     plain = plan.filter(ma.col("amount") > 90).sort("order_id").to_dicts()
-    amount = ma.t_col("amount", unknown={-1.0, None}).t_gt(90)
+    amount = ma.t_col("amount", unknown={-1.0}).t_gt(90)
     explicit = plan.filter(amount.t_maybe_true()).sort("order_id").to_dicts()
     flagged = (
         plan.with_columns(amount.t_is_unknown().alias("unknown"))

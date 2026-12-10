@@ -959,7 +959,7 @@ See [Bound calls and value classes](chapters/20-capability-spine/index.md#bound-
 
 ### Sentinel
 
-A value declared with `ma.t_col(name, unknown={...})` that ternary comparisons on that column treat as UNKNOWN. The set replaces the default, so null counts as UNKNOWN only when `None` is included.
+A value declared with `ma.t_col(name, unknown={...})` that ternary comparisons on that column treat as UNKNOWN. A null is always UNKNOWN; the set only adds values.
 
 See [Ternary columns and sentinels](chapters/06-ternary-logic/index.md#ternary-columns-and-sentinels).
 

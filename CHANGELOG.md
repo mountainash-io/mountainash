@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — 2026-12-10 (ternary semantics, backlog 396, 423, 424)
+
+### Breaking
+- `ma.t_col(name, unknown={...})` sentinels are additive: a null is always UNKNOWN. A set that omitted `None` used to turn a null into FALSE (and, on pandas, `t_ne` into TRUE); it now gives UNKNOWN on every operation and backend. Callers who relied on null → FALSE must `fill_null` first. `{None}` and `set()` are accepted and equal the default (backlog 396).
+
 ## Unreleased — 2026-12-10 (GeoJSON residuals, backlog 404)
 
 ### Fixed

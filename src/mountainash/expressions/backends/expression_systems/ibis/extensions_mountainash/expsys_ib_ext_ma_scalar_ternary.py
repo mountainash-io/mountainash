@@ -11,7 +11,6 @@ This is a Mountainash extension (not part of Substrait standard).
 from __future__ import annotations
 
 from typing import Any, FrozenSet, List, Optional, TYPE_CHECKING
-from functools import reduce
 
 import ibis
 
@@ -50,17 +49,12 @@ class MountainAshIbisScalarTernaryExpressionSystem(IbisBaseExpressionSystem, Mou
         expr: IbisValueExpr,
         unknown_values: Optional[FrozenSet[Any]] = None,
     ) -> IbisBooleanExpr | IbisScalarExpr:
-        if unknown_values is None or unknown_values == frozenset({None}):
-            return expr.isnull()
-        conditions = []
-        if None in unknown_values:
-            conditions.append(expr.isnull())
-        for val in unknown_values:
+        """Null is always UNKNOWN; declared sentinels only add to it (backlog 396)."""
+        condition = expr.isnull()
+        for val in unknown_values or ():
             if val is not None:
-                conditions.append(expr == ibis.literal(val))
-        if not conditions:
-            return ibis.literal(False)
-        return reduce(lambda x, y: x | y, conditions)
+                condition = condition | (expr == ibis.literal(val))
+        return condition
 
     def _ternary_comparison(
         self,

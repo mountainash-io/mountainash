@@ -76,7 +76,7 @@ Automatic conversion between boolean and ternary values applies to operation res
 
 ### What is the difference between `ma.col` and `ma.t_col`?
 
-Both reference a column, and any expression can start a ternary chain. `ma.t_col(name, unknown={...})` also declares sentinel values that count as UNKNOWN in ternary comparisons. The set replaces the default: once `unknown=` is given, null is UNKNOWN only when `None` is in the set. See [Ternary columns and sentinels](chapters/06-ternary-logic/index.md#ternary-columns-and-sentinels).
+Both reference a column, and any expression can start a ternary chain. `ma.t_col(name, unknown={...})` also declares sentinel values that count as UNKNOWN in ternary comparisons. A null is always UNKNOWN; the set only adds values. See [Ternary columns and sentinels](chapters/06-ternary-logic/index.md#ternary-columns-and-sentinels).
 
 ### Why does `(a > 1) and (b > 2)` give the wrong answer without an error?
 

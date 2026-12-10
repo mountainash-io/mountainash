@@ -8,7 +8,7 @@ Features tested:
 1. Default behavior (NULL = UNKNOWN)
 2. Custom sentinel values (e.g., -99999, "N/A", "<MISSING>")
 3. Multiple sentinel values
-4. Mixed NULL and sentinel values
+4. Mixed NULL and sentinel values (null is always UNKNOWN; the set only adds)
 5. Interaction with all ternary comparison operators
 6. Interaction with ternary logical operators
 7. Real-world use cases (legacy data, missing value indicators)
@@ -93,8 +93,8 @@ class TestTColCustomSentinels:
         assert values[0] == T_TRUE, f"[{backend_name}] 80 > 70 should be TRUE"
         assert values[1] == T_UNKNOWN, f"[{backend_name}] -99999 should be UNKNOWN"
         assert values[2] == T_FALSE, f"[{backend_name}] 60 > 70 should be FALSE"
-        # NULL without None in unknown set - still FALSE (not UNKNOWN)
-        assert values[3] == T_FALSE, f"[{backend_name}] NULL should be FALSE (not in unknown set)"
+        # NULL is always UNKNOWN: a sentinel set only adds to it (backlog 396)
+        assert values[3] == T_UNKNOWN, f"[{backend_name}] NULL is UNKNOWN whatever the set says"
 
     def test_string_sentinel_as_unknown(self, backend_name, backend_factory, select_and_extract):
         """Test treating a string sentinel value as UNKNOWN."""
@@ -108,8 +108,8 @@ class TestTColCustomSentinels:
         assert values[0] == T_TRUE, f"[{backend_name}] 'active' == 'active' should be TRUE"
         assert values[1] == T_UNKNOWN, f"[{backend_name}] 'N/A' should be UNKNOWN"
         assert values[2] == T_FALSE, f"[{backend_name}] 'inactive' == 'active' should be FALSE"
-        # NULL without None in unknown set
-        assert values[3] == T_FALSE, f"[{backend_name}] NULL should be FALSE (not in unknown set)"
+        # NULL is always UNKNOWN, even though "N/A" is the only declared sentinel
+        assert values[3] == T_UNKNOWN, f"[{backend_name}] NULL is UNKNOWN whatever the set says"
 
     def test_zero_as_sentinel(self, backend_name, backend_factory, select_and_extract):
         """Test treating 0 as UNKNOWN (common in legacy systems)."""
@@ -571,17 +571,16 @@ class TestTColEdgeCases:
     """Test edge cases for t_col()."""
 
     def test_empty_unknown_set(self, backend_name, backend_factory, select_and_extract):
-        """Test t_col with empty unknown set (nothing is UNKNOWN)."""
+        """An empty unknown set adds no sentinels; null is still UNKNOWN."""
         data = {"score": [80, None, 60]}
         df = backend_factory.create(data, backend_name)
 
-        # Empty set - even NULL is not UNKNOWN
+        # An empty set declares no extra sentinels; null is still UNKNOWN
         expr = ma.t_col("score", unknown=set()).t_gt(70)
         values = select_and_extract(df, expr.compile(df, booleanizer=None), "result", backend_name)
 
         assert values[0] == T_TRUE
-        # NULL with empty unknown set - comparison may fail or be FALSE
-        # The exact behavior depends on backend, but should not be UNKNOWN
+        assert values[1] == T_UNKNOWN
         assert values[2] == T_FALSE
 
     def test_sentinel_that_matches_comparison_target(self, backend_name, backend_factory, select_and_extract):

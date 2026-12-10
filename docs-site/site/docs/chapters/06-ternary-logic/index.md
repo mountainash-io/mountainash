@@ -14,7 +14,7 @@ Assumes: [Three-valued logic](../01-what-mountainash-does/index.md#three-valued-
 `ma.t_col(name)` is a column reference for ternary work. With no further arguments it behaves like `ma.col(name)`: in a ternary comparison a null value gives UNKNOWN (0). Any expression can start a ternary chain; use `t_col` when a column has sentinels to declare.
 
 <!-- concept:351 -->
-`ma.t_col(name, unknown={...})` names the values that mean "unknown" in this column. A value in the set gives UNKNOWN in every ternary comparison on that column. The set replaces the default: once `unknown=` is given, null is UNKNOWN only if `None` is in the set, and otherwise a null makes the comparison FALSE.
+`ma.t_col(name, unknown={...})` names the values that mean "unknown" in this column. A value in the set gives UNKNOWN in every ternary comparison on that column. Null is always UNKNOWN on a `t_col`; the set only adds values to it, so `None` in the set is accepted and redundant. To make a null a definite FALSE, `fill_null` the column first.
 
 ```python
 import polars as pl
@@ -29,25 +29,25 @@ print(ma.relation(scores).with_columns(
     ma.col("score").t_gt(70).alias("col"),
     ma.t_col("score").t_gt(70).alias("t_col"),
     ma.t_col("score", unknown={-99999}).t_gt(70).alias("sentinel"),
-    ma.t_col("score", unknown={-99999, None}).t_gt(70).alias("sentinel_null"),
+    ma.t_col("score", unknown={-99999, None}).t_gt(70).alias("sentinel_with_none"),
 ).to_polars())
 ```
 
 ```text
 shape: (4, 6)
-┌────────┬────────┬─────┬───────┬──────────┬───────────────┐
-│ score  ┆ status ┆ col ┆ t_col ┆ sentinel ┆ sentinel_null │
-│ ---    ┆ ---    ┆ --- ┆ ---   ┆ ---      ┆ ---           │
-│ i64    ┆ str    ┆ i32 ┆ i32   ┆ i32      ┆ i32           │
-╞════════╪════════╪═════╪═══════╪══════════╪═══════════════╡
-│ 80     ┆ active ┆ 1   ┆ 1     ┆ 1        ┆ 1             │
-│ -99999 ┆ N/A    ┆ -1  ┆ -1    ┆ 0        ┆ 0             │
-│ 60     ┆ closed ┆ -1  ┆ -1    ┆ -1       ┆ -1            │
-│ null   ┆ null   ┆ 0   ┆ 0     ┆ -1       ┆ 0             │
-└────────┴────────┴─────┴───────┴──────────┴───────────────┘
+┌────────┬────────┬─────┬───────┬──────────┬────────────────────┐
+│ score  ┆ status ┆ col ┆ t_col ┆ sentinel ┆ sentinel_with_none │
+│ ---    ┆ ---    ┆ --- ┆ ---   ┆ ---      ┆ ---                │
+│ i64    ┆ str    ┆ i32 ┆ i32   ┆ i32      ┆ i32                │
+╞════════╪════════╪═════╪═══════╪══════════╪════════════════════╡
+│ 80     ┆ active ┆ 1   ┆ 1     ┆ 1        ┆ 1                  │
+│ -99999 ┆ N/A    ┆ -1  ┆ -1    ┆ 0        ┆ 0                  │
+│ 60     ┆ closed ┆ -1  ┆ -1    ┆ -1       ┆ -1                 │
+│ null   ┆ null   ┆ 0   ┆ 0     ┆ 0        ┆ 0                  │
+└────────┴────────┴─────┴───────┴──────────┴────────────────────┘
 ```
 
-On a plain column, `-99999 > 70` is FALSE. Include `None` in the set (`unknown={-99999, None}`) whenever nulls should stay UNKNOWN. Relation methods return ternary results as raw integers (see [Booleanization](#booleanization)); their integer width depends on the backend (32-bit on Polars, 8-bit on Ibis).
+On a plain column, `-99999 > 70` is FALSE. A sentinel set adds to null, never replaces it, so a null score is UNKNOWN whatever the set holds. Relation methods return ternary results as raw integers (see [Booleanization](#booleanization)); their integer width depends on the backend (32-bit on Polars, 8-bit on Ibis).
 
 <!-- concept:357 -->
 `ma.always_true()`, `ma.always_unknown()` and `ma.always_false()` are constant ternary expressions, 1, 0 and -1 on every row. They are useful as defaults in a `when(...).then(...).otherwise(...)` chain and as neutral starting points when combining a variable number of conditions. They take part in booleanization like any other ternary expression.
