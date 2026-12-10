@@ -1,13 +1,18 @@
-"""Scope-owned capability declarations; import-safe data only."""
+"""Ibis (sqlite) refusal of a framed window that mixes a rank function with a frame-sensitive one (backlog 376)."""
 
 from __future__ import annotations
 
-from mountainash.core.capabilities.declarations import CapabilitySegment
+from mountainash.core.capabilities.declarations import CapabilitySegment, Domain
+from mountainash.expressions.backends.capabilities._framed_window import (
+    IBIS_MIXED_MESSAGE,
+    MIXED_SUBSTRAIT_AGGREGATE_KEYS,
+    with_refusals,
+)
+from mountainash.expressions.backends.capabilities.ibis.dialects.ibis_sqlite._scope import SCOPE
 
-from mountainash.core.capabilities.declarations import Domain
-
-
-SEGMENT = CapabilitySegment(
-    domain=Domain.AGGREGATE,
-    changes=(),
+SEGMENT = with_refusals(
+    CapabilitySegment(domain=Domain.AGGREGATE),
+    SCOPE,
+    MIXED_SUBSTRAIT_AGGREGATE_KEYS,
+    IBIS_MIXED_MESSAGE,
 )

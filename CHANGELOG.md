@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — 2026-12-10 (windows and ranks, backlog 398, 376)
+
+### Fixed
+- Ibis `.over(rows_between=...)` frames with preceding bounds: `(-1, 0)` and `(-2, -1)` raised `IbisInputError` and `(-1, 1)` returned a shifted frame. Preceding offsets are now signed as Ibis expects, so every frame shape matches SQL `ROWS BETWEEN` on DuckDB and SQLite (backlog 398 part 1).
+- A row whose sort keys are all null gets a null rank for `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist` and `ntile` on every backend; with several sort keys a partially-null row is ranked with its null keys first. DuckDB and SQLite ranked null keys last, Polars `percent_rank`/`cume_dist` ranked nulls first and treated ties as distinct, `ntile` was 0-based on Ibis and used `floor(i*n/N)` sizes on Polars; it is now 1-based with SQL bucket sizes, over the ranked rows only. Narwhals multi-key ranks order null keys first (they ranked them last). `percent_rank` is `0.0` when one row is ranked (backlog 376).
+
+### Changed
+- `.over(rows_between=...)` is refused with `BackendCapabilityError` on Polars (it silently returned whole-partition results; row-frame lowering is backlog 398 part 2) and on every Narwhals dialect, through a declared GATE/BLOCK policy keyed on the new `__window__.framed` window-shape fact. Ibis (DuckDB, SQLite) refuses one framed `.over()` expression that mixes a rank function with an aggregate, because the rank function drops the frame.
+- `percent_rank`, `cume_dist` and `ntile` on Narwhals raise `BackendCapabilityError` through a declared gate (was a backend-raised `NotImplementedError`).
 ## Unreleased — 2026-12-10 (round half-to-even, backlog 244, sweep 434)
 
 ### Breaking

@@ -454,3 +454,23 @@ except ma.MountainashError as exc:
 ```text
 BackendCapabilityError [narwhals] Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported.
 ```
+
+### Null keys rank as null
+
+Every ranking function (`row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist`, `ntile`) follows one rule on every backend: with one sort key a null key gives a null rank; with several sort keys a row gets a null rank only when all its sort keys are null. A row with some null keys is ranked and its null keys sort first. Ranks, ties, the row count `N` and the `ntile` buckets are computed over the ranked rows only, so nulls leave no gaps. For `v = [5, null, 7, 3, null]` in one partition:
+
+| call | result |
+|---|---|
+| `col("v").dense_rank().over(order_by="v")` | `[2, null, 3, 1, null]` |
+| `col("v").dense_rank(descending=True).over(order_by="-v")` | `[2, null, 1, 3, null]` |
+| `col("v").row_number().over(order_by="v")` | `[2, null, 3, 1, null]` |
+| `col("v").percent_rank().over(order_by="v")` | `[0.5, null, 1.0, 0.0, null]` |
+| `col("v").ntile(2).over(order_by="v")` | `[1, null, 2, 1, null]` |
+
+`percent_rank` is `0.0` when only one row is ranked. `ntile` follows SQL: the first `N mod n` buckets get one extra row. With no sort key, `percent_rank`, `cume_dist` and `ntile` stay positional on Polars, and keyless `ntile` is unsupported on Ibis. Narwhals has no `percent_rank`, `cume_dist` or `ntile`: they raise `BackendCapabilityError`.
+
+### Row frames
+
+`.over(..., order_by=..., rows_between=(lower, upper))` restricts an aggregate, `first_value`, `last_value` or `nth_value` to a frame of rows around the current row. Bounds are signed offsets: `None` is unbounded, `0` is the current row, a negative number counts rows preceding and a positive number counts rows following, so `(-1, 0)` is the previous and the current row. A frame that is empty for a row gives null.
+
+Ibis (DuckDB, SQLite) applies the frame. Polars and every Narwhals dialect refuse it with `BackendCapabilityError` naming `rows_between`, instead of returning whole-partition results; Polars row frames are tracked in backlog item 398 (part 2). A frame on a ranking function is ignored on every backend, as SQL does, and the cumulative functions (`cum_sum`, `cum_max` and others) keep their own frame. Ibis refuses one `.over(rows_between=...)` expression that mixes a ranking function with an aggregate, because the ranking function would drop the aggregate's frame; compute them in two expressions.

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 import ibis
+from ibis.common.deferred import Deferred, Just
 
 from ..base import IbisBaseExpressionSystem
 from mountainash.expressions.core.expression_protocols.expression_systems.substrait import SubstraitWindowArithmeticExpressionSystemProtocol
@@ -36,6 +37,34 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
     # Ranking Functions
     # =========================================================================
 
+    @staticmethod
+    def _deferred(window_function: Any) -> Any:
+        """Defer a context-free window function so it composes with deferred sort keys (``_['col']``)."""
+        return Deferred(Just(window_function))
+
+    @staticmethod
+    def _ranked_mask(order_by: Sequence[Tuple[IbisNumericExpr, bool]]) -> Any:
+        """True unless every sort key is null (the row belongs to the ranked set)."""
+        keys = [key for key, _ in order_by]
+        mask = keys[0].notnull()
+        for key in keys[1:]:
+            mask = mask | key.notnull()
+        return mask
+
+    @staticmethod
+    def _partition_window(partition_by: Sequence[Any]) -> Any:
+        return ibis.window(group_by=list(partition_by)) if partition_by else ibis.window()
+
+    def _ranked_count(self, mask: Any, partition_by: Sequence[Any]) -> Any:
+        """Ranked rows in the partition; its own partition-only window keeps it frame- and order-free."""
+        return mask.cast("int64").sum().over(self._partition_window(partition_by))
+
+    def _masked(self, order_by: Sequence[Tuple[IbisNumericExpr, bool]], ranked: Any) -> Any:
+        """Null rank for rows whose sort keys are all null."""
+        if not order_by:
+            return ranked
+        return ibis.ifelse(self._ranked_mask(order_by), ranked, ibis.null())
+
     def row_number(self, *, order_by: Sequence[Tuple[IbisNumericExpr, bool]] = ()) -> IbisNumericExpr:
         """The number of the current row within its partition, starting at 1.
 
@@ -47,7 +76,7 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
 
         Ibis numbers from 0; ``+ 1`` gives the 1-based Substrait result.
         """
-        return ibis.row_number() + 1
+        return self._masked(order_by, ibis.row_number() + 1)
 
     def rank(self, *, order_by: Sequence[Tuple[IbisNumericExpr, bool]] = (), rank_method: str = "min", **kwargs: Any) -> IbisNumericExpr:
         """The rank of the current row, with gaps.
@@ -76,7 +105,7 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
                 f"SQL only supports RANK (method='min'), DENSE_RANK (method='dense'), "
                 f"and ROW_NUMBER (method='ordinal').",
             )
-        return ibis.rank() + 1
+        return self._masked(order_by, ibis.rank() + 1)
 
     def dense_rank(self, *, order_by: Sequence[Tuple[IbisNumericExpr, bool]] = ()) -> IbisNumericExpr:
         """The rank of the current row, without gaps.
@@ -89,40 +118,68 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
 
         Ibis numbers from 0; ``+ 1`` gives the 1-based Substrait result.
         """
-        return ibis.dense_rank() + 1
+        return self._masked(order_by, ibis.dense_rank() + 1)
 
-    def percent_rank(self) -> IbisNumericExpr:
-        """The relative rank of the current row.
+    def percent_rank(
+        self,
+        *,
+        order_by: Sequence[Tuple[IbisNumericExpr, bool]] = (),
+        partition_by: Sequence[Any] = (),
+    ) -> IbisNumericExpr:
+        """The relative rank of the current row, over the ranked (non-null key) rows.
 
-        Returns:
-            Percent rank expression (0 to 1).
+        Without a sort key the native positional function is used.
         """
-        return ibis.percent_rank()
+        if not order_by:
+            return ibis.percent_rank()
+        mask = self._ranked_mask(order_by)
+        n = self._ranked_count(mask, partition_by)
+        return ibis.ifelse(mask, ibis.ifelse(n > 1, self._deferred(ibis.rank()) / (n - 1), 0.0), ibis.null())
 
-    def cume_dist(self) -> IbisNumericExpr:
-        """The cumulative distribution.
-
-        Returns:
-            Cumulative distribution expression (0 to 1).
-        """
-        return ibis.cume_dist()
+    def cume_dist(
+        self,
+        *,
+        order_by: Sequence[Tuple[IbisNumericExpr, bool]] = (),
+        partition_by: Sequence[Any] = (),
+    ) -> IbisNumericExpr:
+        """The cumulative distribution, over the ranked (non-null key) rows."""
+        if not order_by:
+            return ibis.cume_dist()
+        mask = self._ranked_mask(order_by)
+        total = mask.count().over(self._partition_window(partition_by))
+        # Native cume_dist counts every partition row; unranked rows sort last, so rescale by the ranked count.
+        return ibis.ifelse(mask, self._deferred(ibis.cume_dist()) * total / self._ranked_count(mask, partition_by), ibis.null())
 
     # =========================================================================
     # Distribution Functions
     # =========================================================================
 
-    def ntile(self, x: IbisNumericExpr, /) -> IbisNumericExpr:
-        """Return an integer ranging from 1 to the argument value.
+    def ntile(
+        self,
+        x: IbisNumericExpr,
+        /,
+        *,
+        order_by: Sequence[Tuple[IbisNumericExpr, bool]] = (),
+        partition_by: Sequence[Any] = (),
+    ) -> IbisNumericExpr:
+        """Return an integer ranging from 1 to the argument value (SQL bucket sizes).
 
-        Divides the partition as equally as possible.
+        The first ``N mod x`` buckets hold one extra row; ``N`` counts the ranked
+        (non-null key) rows.
 
         Args:
             x: Number of buckets (must be positive integer).
-
-        Returns:
-            Bucket number for each row.
         """
-        return ibis.ntile(x)
+        if not order_by:
+            # Keyless: Ibis rejects ntile without an order key (SignatureValidationError).
+            return ibis.ntile(x) + 1
+        mask = self._ranked_mask(order_by)
+        rows = self._ranked_count(mask, partition_by)
+        q, r = rows // x, rows % x
+        big = r * (q + 1)
+        rn0 = self._deferred(ibis.row_number())
+        bucket = ibis.ifelse(rn0 < big, rn0 // (q + 1) + 1, r + (rn0 - big) // q + 1)
+        return ibis.ifelse(mask, bucket, ibis.null())
 
     # =========================================================================
     # Value Access Functions
@@ -222,6 +279,7 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
         order_by: List[Tuple[Any, bool]],
         lower_bound: Optional[WindowBound] = None,
         upper_bound: Optional[WindowBound] = None,
+        nulls_last: bool = False,
     ) -> IbisNumericExpr:
         """Apply window context to an Ibis expression.
 
@@ -231,20 +289,35 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
             order_by: List of (expression, descending) tuples.
             lower_bound: Optional frame lower bound.
             upper_bound: Optional frame upper bound.
+            nulls_last: The expression holds a rank-family function: order explicitly so rows whose
+                sort keys are all null rank last (masked to NULL), and drop any row frame.
 
         Returns:
             Expression with window context applied via .over().
         """
         ibis_order = []
-        for col_expr, descending in order_by:
-            ibis_order.append(ibis.desc(col_expr) if descending else col_expr)
+        if nulls_last:
+            keys = [col_expr for col_expr, _ in order_by]
+            if len(keys) > 1:  # rows whose keys are all null sort after every ranked row
+                ibis_order.append(self._ranked_mask([(k, False) for k in keys]).cast("int8").negate() + 1)
+            # One key: NULLS LAST (null rows are masked anyway). Several keys: NULLS FIRST, as Polars sorts a
+            # partially-null struct, so partially-null rows rank identically on every backend.
+            first = len(keys) > 1
+            for col_expr, descending in order_by:
+                ibis_order.append(
+                    ibis.desc(col_expr, nulls_first=first) if descending else ibis.asc(col_expr, nulls_first=first)
+                )
+        else:
+            for col_expr, descending in order_by:
+                ibis_order.append(ibis.desc(col_expr) if descending else col_expr)
 
         window_kwargs: dict[str, Any] = {}
         if partition_by:
             window_kwargs["group_by"] = partition_by
         if ibis_order:
             window_kwargs["order_by"] = ibis_order
-        if lower_bound is not None or upper_bound is not None:
+        if (lower_bound is not None or upper_bound is not None) and not nulls_last:
+            # SQL ignores a frame for rank functions; a frame would also leak into the denominators.
             lower = self._bound_to_rows(lower_bound)
             upper = self._bound_to_rows(upper_bound)
             window_kwargs["rows"] = (lower, upper)
@@ -254,17 +327,18 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
 
     @staticmethod
     def _bound_to_rows(bound: Optional[WindowBound]) -> Any:
-        """Convert a WindowBound to an Ibis rows-tuple value.
+        """Convert a WindowBound to an Ibis ``rows=(lower, upper)`` value.
 
-        Uses the rows=(lower, upper) convention where:
-        - None = unbounded
-        - 0 = current row
-        - positive int = offset (sign is determined by position in tuple)
+        Signed offsets, as Ibis expects: ``None`` unbounded, ``0`` current row,
+        ``-n`` n rows preceding, ``+n`` n rows following. ``WindowBound.offset``
+        is the absolute distance, so PRECEDING negates it.
         """
         if bound is None:
             return None
         if bound.bound_type == WindowBoundType.CURRENT_ROW:
             return 0
-        elif bound.bound_type in (WindowBoundType.PRECEDING, WindowBoundType.FOLLOWING):
+        if bound.bound_type == WindowBoundType.PRECEDING:
+            return -bound.offset
+        if bound.bound_type == WindowBoundType.FOLLOWING:
             return bound.offset
         return None  # UNBOUNDED_PRECEDING or UNBOUNDED_FOLLOWING

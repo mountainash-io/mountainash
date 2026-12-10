@@ -22,19 +22,59 @@ if TYPE_CHECKING:
     from mountainash.core.dtypes.metadata import OperandType
 
 OPERAND_TYPES_ROOT = "__operand_types__"
-# Derived window shape of a window-function call (order_keys, multi_key,
-# partitioned, any_descending); bound by the compiler, never by the caller.
+# Derived window shape of a window-function or aggregate call (order_keys,
+# multi_key, partitioned, any_descending, framed); bound by the compiler, never
+# by the caller.
 WINDOW_ROOT = "__window__"
 
 
 def is_window_operation(operation_key: Any) -> bool:
-    """Whether window-shape metadata is bound for calls to this operation."""
+    """Whether window-shape metadata is bound for calls to this operation.
+
+    Window functions and aggregates: an aggregate under ``.over()`` is windowed too.
+    """
     from mountainash.expressions.core.expression_system.function_keys.enums import (
+        FKEY_MOUNTAINASH_SCALAR_AGGREGATE,
         FKEY_MOUNTAINASH_WINDOW,
+        FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
         SUBSTRAIT_ARITHMETIC_WINDOW,
     )
 
-    return isinstance(operation_key, (SUBSTRAIT_ARITHMETIC_WINDOW, FKEY_MOUNTAINASH_WINDOW))
+    return isinstance(
+        operation_key,
+        (
+            SUBSTRAIT_ARITHMETIC_WINDOW,
+            FKEY_MOUNTAINASH_WINDOW,
+            FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
+            FKEY_MOUNTAINASH_SCALAR_AGGREGATE,
+        ),
+    )
+
+
+def is_rank_family_operation(operation_key: Any) -> bool:
+    """Whether the operation is a rank-family window function (null sort keys give a null rank)."""
+    from mountainash.expressions.core.expression_system.function_keys.enums import (
+        FKEY_MOUNTAINASH_WINDOW,
+        SUBSTRAIT_ARITHMETIC_WINDOW as W,
+    )
+
+    return operation_key in {
+        W.ROW_NUMBER, W.RANK, W.DENSE_RANK, W.PERCENT_RANK, W.CUME_DIST, W.NTILE,
+        FKEY_MOUNTAINASH_WINDOW.RANK_AVERAGE, FKEY_MOUNTAINASH_WINDOW.RANK_MAX,
+    }
+
+
+def is_frame_sensitive_operation(operation_key: Any) -> bool:
+    """Whether a row frame changes the operation's result (aggregates and SQL value-access functions)."""
+    from mountainash.expressions.core.expression_system.function_keys.enums import (
+        FKEY_MOUNTAINASH_SCALAR_AGGREGATE,
+        FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
+        SUBSTRAIT_ARITHMETIC_WINDOW as W,
+    )
+
+    return isinstance(operation_key, (FKEY_SUBSTRAIT_SCALAR_AGGREGATE, FKEY_MOUNTAINASH_SCALAR_AGGREGATE)) or (
+        operation_key in {W.FIRST_VALUE, W.LAST_VALUE, W.NTH_VALUE}
+    )
 
 
 @dataclass(frozen=True)
