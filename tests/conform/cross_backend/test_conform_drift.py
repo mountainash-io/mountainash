@@ -209,3 +209,20 @@ class TestFreezePolicy:
         assert mismatch.declared is MountainashDtype.I64
         assert mismatch.actual is MountainashDtype.STRING
         assert mismatch.action == "freeze"
+
+
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("policy", ["coerce", "evolve", "discard_value", "discard_row", "freeze"])
+class TestLossyIntegerAsNumber:
+    """Integer declared ``number``: LOSSY is reported and never enforced (281)."""
+
+    def test_lossy_reported_and_cast_proceeds(self, backend_name, policy, backend_factory):
+        df = backend_factory.create({"n": [1, 2, 3]}, backend_name)
+        spec = TableSchema(fields={"n": FieldDefinition(type=UniversalType.NUMBER)})
+        collected = ma.relation(df).conform(spec, contract={"data_type": policy}).collect_with_drift()
+        mismatches = collected.drift.type_mismatches
+        assert [m.safety for m in mismatches] == ["lossy"]
+        assert mismatches[0].action == "coerce"
+        out = ma.relation(collected.frame).to_polars()
+        assert out["n"].dtype == pl.Float64
+        assert out["n"].to_list() == [1.0, 2.0, 3.0]

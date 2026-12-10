@@ -632,17 +632,25 @@ def resolve_conform_output(
                         actual_report = actual_dtype
                     else:
                         actual_report = None
-                    mismatch = TypeDrift(
-                        em.output_name,
-                        em.effective_type,
-                        actual_report,
-                        "unknown" if actual_report is None else "unsafe",
-                        None,
-                        "unknown" if actual_report is None else "representation",
-                        None if actual_report is None else str(actual_report),
-                        str(em.effective_type),
-                        apply_value_transforms,
-                    )
+                    if actual_report is None:
+                        decimal_safety = None
+                    elif isinstance(actual_report, (MountainashDtype, DecimalDtype)):
+                        decimal_safety = classify_cast(actual_report, em.effective_type)
+                    else:
+                        decimal_safety = CastSafety.UNSAFE
+                    # A lossless widening needs no rounding and no policy action.
+                    if decimal_safety is not CastSafety.SAFE:
+                        mismatch = TypeDrift(
+                            em.output_name,
+                            em.effective_type,
+                            actual_report,
+                            "unknown" if decimal_safety is None else decimal_safety.value,
+                            None,
+                            "unknown" if actual_report is None else "representation",
+                            None if actual_report is None else str(actual_report),
+                            str(em.effective_type),
+                            apply_value_transforms,
+                        )
             declared = None  # skip the canonical comparisons below
         if declared is not None and actual_shapes is not None:
             expected_shape = _expected_shape(em.effective_type)
@@ -708,12 +716,12 @@ def resolve_conform_output(
                     requirement,
                     apply_value_transforms,
                 )
-            elif classify_cast(actual_dtype, declared) is not CastSafety.SAFE:
+            elif (safety := classify_cast(actual_dtype, declared)) is not CastSafety.SAFE:
                 mismatch = TypeDrift(
                     em.output_name,
                     declared,
                     actual_dtype,
-                    "unsafe",
+                    safety.value,
                     None,
                     "cast_safety",
                     str(actual_dtype),
@@ -724,6 +732,11 @@ def resolve_conform_output(
             resolved.append(em)
             continue
         reported_action = contract.data_type
+        if mismatch.safety == "lossy":
+            # LOSSY is reported and never enforced: the cast proceeds whatever
+            # the contract's data_type says, so the report must not claim
+            # evolve/discard/freeze enforcement.
+            reported_action = "coerce"
         action = reported_action if apply_value_transforms else None
         applied = bool(
             apply_value_transforms
@@ -743,7 +756,9 @@ def resolve_conform_output(
             raise DecimalConversionRequiredError(
                 em.output_name, _decoded(em.effective_type), mismatch.actual or "an unknown type"
             )
-        if action == "evolve":
+        if mismatch.safety == "lossy":
+            pass
+        elif action == "evolve":
             em = dataclasses.replace(em, type_action="evolve", effective_type=mismatch.actual)
         elif action in {"discard_value", "discard_row"}:
             em = dataclasses.replace(em, type_action=action)
@@ -755,7 +770,7 @@ def resolve_conform_output(
         and contract.data_type == "freeze"
         and (
             has_non_native_structured_representation
-            or any(item.reason != "unknown" for item in type_mismatches)
+            or any(item.reason != "unknown" and item.safety != "lossy" for item in type_mismatches)
         )
         and raise_on_freeze
     ):
@@ -786,7 +801,12 @@ def resolve_conform_output(
                 child = emitted_by_name.get(local)
                 child_type = child.effective_type if child and child.effective_type is not None else (child.declared_type if child else None)
                 parent_type = parent.get(remote)
-                if isinstance(child_type, MountainashDtype) and isinstance(parent_type, MountainashDtype) and classify_cast(child_type, parent_type) is CastSafety.UNSAFE:
+                comparable = (
+                    isinstance(child_type, MountainashDtype) and isinstance(parent_type, MountainashDtype)
+                ) or (
+                    isinstance(child_type, DecimalDtype) and isinstance(parent_type, DecimalDtype)
+                )
+                if comparable and classify_cast(child_type, parent_type) in (CastSafety.UNSAFE, CastSafety.NARROWING):
                     key_changes.append(KeyDrift("fk_type_mismatch", [local], target, declared=parent_type, actual=child_type, action=contract.keys))
         if contract.keys == "freeze" and key_changes and raise_on_freeze:
             _raise_drift(key_changes=key_changes, node_identity=node_identity)
