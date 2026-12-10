@@ -351,3 +351,23 @@ def test_conversion_errors_are_not_hidden(backend_name, backend_factory, value, 
         assert ma.relation(safe).conform(spec, contract={"data_type": action}).to_dict() == {
             "x": [D("999.98")],
         }
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", CONVERSION_BACKENDS)
+@pytest.mark.parametrize("policy", ["coerce", "evolve", "freeze"])
+def test_lossless_decimal_widening_needs_no_rounding(backend_name, policy):
+    """decimal(5,2) -> decimal(6,3) is SAFE: no drift, no rounding requirement, values exact (281)."""
+    if backend_name == "ibis-sqlite":
+        with pytest.raises(sqlite3.ProgrammingError):
+            _decimal_frame(backend_name, 5, 2, [D("12.34")])
+        return
+    frame = _decimal_frame(backend_name, 5, 2, [D("12.34"), None])
+    spec = TableSchema(fields={"x": FieldDefinition(
+        type=UniversalType.NUMBER, dtype=ma.DecimalDtype(precision=6, scale=3),
+    )})
+    collected = ma.relation(frame).conform(spec, contract={"data_type": policy}).collect_with_drift()
+    assert collected.drift.type_mismatches == []
+    out = ma.relation(collected.frame).to_polars()
+    assert out["x"].to_list() == [D("12.340"), None]
+    assert out.schema["x"] == pl.Decimal(6, 3)
