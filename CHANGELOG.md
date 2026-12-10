@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — 2026-12-10 (captured-source reuse, backlog 435)
+
+### Changed
+- Validating an untouched `snapshot()` (with `validate_relation`, or as a `RelationDAG` resource) uses the snapshot as the prepared source instead of preparing it again: no second owned copy on Ibis, no second collect on Polars. A run of N row checks with F failing now costs the snapshot plus `N + F` on Polars (`execution_counts["source_prepare"]` 0); Ibis still reads the captured table once into the validation snapshot (`source_prepare` 1). Relations derived from a snapshot, runs with a `plan=` or a different `backend=`, and other placements prepare as before.
 ## Unreleased — 2026-12-10 (ternary semantics, backlog 396, 423, 424)
 
 ### Breaking
