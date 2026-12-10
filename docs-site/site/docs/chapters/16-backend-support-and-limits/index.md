@@ -31,22 +31,22 @@ An operation with no record for a dialect has unknown support. The "Cross-backen
 | Family | Dialect | Cross-backend test suite | Declaration segments | Native information | Public information | Gate refusals | Other policies |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | polars | family-wide | n/a | 8 | 0 / 0 / 0 / 0 | 1 / 12 / 3 / 0 | 0 | 0 |
-| polars | polars | full suite | 3 | 197 / 0 / 0 / 17 | 3 / 0 / 0 / 32 | 0 | 0 |
-| narwhals | family-wide | n/a | 13 | 31 / 4 / 3 / 0 | 1 / 0 / 0 / 0 | 0 | 0 |
-| narwhals | narwhals-dask | not in test registry | 4 | 0 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 14 | materialization error 1 |
-| narwhals | narwhals-duckdb | not in test registry | 4 | 5 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 19 | materialization error 1 |
-| narwhals | narwhals-lazy | full suite | 10 | 12 / 0 / 0 / 5 | 0 / 0 / 0 / 0 | 14 | 0 |
-| narwhals | narwhals-pandas | full suite | 15 | 273 / 28 / 0 / 33 | 0 / 0 / 0 / 0 | 33 | materialization error 4, result protection 2 |
-| narwhals | narwhals-polars | full suite | 12 | 249 / 0 / 0 / 35 | 0 / 0 / 0 / 0 | 14 | immediate error 1, result protection 2 |
-| narwhals | narwhals-pyarrow | full suite | 9 | 36 / 6 / 0 / 3 | 1 / 0 / 0 / 0 | 56 | 0 |
-| ibis | family-wide | n/a | 13 | 189 / 16 / 61 / 0 | 7 / 0 / 0 / 0 | 0 | 0 |
-| ibis | ibis-duckdb | full suite | 16 | 10 / 0 / 0 / 31 | 0 / 0 / 0 / 0 | 1 | result protection 2 |
-| ibis | ibis-exasol | not in test registry | 3 | 0 / 0 / 0 / 0 | 2 / 0 / 0 / 0 | 4 | 0 |
-| ibis | ibis-mysql | not in test registry | 2 | 0 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 3 | 0 |
-| ibis | ibis-polars | transfer matrix only | 12 | 29 / 6 / 0 / 1 | 1 / 0 / 0 / 0 | 0 | result protection 2 |
-| ibis | ibis-postgres | not in test registry | 3 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 3 | 0 |
-| ibis | ibis-singlestoredb | not in test registry | 2 | 0 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 3 | 0 |
-| ibis | ibis-sqlite | full suite | 18 | 83 / 0 / 0 / 1 | 0 / 0 / 1 / 0 | 2 | materialization error 1 |
+| polars | polars | full suite | 6 | 217 / 0 / 0 / 17 | 3 / 0 / 0 / 32 | 20 | 0 |
+| narwhals | family-wide | n/a | 14 | 31 / 4 / 3 / 1 | 1 / 0 / 0 / 0 | 0 | 0 |
+| narwhals | narwhals-dask | not in test registry | 7 | 23 / 0 / 0 / 0 | 3 / 0 / 0 / 0 | 39 | materialization error 1 |
+| narwhals | narwhals-duckdb | not in test registry | 7 | 28 / 0 / 0 / 0 | 3 / 0 / 0 / 0 | 44 | materialization error 1 |
+| narwhals | narwhals-lazy | full suite | 12 | 35 / 0 / 0 / 5 | 2 / 0 / 0 / 0 | 39 | 0 |
+| narwhals | narwhals-pandas | full suite | 18 | 297 / 28 / 0 / 36 | 2 / 0 / 0 / 0 | 58 | materialization error 4, result protection 2 |
+| narwhals | narwhals-polars | full suite | 15 | 272 / 0 / 0 / 35 | 2 / 0 / 0 / 0 | 39 | immediate error 1, result protection 2 |
+| narwhals | narwhals-pyarrow | full suite | 13 | 60 / 6 / 0 / 5 | 3 / 0 / 0 / 0 | 81 | 0 |
+| ibis | family-wide | n/a | 14 | 189 / 16 / 61 / 1 | 7 / 0 / 0 / 3 | 0 | 0 |
+| ibis | ibis-duckdb | full suite | 18 | 30 / 0 / 0 / 31 | 2 / 0 / 0 / 0 | 23 | result protection 2 |
+| ibis | ibis-exasol | not in test registry | 4 | 0 / 0 / 0 / 0 | 4 / 0 / 0 / 0 | 6 | 0 |
+| ibis | ibis-mysql | not in test registry | 3 | 0 / 0 / 0 / 0 | 3 / 0 / 0 / 0 | 5 | 0 |
+| ibis | ibis-polars | transfer matrix only | 13 | 29 / 6 / 0 / 1 | 3 / 0 / 0 / 0 | 2 | result protection 2 |
+| ibis | ibis-postgres | not in test registry | 4 | 1 / 0 / 0 / 0 | 3 / 0 / 0 / 0 | 5 | 0 |
+| ibis | ibis-singlestoredb | not in test registry | 3 | 0 / 0 / 0 / 0 | 3 / 0 / 0 / 0 | 5 | 0 |
+| ibis | ibis-sqlite | full suite | 20 | 104 / 0 / 0 / 2 | 2 / 0 / 1 / 0 | 24 | materialization error 1 |
 <!-- END GENERATED -->
 
 Family-wide rows apply to every dialect of the family; a dialect row adds to them. A policy whose "Applies when" column names package or engine versions (for example the Ibis, SQLGlot and PostgreSQL versions on two PostgreSQL gates) acts when the running environment matches those versions.
@@ -54,13 +54,13 @@ Family-wide rows apply to every dialect of the family; a dialect row adds to the
 ### Implementation discovery
 
 <!-- BEGIN GENERATED: implementation discovery from expression-coverage.json -->
-Registered operations: 344
+Registered operations: 346
 
 | Family | implemented | implemented via handler | not implemented | unknown |
 | --- | --- | --- | --- | --- |
-| polars | 341 | 3 | 0 | 0 |
-| narwhals | 341 | 3 | 0 | 0 |
-| ibis | 341 | 3 | 0 | 0 |
+| polars | 343 | 3 | 0 | 0 |
+| narwhals | 343 | 3 | 0 | 0 |
+| ibis | 343 | 3 | 0 | 0 |
 <!-- END GENERATED -->
 
 A dedicated handler dispatches each "Implemented via handler" operation in place of an expression-system method.
@@ -72,26 +72,26 @@ Each cell counts information records and gate refusals for one domain across all
 <!-- BEGIN GENERATED: domain coverage from expression-coverage.json -->
 | Domain | Registered operations | polars: information / gate refusals | narwhals: information / gate refusals | ibis: information / gate refusals |
 | --- | --- | --- | --- | --- |
-| aggregate | 17 | 0 / 0 | 2 / 0 | 1 / 0 |
-| arithmetic | 34 | 152 / 0 | 305 / 0 | 162 / 0 |
+| aggregate | 17 | 17 / 17 | 104 / 102 | 35 / 34 |
+| arithmetic | 35 | 152 / 0 | 312 / 0 | 168 / 0 |
 | boolean | 7 | 0 / 0 | 0 / 0 | 1 / 0 |
 | cast | 1 | 0 / 0 | 1 / 0 | 0 / 0 |
 | categorical | 1 | 0 / 0 | 3 / 0 | 1 / 0 |
 | comparison | 23 | 0 / 0 | 0 / 0 | 0 / 0 |
 | conditional | 1 | 0 / 0 | 0 / 0 | 0 / 0 |
 | datetime | 67 | 7 / 0 | 70 / 14 | 115 / 0 |
-| geospatial | 3 | 0 / 0 | 5 / 0 | 8 / 0 |
+| geospatial | 3 | 0 / 0 | 17 / 12 | 22 / 14 |
 | list | 44 | 0 / 0 | 27 / 0 | 17 / 0 |
 | null | 3 | 0 / 0 | 0 / 0 | 0 / 0 |
 | relation | 30 | 1 / 0 | 6 / 3 | 4 / 9 |
-| rounding | 3 | 0 / 0 | 0 / 0 | 0 / 0 |
+| rounding | 3 | 0 / 0 | 1 / 0 | 0 / 0 |
 | set | 3 | 2 / 0 | 2 / 0 | 2 / 0 |
 | string | 46 | 102 / 0 | 233 / 7 | 121 / 2 |
 | struct | 2 | 0 / 0 | 5 / 0 | 4 / 0 |
-| ternary | 24 | 1 / 0 | 1 / 0 | 1 / 0 |
+| ternary | 25 | 1 / 0 | 1 / 0 | 1 / 0 |
 | unclassified | 10 | 0 / 0 | 0 / 0 | 0 / 0 |
 | value | 4 | 0 / 0 | 8 / 5 | 5 / 5 |
-| window | 21 | 0 / 0 | 59 / 121 | 0 / 0 |
+| window | 21 | 3 / 3 | 95 / 157 | 6 / 6 |
 <!-- END GENERATED -->
 
 ### Policies by dialect
@@ -99,10 +99,38 @@ Each cell counts information records and gate refusals for one domain across all
 Every executable policy, grouped by dialect. A condition of "always" applies to every call of the operation; any other condition applies to the calls whose arguments match it. Each operation appears as the function key that a `BackendCapabilityError` reports.
 
 <!-- BEGIN GENERATED: policies by dialect from expression-coverage.json -->
-??? note "narwhals-dask (gate refusals: 14; other policies: 1)"
+??? note "polars (gate refusals: 20; other policies: 0)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_AGGREGATE.COUNT_DISTINCT` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.ANY_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.AVG` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_AND` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT_RECORDS` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MAX` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MEDIAN` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MIN` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MODE` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.PRODUCT` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.QUANTILE` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.STD_DEV` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.VARIANCE` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398). |
+
+??? note "narwhals-dask (gate refusals: 39; other policies: 1)"
+
+    | Operation | Consumer / action | Condition | Applies when | Message |
+    | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_AGGREGATE.COUNT_DISTINCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_WINDOW.BACKWARD_FILL` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.CUM_COUNT` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.CUM_MAX` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
@@ -111,18 +139,43 @@ Every executable policy, grouped by dialect. A condition of "always" applies to 
     | `FKEY_MOUNTAINASH_WINDOW.CUM_SUM` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.DIFF` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.FORWARD_FILL` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.ANY_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.AVG` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_AND` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT_RECORDS` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MAX` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MEDIAN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MIN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MODE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.PRODUCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.QUANTILE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.STD_DEV` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.VARIANCE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `RKEY_SUBSTRAIT_REL.FETCH` | gate / block | `has_offset` eq `True` and `offset` is set | any version | Positive-offset slicing on Narwhals/Dask is unsupported because native offset construction can evaluate source rows before a terminal. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAG` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LEAD` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTILE` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `RKEY_MOUNTAINASH_REL.IMPORT_INTO` | materialization error / enrich | always | any version | a lazy-only Narwhals implementation cannot import an eager Arrow table |
 
-??? note "narwhals-duckdb (gate refusals: 19; other policies: 1)"
+??? note "narwhals-duckdb (gate refusals: 44; other policies: 1)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_AGGREGATE.COUNT_DISTINCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST` | gate / block | always | narwhals>=2.27.1, duckdb>=1.5.6 | Mountainash has no Narwhals DuckDB Decimal conversion implementation; rounding and non-strict cast limitations are tracked by narwhals#3698 and #3702. |
     | `FKEY_MOUNTAINASH_WINDOW.BACKWARD_FILL` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.CUM_COUNT` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
@@ -134,20 +187,45 @@ Every executable policy, grouped by dialect. A condition of "always" applies to 
     | `FKEY_MOUNTAINASH_WINDOW.FORWARD_FILL` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.RANK_AVERAGE` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals duckdb cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `FKEY_MOUNTAINASH_WINDOW.RANK_MAX` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals duckdb cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.ANY_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.AVG` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_AND` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT_RECORDS` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MAX` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MEDIAN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MIN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MODE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.PRODUCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.QUANTILE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.STD_DEV` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.VARIANCE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.DENSE_RANK` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals duckdb cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAG` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LEAD` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTILE` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.RANK` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals duckdb cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.ROW_NUMBER` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals duckdb cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `RKEY_MOUNTAINASH_REL.IMPORT_INTO` | materialization error / enrich | always | any version | a lazy-only Narwhals implementation cannot import an eager Arrow table |
 
-??? note "narwhals-lazy (gate refusals: 14; other policies: 0)"
+??? note "narwhals-lazy (gate refusals: 39; other policies: 0)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_AGGREGATE.COUNT_DISTINCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST` | gate / block | always | any version | Narwhals cannot express decimal casts natively: no round mode (narwhals#3698) and no non-strict cast (narwhals#3702). |
     | `FKEY_MOUNTAINASH_WINDOW.BACKWARD_FILL` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.CUM_COUNT` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
@@ -157,16 +235,41 @@ Every executable policy, grouped by dialect. A condition of "always" applies to 
     | `FKEY_MOUNTAINASH_WINDOW.CUM_SUM` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.DIFF` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.FORWARD_FILL` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.ANY_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.AVG` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_AND` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT_RECORDS` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MAX` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MEDIAN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MIN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MODE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.PRODUCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.QUANTILE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.STD_DEV` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.VARIANCE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAG` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LEAD` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTILE` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
 
-??? note "narwhals-pandas (gate refusals: 33; other policies: 6)"
+??? note "narwhals-pandas (gate refusals: 58; other policies: 6)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_AGGREGATE.COUNT_DISTINCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_STRING.REGEX_CONTAINS` | gate / block | always | narwhals>=2.27.1, pandas>=3.0.6 | Narwhals pandas regex matching requires a literal pattern; per-row patterns are unsupported. |
     | `FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST` | gate / block | always | any version | Narwhals cannot express decimal casts natively: no round mode (narwhals#3698) and no non-strict cast (narwhals#3702). |
     | `FKEY_MOUNTAINASH_WINDOW.BACKWARD_FILL` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
@@ -187,17 +290,39 @@ Every executable policy, grouped by dialect. A condition of "always" applies to 
     | `FKEY_MOUNTAINASH_WINDOW.FORWARD_FILL` | gate / block | `__window__.multi_key` eq `True` | narwhals>=2.27.1, pandas>=3.0.6 | Narwhals pandas-like orders multi-key windows by the last key only. |
     | `FKEY_MOUNTAINASH_WINDOW.RANK_AVERAGE` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals pandas cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `FKEY_MOUNTAINASH_WINDOW.RANK_MAX` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals pandas cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.ANY_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.AVG` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_AND` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT_RECORDS` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MAX` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MEDIAN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MIN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MODE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.PRODUCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.QUANTILE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.STD_DEV` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.VARIANCE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.DENSE_RANK` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals pandas cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.multi_key` eq `True` | narwhals>=2.27.1, pandas>=3.0.6 | Narwhals pandas-like orders multi-key windows by the last key only. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAG` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAG` | gate / block | `__window__.multi_key` eq `True` | narwhals>=2.27.1, pandas>=3.0.6 | Narwhals pandas-like orders multi-key windows by the last key only. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.multi_key` eq `True` | narwhals>=2.27.1, pandas>=3.0.6 | Narwhals pandas-like orders multi-key windows by the last key only. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LEAD` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LEAD` | gate / block | `__window__.multi_key` eq `True` | narwhals>=2.27.1, pandas>=3.0.6 | Narwhals pandas-like orders multi-key windows by the last key only. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.multi_key` eq `True` | narwhals>=2.27.1, pandas>=3.0.6 | Narwhals pandas-like orders multi-key windows by the last key only. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTILE` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.RANK` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals pandas cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.ROW_NUMBER` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals pandas cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_XSD_DURATION` | result protection / detect non null to null | always | any version | Invalid XSD duration lexicals silently become null during native parsing. |
@@ -207,10 +332,13 @@ Every executable policy, grouped by dialect. A condition of "always" applies to 
     | `FKEY_MOUNTAINASH_SCALAR_LIST.T_CONTAINS` | materialization error / enrich | always | any version | Narwhals pandas ternary list membership requires Arrow-backed list storage. |
     | `FKEY_SUBSTRAIT_SCALAR_STRING.SPLIT` | materialization error / enrich | always | any version | Narwhals string splitting requires Arrow-backed pandas string storage. |
 
-??? note "narwhals-polars (gate refusals: 14; other policies: 3)"
+??? note "narwhals-polars (gate refusals: 39; other policies: 3)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_AGGREGATE.COUNT_DISTINCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST` | gate / block | always | any version | Narwhals cannot express decimal casts natively: no round mode (narwhals#3698) and no non-strict cast (narwhals#3702). |
     | `FKEY_MOUNTAINASH_WINDOW.BACKWARD_FILL` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.CUM_COUNT` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
@@ -220,19 +348,42 @@ Every executable policy, grouped by dialect. A condition of "always" applies to 
     | `FKEY_MOUNTAINASH_WINDOW.CUM_SUM` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.DIFF` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `FKEY_MOUNTAINASH_WINDOW.FORWARD_FILL` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.ANY_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.AVG` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_AND` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT_RECORDS` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MAX` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MEDIAN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MIN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MODE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.PRODUCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.QUANTILE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.STD_DEV` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.VARIANCE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAG` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LEAD` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTILE` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_XSD_DURATION` | result protection / detect non null to null | always | any version | Invalid XSD duration lexicals silently become null during native parsing. |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_XSD_PARTIAL_DATE` | result protection / detect non null to null | always | any version | Invalid XSD partial-date lexicals silently become null during native parsing. |
     | `FKEY_MOUNTAINASH_SCALAR_LIST.GET` | immediate error / enrich | always | any version | Narwhals list.get() and list.last() do not support negative indices. |
 
-??? note "narwhals-pyarrow (gate refusals: 56; other policies: 0)"
+??? note "narwhals-pyarrow (gate refusals: 81; other policies: 0)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_AGGREGATE.COUNT_DISTINCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.ADD_MONTHS` | gate / block | always | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals does not support year/month offsets for PyArrow datetimes (dt.offset_by raises NotImplementedError). |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.ADD_YEARS` | gate / block | always | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals does not support year/month offsets for PyArrow datetimes (dt.offset_by raises NotImplementedError). |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.CEIL` | gate / block | `unit` = `1mo` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals dt.offset_by raises NotImplementedError for month and year offsets on PyArrow datetimes, so calendar-unit round and ceil (year, quarter, month) are unsupported. |
@@ -247,6 +398,8 @@ Every executable policy, grouped by dialect. A condition of "always" applies to 
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.ROUND` | gate / block | `unit` = `month` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals dt.offset_by raises NotImplementedError for month and year offsets on PyArrow datetimes, so calendar-unit round and ceil (year, quarter, month) are unsupported. |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.ROUND` | gate / block | `unit` = `quarter` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals dt.offset_by raises NotImplementedError for month and year offsets on PyArrow datetimes, so calendar-unit round and ceil (year, quarter, month) are unsupported. |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.ROUND` | gate / block | `unit` = `year` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals dt.offset_by raises NotImplementedError for month and year offsets on PyArrow datetimes, so calendar-unit round and ceil (year, quarter, month) are unsupported. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | Narwhals has no native JSON text validation or struct-to-JSON serialization, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_STRING.REGEX_CONTAINS` | gate / block | always | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals PyArrow regex matching requires a literal pattern; per-row patterns are unsupported. |
     | `FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST` | gate / block | always | narwhals>=2.27.1, pyarrow>=26.0.0 | Mountainash has no Narwhals PyArrow Decimal conversion implementation; rounding and non-strict cast limitations are tracked by narwhals#3698 and #3702. |
     | `FKEY_MOUNTAINASH_WINDOW.BACKWARD_FILL` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
@@ -269,6 +422,22 @@ Every executable policy, grouped by dialect. A condition of "always" applies to 
     | `FKEY_MOUNTAINASH_WINDOW.RANK_AVERAGE` | gate / block | `__window__.partitioned` eq `True` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals pyarrow cannot evaluate a non-aggregating window under .over(partition_by=...): only elementary aggregations are supported when partition_by is specified. |
     | `FKEY_MOUNTAINASH_WINDOW.RANK_MAX` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals pyarrow cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `FKEY_MOUNTAINASH_WINDOW.RANK_MAX` | gate / block | `__window__.partitioned` eq `True` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals pyarrow cannot evaluate a non-aggregating window under .over(partition_by=...): only elementary aggregations are supported when partition_by is specified. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.ANY_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.AVG` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_AND` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT_RECORDS` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MAX` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MEDIAN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MIN` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MODE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.PRODUCT` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.QUANTILE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.STD_DEV` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.VARIANCE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `FKEY_SUBSTRAIT_SCALAR_STRING.CONTAINS` | gate / block | always | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals PyArrow string methods accept only literal str values for this argument; column-valued (per-row) arguments are unsupported. |
     | `FKEY_SUBSTRAIT_SCALAR_STRING.ENDS_WITH` | gate / block | always | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals PyArrow string methods accept only literal str values for this argument; column-valued (per-row) arguments are unsupported. |
     | `FKEY_SUBSTRAIT_SCALAR_STRING.REGEXP_REPLACE` | gate / block | always | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals PyArrow string methods accept only literal str values for this argument; column-valued (per-row) arguments are unsupported. |
@@ -276,78 +445,138 @@ Every executable policy, grouped by dialect. A condition of "always" applies to 
     | `FKEY_SUBSTRAIT_SCALAR_STRING.STARTS_WITH` | gate / block | always | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals PyArrow string methods accept only literal str values for this argument; column-valued (per-row) arguments are unsupported. |
     | `RKEY_MOUNTAINASH_REL.JOIN_ASOF` | gate / block | always | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals has no join_asof implementation for the PyArrow backend. |
     | `RKEY_MOUNTAINASH_REL.PIVOT` | gate / block | always | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals has no pivot implementation for the PyArrow backend. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.DENSE_RANK` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals pyarrow cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.DENSE_RANK` | gate / block | `__window__.partitioned` eq `True` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals pyarrow cannot evaluate a non-aggregating window under .over(partition_by=...): only elementary aggregations are supported when partition_by is specified. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAG` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAG` | gate / block | `__window__.partitioned` eq `True` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals pyarrow cannot evaluate a non-aggregating window under .over(partition_by=...): only elementary aggregations are supported when partition_by is specified. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LEAD` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.LEAD` | gate / block | `__window__.partitioned` eq `True` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals pyarrow cannot evaluate a non-aggregating window under .over(partition_by=...): only elementary aggregations are supported when partition_by is specified. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.any_descending` eq `True` | any version | Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.framed` eq `True` | any version | Narwhals has no row-frame window: .over(rows_between=...) is unsupported. Use an Ibis backend, or omit rows_between. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTILE` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK` | gate / block | always | any version | Narwhals has no percent_rank, cume_dist or ntile window function; use a Polars or Ibis backend. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.RANK` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals pyarrow cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.RANK` | gate / block | `__window__.partitioned` eq `True` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals pyarrow cannot evaluate a non-aggregating window under .over(partition_by=...): only elementary aggregations are supported when partition_by is specified. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.ROW_NUMBER` | gate / block | `__window__.multi_key` eq `True` | any version | Narwhals pyarrow cannot rank by several sort keys: .over(partition) accepts only elementary expressions. |
     | `SUBSTRAIT_ARITHMETIC_WINDOW.ROW_NUMBER` | gate / block | `__window__.partitioned` eq `True` | narwhals>=2.27.1, pyarrow>=26.0.0 | Narwhals pyarrow cannot evaluate a non-aggregating window under .over(partition_by=...): only elementary aggregations are supported when partition_by is specified. |
 
-??? note "ibis-duckdb (gate refusals: 1; other policies: 2)"
+??? note "ibis-duckdb (gate refusals: 23; other policies: 2)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_AGGREGATE.COUNT_DISTINCT` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.ANY_VALUE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.AVG` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_AND` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT_RECORDS` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MAX` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MEDIAN` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MIN` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MODE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.PRODUCT` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.QUANTILE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.STD_DEV` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.VARIANCE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
     | `RKEY_MOUNTAINASH_REL.SAMPLE` | gate / block | `n` is set and `seed` is set | any version | Ibis exact-count sampling with a seed is unsupported; omit seed or use fractional sampling where supported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_XSD_DURATION` | result protection / detect non null to null | always | any version | Detect invalid XSD duration lexical values that the native parser converts from non-null input to null. |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_XSD_PARTIAL_DATE` | result protection / detect non null to null | always | any version | Detect invalid XSD partial-date lexical values that the native parser converts from non-null input to null. |
 
-??? note "ibis-exasol (gate refusals: 4; other policies: 0)"
+??? note "ibis-exasol (gate refusals: 6; other policies: 0)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_STRING.REGEX_CONTAINS` | gate / block | always | ibis-framework>=12.0.0 | Ibis 12.0.0 Exasol lacks RegexSearch translation for literal and dynamic regex patterns. |
     | `FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST` | gate / block | always | ibis-framework>=12.0.0 | Ibis 12.0.0 Exasol lacks RegexReplace translation required by Decimal text normalization. |
     | `RKEY_MOUNTAINASH_REL.IMPORT_INTO` | gate / block | always | any version | owned temporary-table adoption is unsupported on this SQL dialect |
     | `RKEY_MOUNTAINASH_REL.SAMPLE` | gate / block | `n` is set and `seed` is set | any version | Ibis exact-count sampling with a seed is unsupported; omit seed or use fractional sampling where supported. |
 
-??? note "ibis-mysql (gate refusals: 3; other policies: 0)"
+??? note "ibis-mysql (gate refusals: 5; other policies: 0)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST` | gate / block | always | ibis-framework>=12.0.0 | Ibis 12.0.0 MySQL lacks RegexReplace translation required by Decimal text normalization. |
     | `RKEY_MOUNTAINASH_REL.IMPORT_INTO` | gate / block | always | any version | owned temporary-table adoption is unsupported on this SQL dialect |
     | `RKEY_MOUNTAINASH_REL.SAMPLE` | gate / block | `n` is set and `seed` is set | any version | Ibis exact-count sampling with a seed is unsupported; omit seed or use fractional sampling where supported. |
 
-??? note "ibis-polars (gate refusals: 0; other policies: 2)"
+??? note "ibis-polars (gate refusals: 2; other policies: 2)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_XSD_DURATION` | result protection / detect non null to null | always | any version | Detect invalid XSD duration lexical values that the native parser converts from non-null input to null. |
     | `FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_XSD_PARTIAL_DATE` | result protection / detect non null to null | always | any version | Detect invalid XSD partial-date lexical values that the native parser converts from non-null input to null. |
 
-??? note "ibis-postgres (gate refusals: 3; other policies: 0)"
+??? note "ibis-postgres (gate refusals: 5; other policies: 0)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_STRING.REGEX_CONTAINS` | gate / block | `case_sensitivity` eq `CASE_INSENSITIVE` and `pattern` is dynamic | ibis-framework>=12.0.0, sqlglot>=29.0.1, postgres>=16.15 | Ibis 12.0.0 with SQLGlot 29.0.1 on PostgreSQL 16.15 loses pattern-concatenation grouping for dynamic case-insensitive regex matching. |
     | `FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST` | gate / block | `failure_behavior` eq `null` | ibis-framework>=12.0.0, sqlglot>=29.0.1, postgres>=16.15 | Ibis 12.0.0 with SQLGlot 29.0.1 on PostgreSQL 16.15 lowers TryCast to a strict cast; Decimal failure_behavior='null' cannot return null for invalid text. This mode is refused even for valid inputs; use failure_behavior='throw' for strict conversion. |
     | `RKEY_MOUNTAINASH_REL.SAMPLE` | gate / block | `n` is set and `seed` is set | any version | Ibis exact-count sampling with a seed is unsupported; omit seed or use fractional sampling where supported. |
 
-??? note "ibis-singlestoredb (gate refusals: 3; other policies: 0)"
+??? note "ibis-singlestoredb (gate refusals: 5; other policies: 0)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | The Ibis adapter does not implement GeoJSON parse or serialize; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST` | gate / block | always | ibis-framework>=12.0.0 | Ibis 12.0.0 SingleStoreDB lacks RegexReplace translation required by Decimal text normalization. |
     | `RKEY_MOUNTAINASH_REL.IMPORT_INTO` | gate / block | always | any version | owned temporary-table adoption is unsupported on this SQL dialect |
     | `RKEY_MOUNTAINASH_REL.SAMPLE` | gate / block | `n` is set and `seed` is set | any version | Ibis exact-count sampling with a seed is unsupported; omit seed or use fractional sampling where supported. |
 
-??? note "ibis-sqlite (gate refusals: 2; other policies: 1)"
+??? note "ibis-sqlite (gate refusals: 24; other policies: 1)"
 
     | Operation | Consumer / action | Condition | Applies when | Message |
     | --- | --- | --- | --- | --- |
+    | `FKEY_MOUNTAINASH_SCALAR_AGGREGATE.COUNT_DISTINCT` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON` | gate / block | always | any version | SQLite has no struct type to serialize and cannot raise on invalid JSON text, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
+    | `FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON` | gate / block | always | any version | SQLite has no struct type to serialize and cannot raise on invalid JSON text, so GeoJSON parse and serialize are unavailable; JSON text sources pass through conform and are decoded by the checks. |
     | `FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST` | gate / block | always | any version | SQLite has no fixed-precision decimal type; Ibis lowers decimal to REAL. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.ANY_VALUE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.AVG` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_AND` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT_RECORDS` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MAX` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MEDIAN` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MIN` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MODE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.PRODUCT` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.QUANTILE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.STD_DEV` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `FKEY_SUBSTRAIT_SCALAR_AGGREGATE.VARIANCE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
     | `RKEY_MOUNTAINASH_REL.SAMPLE` | gate / block | `n` is set and `seed` is set | any version | Ibis exact-count sampling with a seed is unsupported; omit seed or use fractional sampling where supported. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.FIRST_VALUE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
+    | `SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE` | gate / block | `__window__.rank_framed_mix` eq `True` | any version | Ibis cannot apply a row frame to a window expression that also contains a rank function: rank functions ignore frames, so the aggregate's rows_between would be lost. Split it into two expressions. |
     | `RKEY_MOUNTAINASH_REL.IMPORT_INTO` | materialization error / enrich | always | any version | SQLite cannot store IEEE NaN (stored as NULL), bind non-null Decimal values, or hold nested types; an owned table copy also cannot hold a decimal column |
 <!-- END GENERATED -->
 
-The full report also lists every information record with its selector, message and source module. At this revision `expression-coverage.md` is 2161 lines, `expression-coverage-scoped.md` 1637 lines and `expression-coverage.json` 184230 lines; the command above regenerates it.
+The full report also lists every information record with its selector, message and source module. At this revision `expression-coverage.md` is 2625 lines, `expression-coverage-scoped.md` 2099 lines and `expression-coverage.json` 250166 lines; the command above regenerates it.
 
 ## Known divergences
 
@@ -609,4 +838,4 @@ An illustration names one operation; a description can cover several. The descri
     | time-unit differences raise on ibis-polars and ibis-sqlite | 3 |
 <!-- END GENERATED -->
 
-The catalogue also lists, for each illustration, its input data, reference and contrasting results, the catalogue descriptions with their workarounds and source modules, and any upstream issue references. At this revision it is 11129 lines.
+The catalogue also lists, for each illustration, its input data, reference and contrasting results, the catalogue descriptions with their workarounds and source modules, and any upstream issue references. At this revision it is 11176 lines.
