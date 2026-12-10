@@ -1,9 +1,18 @@
 # Changelog
 
+## Unreleased — 2026-12-10 (demand-driven local validation view, backlog 249 F1)
+
+### Changed
+- Validation reads source values into Python only when a check needs them: `ValueRule`s, `required` on a structured (transported) field, foreign keys, and keyed identity on a source with structured fields. Row, scalar and relation checks run in the backend and move only counts and failure rows. All consumers in a run share one read.
+- Keyed identity on plain columns (`RowIdentity("keyed", ...)` with no structured fields) is checked with native aggregate queries using the backend's own key equality. Diagnostics and `IdentityInvalidError` are unchanged.
+- If the shared read fails, only the checks that need local values report `"error"`; other checks run. When keyed identity needs the read, every check reports `"error"`, as a preparation failure does.
+- `ValidationResult._materialized_source` is kept only for a failed datacontract `Validator` run, where `processor.pivot_all_fields()` and `interpolate_messages()` need it; other results no longer retain the source.
+
 ## Unreleased — 2026-12-10 (captured-source reuse, backlog 435)
 
 ### Changed
-- Validating an untouched `snapshot()` (with `validate_relation`, or as a `RelationDAG` resource) uses the snapshot as the prepared source instead of preparing it again: no second owned copy on Ibis, no second collect on Polars. A run of N row checks with F failing now costs the snapshot plus `N + F` on Polars (`execution_counts["source_prepare"]` 0); Ibis still reads the captured table once into the validation snapshot (`source_prepare` 1). Relations derived from a snapshot, runs with a `plan=` or a different `backend=`, and other placements prepare as before.
+- Validating an untouched `snapshot()` (with `validate_relation`, or as a `RelationDAG` resource) uses the snapshot as the prepared source instead of preparing it again: no second owned copy on Ibis, no second collect on Polars, and no source read unless a check needs local values. Relations derived from a snapshot, runs with a `plan=` or a different `backend=`, and other placements prepare as before.
+
 ## Unreleased — 2026-12-10 (ternary semantics, backlog 396, 423, 424)
 
 ### Breaking

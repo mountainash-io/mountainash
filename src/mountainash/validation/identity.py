@@ -19,6 +19,7 @@ from mountainash.validation.errors import (
 )
 
 if TYPE_CHECKING:
+    from mountainash.relations import Relation
     from mountainash.relations.core.logical_snapshot import ResolvedLogicalSnapshot
     from mountainash.typespec.spec import TableSchema
 
@@ -95,16 +96,74 @@ def validate_keyed_identity(
         else:
             first_row_by_key[key] = row_index
 
+    return _require_holds(
+        identity, null_key_rows, unknown_key_rows, len(duplicate_keys),
+        allow_imperfect_key=allow_imperfect_key,
+    )
+
+
+def validate_keyed_identity_natively(
+    relation: "Relation",
+    identity: RowIdentity,
+    *,
+    allow_imperfect_key: bool = False,
+    execution_context: Any = None,
+) -> dict[str, Any]:
+    """Verify keyed identity with native aggregate queries (249 F1).
+
+    For a run with no structured field plans: no transported values, so no
+    unknown keys and no ``discard_row``. Keys compare with the backend's own
+    equality. Null keys are filtered out before grouping, so backends that
+    group or drop nulls differently agree.
+    """
+    import functools
+
+    import mountainash as ma
+
+    missing = [name for name in identity.key_fields if name not in relation.columns]
+    if missing:
+        raise IdentityInvalidError(
+            f"keyed identity {identity.key_fields}: key fields missing from data: {missing}"
+        )
+    any_null = functools.reduce(
+        lambda left, right: left | right,
+        [ma.col(name).is_null() for name in identity.key_fields],
+    )
+    rows = "__ma_key_rows__"
+    while rows in identity.key_fields:
+        rows = f"_{rows}"
+    null_key_rows = relation.filter(any_null)._count_rows(execution_context=execution_context)
+    duplicate_key_tuples = (
+        relation.filter(~any_null)
+        .group_by(*identity.key_fields)
+        .agg(ma.count_records().alias(rows))
+        .filter(ma.col(rows) > 1)
+        ._count_rows(execution_context=execution_context)
+    )
+    return _require_holds(
+        identity, null_key_rows, 0, duplicate_key_tuples,
+        allow_imperfect_key=allow_imperfect_key,
+    )
+
+
+def _require_holds(
+    identity: RowIdentity,
+    null_key_rows: int,
+    unknown_key_rows: int,
+    duplicate_key_tuples: int,
+    *,
+    allow_imperfect_key: bool,
+) -> dict[str, Any]:
     diagnostics = {
         "null_key_rows": null_key_rows,
         "unknown_key_rows": unknown_key_rows,
-        "duplicate_key_tuples": len(duplicate_keys),
+        "duplicate_key_tuples": duplicate_key_tuples,
     }
-    if (null_key_rows or unknown_key_rows or duplicate_keys) and not allow_imperfect_key:
+    if (null_key_rows or unknown_key_rows or duplicate_key_tuples) and not allow_imperfect_key:
         raise IdentityInvalidError(
             f"keyed identity {identity.key_fields} does not hold: "
             f"{null_key_rows} null-key rows, {unknown_key_rows} unknown-key rows, "
-            f"{len(duplicate_keys)} duplicate key tuples. "
+            f"{duplicate_key_tuples} duplicate key tuples. "
             "Pass allow_imperfect_key=True to proceed with diagnostics recorded."
         )
     return diagnostics

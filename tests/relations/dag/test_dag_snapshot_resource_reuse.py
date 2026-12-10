@@ -57,8 +57,8 @@ def test_snapshot_resource_validates_without_preparation(kind, native):
     dag.add("s", captured)
     result = ValidationRunner().validate_dag(dag, {"s": CHECKS})
     assert result.results["s"].passes
-    # Ibis reads the captured table once into the logical snapshot.
-    assert result.results["s"].execution_counts["source_prepare"] == (1 if kind == "duckdb" else 0)
+    # Row checks need no local values: the captured table is not read.
+    assert result.results["s"].execution_counts["source_prepare"] == 0
     assert native["copies"] == 0
     # Polars: the single check's own collect only; no validation collect.
     assert native["collects"] == (1 if kind == "polars" else 0)
@@ -82,7 +82,7 @@ def test_snapshot_resource_collects_and_joins(kind, native):
     assert _rows(dag.collect("j")) == {"id": [1, 2, 3], "y": [7, 8, 9], "x": [1, 2, 3]}
     result = ValidationRunner().validate_dag(dag, {"s": CHECKS, "j": CHECKS})
     assert result.passes
-    assert result.results["s"].execution_counts["source_prepare"] == (1 if kind == "duckdb" else 0)
+    assert result.results["s"].execution_counts["source_prepare"] == 0
 
 
 def test_snapshot_resource_on_another_connection_is_prepared(native):

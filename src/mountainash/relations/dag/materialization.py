@@ -759,10 +759,6 @@ class DAGMaterializationSession:
         )
         return entry.native, self._visitors[name]
 
-    def reuses_snapshot(self, name: str) -> bool:
-        """Whether *name* is an untouched snapshot used as its own canonical value."""
-        return name in self._snapshot_leaves
-
     def validation_native(
         self, name: str
     ) -> "tuple[NativeExecutionValue, UnifiedRelationVisitor]":

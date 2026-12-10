@@ -218,6 +218,7 @@ class Validator:
                 failure_sample=failure_sample,
                 validator_name=self.name,
                 datacontract_name=self._contract_name,
+                _retain_source_on_failure=True,
             )
             if skipped:
                 # Skipped summaries are visibility only, not pass computation.
