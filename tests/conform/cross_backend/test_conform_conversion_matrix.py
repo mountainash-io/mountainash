@@ -1,0 +1,346 @@
+"""Cross-backend conform conversion matrix (backlog 432): uniform or declared on all nine routes."""
+from __future__ import annotations
+
+import pyarrow as pa
+import pytest
+
+import mountainash as ma
+from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
+from fixtures.call_expectations import expect_call_failure
+from mountainash.conform import FractionalIntegerConversionError
+from mountainash.core.types import BackendCapabilityError
+from mountainash.typespec import FieldDefinition, TableSchema, UniversalType
+
+PANDAS_ROUTES = {"pandas", "narwhals-pandas"}
+
+
+def conform_column(backend_name, values, field, *, contract=None, typed: pa.DataType | None = None):
+    """Build one column ``x`` on the route and return the conform relation."""
+    if typed is None:
+        source = REGISTRY[backend_name].build({"x": values}, "t")
+    else:
+        source = REGISTRY[backend_name].build_typed(pa.table({"x": pa.array(values, typed)}), "t")
+    kwargs = {"contract": contract} if contract else {}
+    return ma.relation(source).conform(TableSchema(fields={"x": field}), **kwargs)
+
+
+def conformed(backend_name, values, field, **kw):
+    return conform_column(backend_name, values, field, **kw).to_polars()["x"].to_list()
+
+
+# ---------------------------------------------------------------------------
+# float -> integer (D1): scale-0 rescale; declared ``rounding``; fractional fails by default
+# ---------------------------------------------------------------------------
+
+TIES = [1.5, 2.5, -1.5, -2.5, 0.5]
+EXPECTED = {
+    "half_to_even": [2, 2, -2, -2, 0],
+    "half_away_from_zero": [2, 3, -2, -3, 1],
+    "to_zero": [1, 2, -1, -2, 0],
+}
+NARWHALS_NO_MODE = {"pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow"}
+PYARROW_TIE = "NW-MATH-11: Narwhals-on-PyArrow rounds float ties away from zero; Expr.round has no mode (narwhals#3698)"
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("mode", EXPECTED)
+def test_float_to_integer_with_declared_rounding(backend_name, mode):
+    field = FieldDefinition(type=UniversalType.INTEGER, rounding=mode)
+    if mode != "half_to_even" and backend_name in NARWHALS_NO_MODE:
+        with pytest.raises(BackendCapabilityError):
+            conformed(backend_name, TIES, field)
+        return
+    with expect_call_failure(
+        when=backend_name == "narwhals-pyarrow" and mode == "half_to_even",
+        reason=PYARROW_TIE,
+        errors=(AssertionError,),
+    ):
+        assert conformed(backend_name, TIES, field) == EXPECTED[mode]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("values", [[1.5], [1.0, 2.5]])
+def test_fractional_float_without_rounding_fails_typed(backend_name, values):
+    with pytest.raises(FractionalIntegerConversionError) as raised:
+        conformed(backend_name, values, FieldDefinition(type=UniversalType.INTEGER))
+    assert raised.value.field_name == "x"
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_whole_valued_float_without_rounding_converts(backend_name):
+    out = conformed(backend_name, [1.0, 2.0, -3.0, 1e15], FieldDefinition(type=UniversalType.INTEGER))
+    assert out == [1, 2, -3, 1000000000000000]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_null_float_without_rounding_stays_null(backend_name):
+    out = conformed(backend_name, [1.0, None, 2.0], FieldDefinition(type=UniversalType.INTEGER), typed=pa.float64())
+    assert out == [1, None, 2]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_nonfinite_and_fractional_are_not_confused_without_rounding(backend_name):
+    """NaN/inf are not 'fractional': a whole-valued column with nulls only (typed) converts."""
+    out = conformed(backend_name, [None, 3.0], FieldDefinition(type=UniversalType.INTEGER), typed=pa.float64())
+    assert out == [None, 3]
+
+
+INTEGER = FieldDefinition(type=UniversalType.INTEGER)
+DISCARD_VALUE = {"data_type": "discard_value"}
+DISCARD_ROW = {"data_type": "discard_row"}
+NAN, INF = float("nan"), float("inf")
+INT_CAST_NAN_QUIRK = "numpy-backed pandas cannot hold nulls in an integer cast input (pre-existing IntCastingNaNError)"
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_fractional_under_discard_value_is_null(backend_name):
+    out = conformed(backend_name, [1.5, 2.0], INTEGER, contract=DISCARD_VALUE, typed=pa.float64())
+    assert out == [None, 2]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_fractional_under_discard_row_drops_the_row(backend_name):
+    out = conformed(backend_name, [1.5, 2.0], INTEGER, contract=DISCARD_ROW, typed=pa.float64())
+    assert out == [2]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_plain_numpy_pandas_discard_keeps_its_null_cast_quirk(backend_name):
+    from pandas.errors import IntCastingNaNError
+
+    with expect_call_failure(
+        when=backend_name in PANDAS_ROUTES, reason=INT_CAST_NAN_QUIRK, errors=(IntCastingNaNError,),
+    ):
+        assert conformed(backend_name, [1.5, 2.0], INTEGER, contract=DISCARD_VALUE) == [None, 2]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_overflow_and_nonfinite_under_discard_value_are_null(backend_name):
+    out = conformed(
+        backend_name, [1e20, NAN, INF, -INF, 2.0], INTEGER, contract=DISCARD_VALUE, typed=pa.float64(),
+    )
+    assert out == [None, None, None, None, 2]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_overflow_under_discard_value_with_rounding_is_null(backend_name):
+    field = FieldDefinition(type=UniversalType.INTEGER, rounding="half_to_even")
+    out = conformed(backend_name, [1.5, 2.0, 1e20], field, contract=DISCARD_VALUE, typed=pa.float64())
+    assert out == [2, 2, None]
+
+
+# Non-finite and overflow under coerce keep today's engine behaviour (not "fractional").
+# Probed: Polars/Narwhals-Polars/Narwhals-lazy/PyArrow/DuckDB raise their engine error;
+# numpy-backed pandas and SQLite saturate 1e20 to int64 max (pre-existing, out of scope).
+SATURATING = {"pandas", "narwhals-pandas", "ibis-sqlite"}
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_overflow_under_coerce_keeps_engine_behaviour(backend_name):
+    if backend_name in SATURATING:
+        assert conformed(backend_name, [1e20, 2.0], INTEGER) == [9223372036854775807, 2]
+        return
+    with pytest.raises(Exception) as raised:
+        conformed(backend_name, [1e20, 2.0], INTEGER)
+    assert not isinstance(raised.value, FractionalIntegerConversionError)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_infinity_is_not_reported_as_fractional(backend_name):
+    try:
+        conformed(backend_name, [INF, 2.0], INTEGER)
+    except FractionalIntegerConversionError:
+        pytest.fail("inf must keep engine behaviour, not be reported as fractional")
+    except Exception:
+        pass
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("rounding", [None, "half_to_even"])
+def test_integer_source_declared_integer_is_untouched(backend_name, rounding):
+    field = FieldDefinition(type=UniversalType.INTEGER, rounding=rounding)
+    assert conformed(backend_name, [1, 2], field, typed=pa.int64()) == [1, 2]
+
+
+
+# Nested members and elements (probed). Routes that cannot hold or convert the structure at
+# all refuse independently of this feature: pandas routes cannot preserve null struct input,
+# Narwhals has no native list-element expression, SQLite has no struct/array types.
+def _struct_field(rounding):
+    return FieldDefinition(
+        type=UniversalType.OBJECT, fields={"a": FieldDefinition(type=UniversalType.INTEGER, rounding=rounding)},
+    )
+
+
+def _array_field(rounding):
+    return FieldDefinition(
+        type=UniversalType.ARRAY, element=FieldDefinition(type=UniversalType.INTEGER, rounding=rounding),
+    )
+
+
+NESTED = {
+    "struct": (_struct_field, pa.struct([("a", pa.float64())]), lambda v: {"a": v}),
+    "array": (_array_field, pa.list_(pa.float64()), lambda v: [v]),
+}
+NESTED_REFUSING = {"pandas", "narwhals-pandas", "narwhals-polars", "narwhals-lazy", "narwhals-pyarrow"}  # array routes
+
+
+# NW-CAST-03: Narwhals-on-PyArrow struct construction fails on one-row inputs (see
+# tests/expressions/cross_backend/test_nested_cast.py), so nested cases use two rows.
+def _nested_expected(kind, backend_name):
+    """Pre-existing refusal class for a route that cannot run the nested conversion, else None."""
+    from ibis.common.exceptions import UnsupportedBackendType
+
+    if backend_name == "ibis-sqlite":
+        return UnsupportedBackendType
+    if kind == "struct" and backend_name in PANDAS_ROUTES:
+        return BackendCapabilityError
+    return None
+
+
+# Owner decision: on Narwhals routes nested float->integer members keep the direct container cast
+# (whole values convert, fractional values truncate or hit the engine's own strict cast) because
+# Narwhals has no list-element expression (declared fact, known-divergences.md). Strict xfail pins it.
+NESTED_CHECKED = {"polars", "polars-lazy", "ibis-duckdb"}
+NESTED_TRUNCATING = {"narwhals-polars", "narwhals-lazy"}
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("kind", NESTED)
+def test_nested_fractional_without_rounding_fails(backend_name, kind):
+    build, typ, wrap = NESTED[kind]
+    refusal = _nested_expected(kind, backend_name)
+    rows = [wrap(2.0), wrap(1.5)]
+    if refusal is not None:
+        with pytest.raises(refusal):
+            conformed(backend_name, rows, build(None), typed=typ)
+        return
+    if backend_name in NESTED_CHECKED:
+        with pytest.raises(FractionalIntegerConversionError):
+            conformed(backend_name, rows, build(None), typed=typ)
+        return
+    errors = (pytest.fail.Exception,) if backend_name in NESTED_TRUNCATING else (pa.ArrowInvalid,)
+    with expect_call_failure(
+        reason=(
+            "Narwhals has no list-element expression (declared fact): nested float->integer keeps the "
+            "direct container cast; fractional values truncate (Polars) or hit the engine's strict cast (PyArrow)"
+        ),
+        errors=errors,
+    ):
+        with pytest.raises(FractionalIntegerConversionError):
+            conformed(backend_name, rows, build(None), typed=typ)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("kind", NESTED)
+def test_nested_whole_valued_without_rounding_converts(backend_name, kind):
+    build, typ, wrap = NESTED[kind]
+    refusal = _nested_expected(kind, backend_name)
+    rows = [wrap(2.0), wrap(3.0)]
+    if refusal is not None:
+        with pytest.raises(refusal):
+            conformed(backend_name, rows, build(None), typed=typ)
+        return
+    assert conformed(backend_name, rows, build(None), typed=typ) == [wrap(2), wrap(3)]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "ibis-duckdb"])
+@pytest.mark.parametrize("kind", NESTED)
+def test_nested_declared_rounding_converts(backend_name, kind):
+    build, typ, wrap = NESTED[kind]
+    assert conformed(backend_name, [wrap(2.5)], build("half_to_even"), typed=typ) == [wrap(2)]
+
+
+@pytest.mark.parametrize(
+    "dialect", ["narwhals-polars", "narwhals-lazy", "narwhals-pandas", "narwhals-pyarrow", "narwhals-dask", "narwhals-duckdb"],
+)
+def test_narwhals_list_element_gap_is_a_declared_information_fact(dialect):
+    from mountainash.core.capabilities import CapabilityRegistry
+    from mountainash.core.capabilities.catalogue import InformationQuery
+    from mountainash.core.capabilities.identity import Dialect, Scope
+    from mountainash.core.capabilities.schema import CapabilityLevel
+    from mountainash.core.constants import CONST_BACKEND
+    from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_LIST
+
+    reader = CapabilityRegistry.reader(Scope(CONST_BACKEND.NARWHALS, Dialect(dialect)))
+    found = reader.search(
+        InformationQuery(operation=FKEY_MOUNTAINASH_SCALAR_LIST.ELEMENT, level=CapabilityLevel.UNSUPPORTED)
+    )
+    assert len(found) == 1
+    assert "truncates fractional values" in found[0].assertion.message
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["narwhals-polars", "narwhals-lazy", "narwhals-pandas", "narwhals-pyarrow"])
+def test_array_element_rounding_stays_refused_on_narwhals(backend_name):
+    """Pre-existing: per-element conversion needs a list-element expression Narwhals lacks."""
+    build, typ, wrap = NESTED["array"]
+    with pytest.raises(BackendCapabilityError):
+        conformed(backend_name, [wrap(2.5), wrap(3.5)], build("half_to_even"), typed=typ)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_other_nested_conversions_are_unchanged(backend_name):
+    """Only float->integer children take the new path: an integer array/struct member is untouched."""
+    for kind, typ, wrap in (
+        ("array", pa.list_(pa.int64()), lambda v: [v]),
+        ("struct", pa.struct([("a", pa.int64())]), lambda v: {"a": v}),
+    ):
+        build = NESTED[kind][0]
+        if _nested_expected(kind, backend_name) is not None:
+            continue
+        assert conformed(backend_name, [wrap(2), wrap(3)], build(None), typed=typ) == [wrap(2), wrap(3)]
+
+
+def test_fractional_under_trusted_execution_still_fails():
+    """Fractional rejection is data validity, not result protection: it survives trusted()."""
+    import polars as pl
+
+    from mountainash.core.capabilities.policy import CapabilityPolicy, _new_execution_context
+    from mountainash.core.constants import CONST_BACKEND
+    from mountainash.expressions.core.expression_system.expsys_base import get_expression_system
+    from mountainash.expressions.core.unified_visitor import UnifiedExpressionVisitor
+    from mountainash.relations.core.relation_protocols.relsys_base import get_relation_system
+    from mountainash.relations.core.unified_visitor.relation_visitor import UnifiedRelationVisitor
+
+    lf = pl.DataFrame({"x": [1.5]}).lazy()
+    context = _new_execution_context(lf, policy=CapabilityPolicy.trusted())
+    backend = CONST_BACKEND.POLARS
+    expr_sys = get_expression_system(backend)(execution_context=context)
+    expr_visitor = UnifiedExpressionVisitor(expr_sys, input_data=lf, execution_context=context)
+    visitor = UnifiedRelationVisitor(get_relation_system(backend)(), expr_visitor, execution_context=context)
+    from mountainash.core.limitations import enrich_materialization
+
+    result = visitor.apply_conform(lf, TableSchema(fields={"x": INTEGER}))
+    with pytest.raises(FractionalIntegerConversionError):
+        enrich_materialization(
+            visitor.backend, result.collect, residue_checks=visitor.terminal_residue_checks(),
+            execution_context=context,
+        )
+
+
+@pytest.mark.cross_backend
+def test_bare_cast_keeps_engine_semantics():
+    """Scope guard: only conform changes; bare cast keeps engine semantics."""
+    duck = REGISTRY["ibis-duckdb"].build({"x": [2.5]}, "t")
+    out = ma.relation(duck).select(ma.col("x").cast("i64").name.alias("x")).to_polars()["x"].to_list()
+    assert out == [2]
+    pol = REGISTRY["polars"].build({"x": [1.1, 2.9]}, "t")
+    assert ma.relation(pol).select(ma.col("x").cast("i64").name.alias("x")).to_polars()["x"].to_list() == [1, 2]

@@ -276,6 +276,10 @@ def enrich_materialization(
     if not true_checks:
         return _drop_markers(result, (check.marker for check in checks))
 
+    for check in true_checks:
+        if check.error is not None:
+            raise check.error()
+
     matched = []
     for check in true_checks:
         check_matches = []

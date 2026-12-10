@@ -57,3 +57,12 @@ def test_embedded_non_finite_number_fails_row_level_like_top_level(field, text) 
     assert summaries["payload_type_format"]["status"] == "failed"
     assert all(row["error"] is None for row in summaries.values())
     assert result.failure_cases.height == 1
+
+
+def test_structured_integer_leaf_with_rounding_is_still_refused() -> None:
+    """Integer ``rounding`` is a conform conversion instruction the direct Arrow cast cannot honour."""
+    from mountainash.core.types import BackendCapabilityError
+
+    field = FieldDefinition(type=UniversalType.INTEGER, rounding="half_to_even")
+    with pytest.raises(BackendCapabilityError):
+        _convert_declared_value(2.5, field)

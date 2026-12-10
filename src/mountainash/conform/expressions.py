@@ -14,6 +14,7 @@ from mountainash.conform.errors import (
     DecimalConversionRequiredError,
     ExactFieldsMismatchError,
     ExtraFieldsError,
+    FractionalIntegerConversionError,
     IncompatibleSourceTypeError,
     MissingFieldsError,
     NoMatchingFieldsError,
@@ -66,6 +67,7 @@ class MaterializationResidueCheck:
     function_key: Any
     field_name: str
     marker: Any
+    error: Callable[[], ConformError] | None = None
 
 
 @dataclass(frozen=True)
@@ -816,6 +818,7 @@ def _build_field_expr(
     type_action: str,
     schema_missing_values: Sequence[Any],
     data_type_action: str | None = None,
+    nested_float_check: bool = True,
 ) -> FieldBuildResult:
     """Convert source and fill independently, selecting by original missingness."""
     import mountainash as ma
@@ -838,6 +841,7 @@ def _build_field_expr(
         source_shape=source_shape, effective_type=effective_type,
         type_action=type_action, schema_missing_values=schema_missing_values,
         data_type_action=data_type_action,
+        nested_float_check=nested_float_check,
     )
     if (
         definition.null_fill is None or type_action == "null_fill"
@@ -874,6 +878,7 @@ def _build_field_expr(
         source_shape=fill_shape, effective_type=effective_type,
         type_action=fill_action, schema_missing_values=(),
         data_type_action=data_type_action,
+        nested_float_check=nested_float_check,
     )
     output = ma.when(missing).then(fill_result.output).otherwise(result.output)
     return FieldBuildResult(
@@ -881,6 +886,66 @@ def _build_field_expr(
         result.discard_row_filter,
         result.residue_checks + fill_result.residue_checks,
     )
+
+
+def _integer_targets() -> frozenset:
+    from mountainash.core.dtypes import MountainashDtype
+
+    return frozenset({
+        MountainashDtype.I8, MountainashDtype.I16, MountainashDtype.I32, MountainashDtype.I64,
+        MountainashDtype.U8, MountainashDtype.U16, MountainashDtype.U32, MountainashDtype.U64,
+    })
+
+
+def _integer_bounds(target: Any) -> tuple[float, float]:
+    """Half-open float bounds ``lo <= x < hi`` of an integer target."""
+    from mountainash.core.dtypes import MountainashDtype
+
+    bits = {
+        MountainashDtype.I8: 8, MountainashDtype.I16: 16, MountainashDtype.I32: 32, MountainashDtype.I64: 64,
+        MountainashDtype.U8: 8, MountainashDtype.U16: 16, MountainashDtype.U32: 32, MountainashDtype.U64: 64,
+    }[target]
+    if target in {MountainashDtype.U8, MountainashDtype.U16, MountainashDtype.U32, MountainashDtype.U64}:
+        return 0.0, 2.0 ** bits
+    return -(2.0 ** (bits - 1)), 2.0 ** (bits - 1)
+
+
+def _lower_float_to_integer(
+    expr: Any,
+    fld: "FieldDefinition",
+    *,
+    output_name: str,
+    effective_type: Any,
+    type_action: str,
+    failure: Any,
+    residue: list[MaterializationResidueCheck],
+) -> Any:
+    """Float to integer is a scale-0 rescale: declared rounding, else a fractional value fails.
+
+    The fractional test ``(x - x == 0) & (x != x.round(0))`` is route-neutral and
+    excludes NaN/inf (which keep the engine cast behaviour) and nulls.
+    """
+    import mountainash as ma
+
+    base = expr.round(0, mode=fld.rounding) if fld.rounding is not None else expr
+    fractional = None
+    if fld.rounding is None:
+        fractional = ma.when(((expr - expr) == 0) & (expr != expr.round(0))).then(ma.lit(True)).otherwise(ma.lit(False))
+    if type_action in {"discard_value", "discard_row"}:
+        # Narwhals has no null-on-failure cast: null every failing value first,
+        # so the strict cast below cannot fail.
+        lo, hi = _integer_bounds(effective_type)
+        valid = base.ge(ma.lit(lo)) & base.lt(ma.lit(hi))
+        if fractional is not None:
+            valid = valid & ~fractional
+        return ma.when(valid).then(base).otherwise(ma.lit(None)).cast(effective_type)
+    converted = base.cast(effective_type, failure_behavior=failure)
+    if fractional is not None and type_action == "coerce":
+        residue.append(MaterializationResidueCheck(
+            converted.node.function_key, output_name, fractional,
+            error=lambda: FractionalIntegerConversionError(output_name, getattr(effective_type, "value", effective_type)),
+        ))
+    return converted
 
 
 def _lower_field_value(
@@ -894,6 +959,7 @@ def _lower_field_value(
     source_shape: SourceShape | None = None,
     effective_type: Any,
     data_type_action: str | None = None,
+    nested_float_check: bool = True,
 ) -> FieldBuildResult:
     """Lower conversion without filling; missingness selects fill separately."""
 
@@ -1175,6 +1241,7 @@ def _lower_field_value(
                 schema_missing_values=schema_missing_values,
                 type_action="discard_row" if type_action in {"discard_value", "discard_row"} else type_action,
                 data_type_action=data_type_action,
+                nested_float_check=nested_float_check,
                 source_shape=source_children.get(source_name),
                 effective_type=target,
             )
@@ -1197,8 +1264,16 @@ def _lower_field_value(
                 or source.canonical_type in {None, MountainashDtype.STRING, MountainashDtype.STRUCT}
             )
         )
+        float_to_integer = nested_float_check and (
+            (child.type is UniversalType.INTEGER or (
+                isinstance(child.dtype, MountainashDtype) and child.dtype in _integer_targets()
+            ))
+            and source is not None
+            and source.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+        )
         return bool(
             semantic_text
+            or float_to_integer
             or child.format not in (None, "default")
             or child.null_fill is not None
             or child.missing_values is not None
@@ -1235,6 +1310,16 @@ def _lower_field_value(
         expr = expr.cast(null_container_target, failure_behavior=failure)
     elif isinstance(effective_type, DecimalDtype):
         expr = expr.cast(effective_type, rounding=fld.rounding, failure_behavior=failure)
+    elif (
+        canonical in {MountainashDtype.FP32, MountainashDtype.FP64}
+        and isinstance(effective_type, MountainashDtype)
+        and effective_type in _integer_targets()
+    ):
+        expr = _lower_float_to_integer(
+            expr, fld, output_name=output_name, effective_type=effective_type,
+            type_action=type_action, failure=failure, residue=residue,
+        )
+        target_applied = True
     elif fld.type == UniversalType.LIST and lexical:
         expr = expr.str.parse_list(
             item_type=fld.item_type or "string",
@@ -1281,6 +1366,7 @@ def _lower_field_value(
                         type_action="discard_row" if type_action in {"discard_value", "discard_row"} else type_action,
                         schema_missing_values=schema_missing_values,
                         data_type_action=data_type_action,
+                        nested_float_check=nested_float_check,
                     )
                     output = collection.list.agg(built.output)
                     valid = (
@@ -1291,6 +1377,7 @@ def _lower_field_value(
                         residue.append(MaterializationResidueCheck(
                             check.function_key, check.field_name,
                             collection.list.agg(check.marker).list.any(),
+                            check.error,
                         ))
                 if valid is not None:
                     output = ma.when(valid).then(output).otherwise(ma.lit(None))
@@ -1422,6 +1509,7 @@ def _build_conform_exprs(
     apply_value_transforms: bool = True,
     type_target: Any = None,
     raise_on_freeze: bool = True,
+    nested_float_check: bool = True,
 ) -> ConformResult:
     schema_missing_values = spec.missing_values or []
     resolved_contract = contract or resolve_contract(spec.fields_match)
@@ -1489,6 +1577,7 @@ def _build_conform_exprs(
             schema_missing_values=schema_missing_values,
             type_action=emitted.type_action,
             data_type_action=resolved_contract.data_type,
+            nested_float_check=nested_float_check,
             source_shape=emitted.source_shape,
             effective_type=emitted.effective_type,
         )

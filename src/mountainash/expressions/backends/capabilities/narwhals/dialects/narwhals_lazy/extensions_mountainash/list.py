@@ -127,3 +127,8 @@ SEGMENT = CapabilitySegment(
         ),
     ),
 )
+
+
+from mountainash.expressions.backends.capabilities.narwhals._list_element_refusal import with_list_element_fact  # noqa: E402
+
+SEGMENT = with_list_element_fact(SEGMENT)

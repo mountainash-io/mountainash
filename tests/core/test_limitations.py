@@ -150,7 +150,7 @@ def test_arrow_residue_uses_boolean_values_across_chunks(last_marker):
         "__ma_residue_x": pa.chunked_array([[False, None], [last_marker]], type=pa.bool_()),
     })
     backend = SimpleNamespace(backend_type=CONST_BACKEND.IBIS, dialect=None)
-    check = SimpleNamespace(marker="__ma_residue_x", function_key=FK.SPLIT, field_name="id")
+    check = SimpleNamespace(marker="__ma_residue_x", function_key=FK.SPLIT, field_name="id", error=None)
     if last_marker is True:
         with pytest.raises(CapabilityResidueInvariantError, match="no declared fact"):
             enrich_materialization(backend, lambda: table, residue_checks=(check,))

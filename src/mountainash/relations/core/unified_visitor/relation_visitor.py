@@ -954,6 +954,7 @@ class UnifiedRelationVisitor:
             apply_value_transforms=apply_value_transforms,
             type_target=type_target,
             raise_on_freeze=not schema_only,
+            nested_float_check=self._supports_list_element(),
         )
         if schema_only:
             if _eager_schema_input(native) and not all(
@@ -1032,13 +1033,17 @@ class UnifiedRelationVisitor:
                 result_protection_enabled = self.execution_context.policy.has_demand(
                     PolicyConsumer.RESULT_PROTECTION
                 )
-                if result_protection_enabled:
-                    import dataclasses
-                    from mountainash.core.capabilities import CapabilityRegistry, ResidueSignal
-                    marker_trace = self.expr_visitor.diagnostic_trace
-                    self.expr_visitor.diagnostic_trace = None
-                    try:
-                        for index, check in enumerate(conform_result.residue_checks):
+                import dataclasses
+                from mountainash.core.capabilities import CapabilityRegistry, ResidueSignal
+                marker_trace = self.expr_visitor.diagnostic_trace
+                self.expr_visitor.diagnostic_trace = None
+                try:
+                    for index, check in enumerate(conform_result.residue_checks):
+                        # Checks carrying a typed error are data validity, not
+                        # result protection: always compiled, no capability fact.
+                        if check.error is None:
+                            if not result_protection_enabled:
+                                continue
                             facts = CapabilityRegistry.residue_candidates(
                                 self.backend.backend_type,
                                 getattr(self.backend, "dialect", None),
@@ -1047,20 +1052,20 @@ class UnifiedRelationVisitor:
                             )
                             if not any(fact.residue_signal is ResidueSignal.NON_NULL_TO_NULL for fact in facts):
                                 continue
-                            alias = self._marker_alias(node_id, index, occupied)
-                            marker_expr = self.compile_expression(check.marker.name.alias(alias))
-                            marker_exprs.append(marker_expr)
-                            residue_checks.append(dataclasses.replace(check, marker=alias))
-                            self.residue_check_nodes[alias] = node_id
-                    finally:
-                        self.expr_visitor.diagnostic_trace = marker_trace
-                    self.residue_checks.extend(residue_checks)
-                    if owner_node is not None and residue_checks:
-                        from mountainash.relations.core.execution.metadata import _LocalResidue
+                        alias = self._marker_alias(node_id, index, occupied)
+                        marker_expr = self.compile_expression(check.marker.name.alias(alias))
+                        marker_exprs.append(marker_expr)
+                        residue_checks.append(dataclasses.replace(check, marker=alias))
+                        self.residue_check_nodes[alias] = node_id
+                finally:
+                    self.expr_visitor.diagnostic_trace = marker_trace
+                self.residue_checks.extend(residue_checks)
+                if owner_node is not None and residue_checks:
+                    from mountainash.relations.core.execution.metadata import _LocalResidue
 
-                        self._local_checks_by_node[id(owner_node)] = tuple(
-                            _LocalResidue(check) for check in residue_checks
-                        )
+                    self._local_checks_by_node[id(owner_node)] = tuple(
+                        _LocalResidue(check) for check in residue_checks
+                    )
         except (BackendCapabilityError, ConformError):
             raise
         except Exception as e:
@@ -1113,6 +1118,26 @@ class UnifiedRelationVisitor:
                 diagnostic_trace=trace,
                 execution_context=self.execution_context,
             )
+
+    def _supports_list_element(self) -> bool:
+        """Whether this route can convert list/array elements natively (declared capability fact).
+
+        Conform checks nested float to integer members for fractional values only where it can; a
+        route declaring list ELEMENT unsupported keeps the direct container cast (known divergence).
+        """
+        from mountainash.core.capabilities import CapabilityRegistry
+        from mountainash.core.capabilities.catalogue import InformationQuery
+        from mountainash.core.capabilities.identity import Dialect, Scope
+        from mountainash.core.capabilities.schema import CapabilityLevel
+        from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_LIST
+
+        dialect = getattr(self.backend, "dialect", None)
+        if dialect is None:
+            return True
+        reader = CapabilityRegistry.reader(Scope(self.backend.backend_type, Dialect(dialect)))
+        return not reader.search(
+            InformationQuery(operation=FKEY_MOUNTAINASH_SCALAR_LIST.ELEMENT, level=CapabilityLevel.UNSUPPORTED)
+        )
 
     def _visit_and_coerce_right(self, right_node: RelationNode, left_result: Any) -> Any:
         """Visit the right side of a join, transferring it to the left's location if needed.
