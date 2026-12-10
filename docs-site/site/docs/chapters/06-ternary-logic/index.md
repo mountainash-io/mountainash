@@ -262,8 +262,17 @@ shape: (4, 5)
 
 In the last row, `score > 70` is UNKNOWN, so the boolean `&` sees it as `false` after `t_is_true`.
 
-!!! warning "Bare boolean columns are not converted"
-    Automatic conversion applies to operation results. Plain column references and literals pass through as they are. A boolean column used directly as a ternary operand is read as its storage value, so `false` behaves like UNKNOWN (0) and the results are wrong. Wrap the column with `.to_ternary()`, or compare it (`ma.col("active").eq(True)`), before using it in ternary logic.
+### Boolean and integer columns as ternary operands
+
+A bare column or a Python literal used directly as an operand of `t_and`, `t_or`, `t_not`, `t_xor` or `t_xor_parity` is read as a ternary value:
+
+- A Python `True`/`False` operand is `1`/`-1`.
+- A bare Boolean column is read as `to_ternary()`: true `1`, false `-1`, null `0`.
+- An integer column is used as it is. It is taken to hold `-1/0/1`; the values are not checked.
+- A float or text column raises `TernaryOperandTypeError` (a `TypeError`, importable from `mountainash.exceptions`).
+- A column whose type cannot be read raises `BackendCapabilityError`: a pandas object-dtype column (cast it to a nullable Boolean dtype first), a missing column, or a `ma.native(...)` operand. Write the operand as `ma.col(...)`, or apply `.to_ternary()` natively.
+
+A Boolean column and its explicit `.to_ternary()` agree:
 
 ```python
 print(ma.relation(flags).with_columns(
@@ -280,14 +289,14 @@ shape: (4, 4)
 │ bool   ┆ i64   ┆ i32  ┆ i32     │
 ╞════════╪═══════╪══════╪═════════╡
 │ true   ┆ 80    ┆ 1    ┆ 1       │
-│ false  ┆ 90    ┆ 0    ┆ -1      │
-│ null   ┆ 75    ┆ 1    ┆ 0       │
+│ false  ┆ 90    ┆ -1   ┆ -1      │
+│ null   ┆ 75    ┆ 0    ┆ 0       │
 │ true   ┆ null  ┆ 0    ┆ 0       │
 └────────┴───────┴──────┴─────────┘
 ```
 
 ### Where the semantics are enforced
 
-The ternary operations are ordinary function keys in the Mountainash extension namespace, so they pass through the same build, visit and backend layers as every other operation (see [How expressions compile](../18-expression-compilation/index.md)). Each ternary function key is classified as terminal (the six booleanizers, which return booleans) or non-terminal (comparisons, logical operators, `to_ternary`, `list.t_contains` and the `always_*` constants, which return -1/0/1). Two frozensets in the function-key enums module, `MOUNTAINASH_TERNARY_TERMINAL` and `MOUNTAINASH_TERNARY_NON_TERMINAL`, record that split; `compile()` uses it to decide whether to booleanize, and the API builders use it to decide when to convert between encodings. Sentinel sets travel as options on the comparison node, and each backend's ternary expression system (`expsys_pl_ext_ma_scalar_ternary.py`, `expsys_nw_ext_ma_scalar_ternary.py`, `expsys_ib_ext_ma_scalar_ternary.py`) turns them into a "null or sentinel gives 0" condition in native code. A new ternary operation belongs in one of the two sets, because booleanization and coercion recognise only the operations listed there.
+The ternary operations are ordinary function keys in the Mountainash extension namespace, so they pass through the same build, visit and backend layers as every other operation (see [How expressions compile](../18-expression-compilation/index.md)). Each ternary function key is classified as terminal (the six booleanizers, which return booleans) or non-terminal (comparisons, logical operators, `to_ternary`, the operand marker `ternary_operand`, `list.t_contains` and the `always_*` constants, which return -1/0/1). Two frozensets in the function-key enums module, `MOUNTAINASH_TERNARY_TERMINAL` and `MOUNTAINASH_TERNARY_NON_TERMINAL`, record that split; `compile()` uses it to decide whether to booleanize, and the API builders use it to decide when to convert between encodings. Sentinel sets travel as options on the comparison node, and each backend's ternary expression system (`expsys_pl_ext_ma_scalar_ternary.py`, `expsys_nw_ext_ma_scalar_ternary.py`, `expsys_ib_ext_ma_scalar_ternary.py`) turns them into a "null or sentinel gives 0" condition in native code. A new ternary operation belongs in one of the two sets, because booleanization and coercion recognise only the operations listed there.
 
 [Validation](../13-validation/index.md) builds its rule outcomes on the same ternary expressions and booleanizers.

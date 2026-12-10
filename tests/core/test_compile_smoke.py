@@ -338,6 +338,15 @@ _SMOKE_DATA = {
 
 def _smoke_data(fkey):
     data = dict(_SMOKE_DATA)
+    from mountainash.expressions.core.expression_system.function_keys.enums import (
+        FKEY_MOUNTAINASH_SCALAR_TERNARY as _TERN,
+    )
+
+    if fkey in {_TERN.T_AND, _TERN.T_OR, _TERN.T_NOT, _TERN.T_XOR, _TERN.T_XOR_PARITY, _TERN.TERNARY_OPERAND}:
+        # A bare column operand is read from its resolved dtype: it must be Boolean or a
+        # ternary integer, and a None makes a pandas column object-dtype (unresolvable).
+        data["a"] = [1, -1, 0]
+        data["e"] = [True, False, True]
     category = _get_category_for_fkey(fkey)
     if category == "datetime":
         data["a"] = [datetime(2024, 1, 1), datetime(2024, 6, 15), None]

@@ -50,6 +50,11 @@ class BackendConversionError(MountainashError, TypeError):
         self.route = route
         self.reason = reason
 
+
+class TernaryOperandTypeError(MountainashError, TypeError):
+    """A column or native operand that is neither Boolean nor a ternary integer was used as a ternary operand."""
+
+
 class PydataConstructionError(MountainashError, ValueError):
     """Python values cannot be represented faithfully as Arrow columns.
 

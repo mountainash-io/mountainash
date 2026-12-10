@@ -13,7 +13,9 @@ from mountainash.core.constants import CONST_TERNARY_LOGIC_VALUES
 from ..api_builder_base import BaseExpressionAPIBuilder
 
 from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_TERNARY
-from mountainash.expressions.core.expression_nodes import ScalarFunctionNode, ExpressionNode, LiteralNode
+from mountainash.expressions.core.expression_nodes import (
+    ScalarFunctionNode, ExpressionNode, LiteralNode, FieldReferenceNode,
+)
 from mountainash.expressions.core.expression_protocols.api_builders.extensions_mountainash import MountainAshScalarTernaryAPIBuilderProtocol
 from mountainash.expressions.membership.classify import classify_members
 from mountainash.expressions.membership.encode import encode_membership
@@ -98,10 +100,20 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         ``to_ternary``) and reads a Python ``bool`` literal as a ternary value (True=1,
         False=-1), which is known at build time without a schema. Comparison operands do
         not use this method: ``t_eq(ma.lit(True))`` still compares against ``True``.
+
+        A bare field reference or a ``ma.native(...)`` operand does not carry its type in the
+        AST, so it is wrapped in the ``TERNARY_OPERAND`` marker; the backend reads the
+        operand's resolved metadata at compile time. A native expression has no resolvable
+        metadata, so it raises ``BackendCapabilityError`` (owner decision 424).
         """
         node = self._to_substrait_node(value)
         if isinstance(node, LiteralNode) and not node.is_native and type(node.value) is bool:
             return LiteralNode(value=int(CONST_TERNARY_LOGIC_VALUES.from_boolean(node.value)))
+        if isinstance(node, FieldReferenceNode) or (isinstance(node, LiteralNode) and node.is_native):
+            return ScalarFunctionNode(
+                function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.TERNARY_OPERAND,
+                arguments=[node],
+            )
         return node
 
     # ========================================

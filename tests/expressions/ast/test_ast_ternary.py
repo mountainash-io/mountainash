@@ -111,3 +111,41 @@ class TestBooleanLiteralOperands:
         none = ma.col("x").t_gt(10).t_and(None)._node
         assert none.arguments[1].value is None
 
+
+TERNARY_OPERAND = FKEY_MOUNTAINASH_SCALAR_TERNARY.TERNARY_OPERAND
+
+
+class TestTernaryOperandCoercion:
+    def test_bare_column_operands_are_wrapped_in_the_operand_marker(self):
+        node = ma.col("a").t_and(ma.col("b"))._node
+        left, right = node.arguments
+        for wrapped, name in ((left, "a"), (right, "b")):
+            assert isinstance(wrapped, ScalarFunctionNode) and wrapped.function_key == TERNARY_OPERAND
+            assert isinstance(wrapped.arguments[0], FieldReferenceNode) and wrapped.arguments[0].field == name
+
+    @pytest.mark.parametrize("method", ["t_not", "t_and", "t_or", "t_xor", "t_xor_parity"])
+    def test_every_logic_operator_wraps_a_bare_first_operand(self, method):
+        bare = ma.col("a")
+        node = bare.t_not()._node if method == "t_not" else getattr(bare, method)(ma.always_true())._node
+        assert node.arguments[0].function_key == TERNARY_OPERAND
+
+    def test_single_operand_form_returns_the_marker(self):
+        assert ma.col("a").t_and()._node.function_key == TERNARY_OPERAND
+
+    def test_sentinel_declaration_survives_inside_the_marker(self):
+        node = ma.t_col("a", unknown={-1}).t_and(ma.always_true())._node
+        assert node.arguments[0].arguments[0].unknown_values == {-1}
+
+    def test_native_operands_are_wrapped_in_the_marker_too(self):
+        native = ma.native(object())  # opaque native value: only the node shape is under test
+        node = ma.col("a").t_gt(1).t_and(native)._node
+        marker = node.arguments[1]
+        assert marker.function_key == TERNARY_OPERAND
+        assert isinstance(marker.arguments[0], LiteralNode) and marker.arguments[0].is_native
+
+    def test_ternary_results_and_boolean_results_are_not_wrapped_in_the_marker(self):
+        already = ma.col("x").t_gt(1).t_and(ma.always_true())._node
+        assert already.arguments[0].function_key == FKEY_MOUNTAINASH_SCALAR_TERNARY.T_GT
+        boolean = ma.col("x").eq(True).t_and(ma.always_true())._node
+        assert boolean.arguments[0].function_key == FKEY_MOUNTAINASH_SCALAR_TERNARY.TO_TERNARY
+        assert boolean.arguments[0].arguments[0].function_key != FKEY_MOUNTAINASH_SCALAR_TERNARY.TO_TERNARY

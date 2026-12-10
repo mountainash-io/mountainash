@@ -18,6 +18,7 @@ from mountainash.core.errors import (
     MissingModelFieldsError,
     MountainashError,
     PydataConstructionError,
+    TernaryOperandTypeError,
 )
 from mountainash.conform.errors import (
     ConformError,
@@ -91,6 +92,7 @@ __all__ = [
     "MountainashError",
     "BackendConversionError",
     "PydataConstructionError",
+    "TernaryOperandTypeError",
     "MissingModelFieldsError",
     "InvalidOptionValueError",
     "InvalidSampleArgumentsError",

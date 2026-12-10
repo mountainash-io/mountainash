@@ -256,6 +256,9 @@ class MountainAshIbisScalarTernaryExpressionSystem(IbisBaseExpressionSystem, Mou
             ibis.ifelse(operand, ibis.literal(int(T_TRUE)), ibis.literal(int(T_FALSE))),
         )
 
+    def ternary_operand(self, x: IbisValueExpr, /) -> IbisValueExpr:
+        return self.to_ternary(x) if self.ternary_operand_kind() == "boolean" else x
+
     # ========================================
     # Utility Functions
     # ========================================

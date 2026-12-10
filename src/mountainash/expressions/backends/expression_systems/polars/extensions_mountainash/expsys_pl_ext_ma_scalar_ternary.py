@@ -268,6 +268,9 @@ class MountainAshPolarsScalarTernaryExpressionSystem(PolarsBaseExpressionSystem,
             .otherwise(pl.lit(T_FALSE))
         )
 
+    def ternary_operand(self, x: PolarsExpr, /) -> PolarsExpr:
+        return self.to_ternary(x) if self.ternary_operand_kind() == "boolean" else x
+
     # ========================================
     # Utility Functions
     # ========================================

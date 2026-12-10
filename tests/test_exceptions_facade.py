@@ -5,7 +5,12 @@ from __future__ import annotations
 def test_facade_reexports_are_same_objects():
     from mountainash import exceptions as exc
 
-    from mountainash.core.errors import BackendConversionError, MountainashError, PydataConstructionError
+    from mountainash.core.errors import (
+        BackendConversionError,
+        MountainashError,
+        PydataConstructionError,
+        TernaryOperandTypeError,
+    )
     from mountainash.conform.errors import ConformError, MissingFieldsError
     from mountainash.relations.dag.errors import (
         DAGError, RelationDAGRequired, MissingResourceSchema, UnsupportedResourceFormat,
@@ -18,6 +23,7 @@ def test_facade_reexports_are_same_objects():
         "MountainashError": MountainashError,
         "BackendConversionError": BackendConversionError,
         "PydataConstructionError": PydataConstructionError,
+        "TernaryOperandTypeError": TernaryOperandTypeError,
         "ConformError": ConformError,
         "MissingFieldsError": MissingFieldsError,
         "DAGError": DAGError,

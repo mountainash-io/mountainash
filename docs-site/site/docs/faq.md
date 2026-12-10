@@ -66,7 +66,7 @@ print(ma.relation(scores).filter(passed.t_maybe_true()).to_dicts())
 
 ### Why are my ternary results wrong when I use a boolean column?
 
-Automatic conversion between boolean and ternary values applies to operation results. A bare column reference keeps its storage value, so a boolean column used directly as a ternary operand reads `false` as UNKNOWN. Convert the column first with `.to_ternary()`, or compare it (`ma.col("active").eq(True)`). See [Booleanization](chapters/06-ternary-logic/index.md#booleanization).
+A bare Boolean column and a Python `True`/`False` are coerced automatically; see [Boolean and integer columns as ternary operands](chapters/06-ternary-logic/index.md#boolean-and-integer-columns-as-ternary-operands). A float or text column raises `TernaryOperandTypeError`.
 
 ### What is the difference between `ma.col` and `ma.t_col`?
 
