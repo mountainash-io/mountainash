@@ -22,7 +22,10 @@ PANDAS_ROUTES = {"pandas", "narwhals-pandas"}
 NARWHALS_REFUSED_MODES = {"half_away_from_zero", "to_zero"}
 
 # Routes whose behaviour this branch has fixed and pinned; each backend task extends it.
-ROUTES_COVERED: tuple[str, ...] = ("polars", "polars-lazy")
+ROUTES_COVERED: tuple[str, ...] = (
+    "polars", "polars-lazy",
+    "pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow",
+)
 ROUTES = [r for r in ALL_BACKENDS if r in ROUTES_COVERED]
 
 
@@ -103,11 +106,20 @@ def same(actual, expected, *, route=None):
 
 NARWHALS_REASON = "NW-MATH-11: Narwhals Expr.round has no mode (narwhals#3698); refused by declared policy"
 PYARROW_TIE_REASON = (
-    "NW-MATH-11: Narwhals-on-PyArrow rounds ties away from zero (and raises ArrowInvalid when a tie "
-    "rounds past int64) for negative decimals as for Decimals; Expr.round has no mode"
+    "NW-MATH-11: Narwhals-on-PyArrow rounds float and Decimal ties away from zero (and raises "
+    "ArrowInvalid when a negative-decimals tie rounds past int64); Expr.round has no mode "
+    "(narwhals#3698), no dtype-free Narwhals expression can correct it"
+)
+PYARROW_OVERFLOW_REASON = (
+    "NW-MATH-11: pyarrow rounding multiplies by 10**s and raises ArrowInvalid on overflow "
+    "(round(1e307, 2)); extreme edge, raises rather than returning a wrong value"
 )
 PYARROW_RANGE_REASON = "pyarrow cannot round int64 to >= 19 negative digits (ArrowInvalid; pre-existing)"
 NUMPY_PANDAS_REASON = "pandas Series.round on numpy int64 is float-based: inexact above 2**53 (pre-existing)"
+
+
+def _product_overflows(data, s):
+    return any(isinstance(x, float) and math.isfinite(x) and math.isinf(x * 10**s) for x in data)
 
 
 def known_failure(route, *, mode=None, s=0, data=(), typed=True):
@@ -117,7 +129,9 @@ def known_failure(route, *, mode=None, s=0, data=(), typed=True):
         return expect_call_failure(reason=NARWHALS_REASON, errors=(BackendCapabilityError,))
     if s <= -19 and route in PANDAS_ROUTES | {"narwhals-pyarrow"} and typed:
         return expect_call_failure(reason=PYARROW_RANGE_REASON, errors=(pa.lib.ArrowInvalid,))
-    if route == "narwhals-pyarrow" and default_mode and s < 0 and has_tie(data, s):
+    if route in PANDAS_ROUTES | {"narwhals-pyarrow"} and typed and s > 0 and _product_overflows(data, s):
+        return expect_call_failure(reason=PYARROW_OVERFLOW_REASON, errors=(pa.lib.ArrowInvalid,))
+    if route == "narwhals-pyarrow" and default_mode and has_tie(data, s):
         return expect_call_failure(reason=PYARROW_TIE_REASON, errors=(AssertionError, pa.lib.ArrowInvalid))
     if route in PANDAS_ROUTES and not typed and s < 0 and any(
         isinstance(x, int) and abs(x) > 2**53 for x in data
@@ -155,12 +169,15 @@ class TestDefaultIsHalfToEven:
     @pytest.mark.parametrize("s", [0, 1, 2])
     @pytest.mark.parametrize("data", [TIES, NEAR, HUGE, NONFINITE], ids=["ties", "near", "huge", "nonfinite"])
     def test_float_default_matches_oracle(self, route, data, s):
-        actual, _ = run(route, data, ma.col("v").round(s))
-        same(actual, [oracle_round(x, s) for x in data], route=route)
+        with known_failure(route, s=s, data=data):
+            actual, _ = run(route, data, ma.col("v").round(s))
+            same(actual, [oracle_round(x, s) for x in data], route=route)
 
     def test_documented_example(self, route):
-        actual, _ = run(route, [0.5, 1.5, 2.5, -0.5, -2.5], ma.col("v").round(0))
-        assert actual == [0.0, 2.0, 2.0, 0.0, -2.0]
+        data = [0.5, 1.5, 2.5, -0.5, -2.5]
+        with known_failure(route, data=data):
+            actual, _ = run(route, data, ma.col("v").round(0))
+            assert actual == [0.0, 2.0, 2.0, 0.0, -2.0]
 
     @pytest.mark.parametrize("s", [0, 2])
     def test_float_result_dtype_is_float64(self, route, s):

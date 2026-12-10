@@ -58,14 +58,38 @@ class SubstraitNarwhalsScalarRoundingExpressionSystem(NarwhalsBaseExpressionSyst
         s: int = 0,
         rounding: Any = None,
     ) -> NarwhalsExpr:
-        """Round to s decimal places.
+        """Round to ``s`` places, ties to even.
 
-        Args:
-            x: Value to round.
-            s: Number of decimal places (raw int option).
-            rounding: Rounding mode (ignored in Narwhals, uses backend default).
-
-        Returns:
-            Rounded value.
+        ``rounding`` is None or "half_to_even" here: the other modes are refused by the declared
+        GATE policy before lowering (narwhals#3698). For ``s < 0`` only the Polars dialects use
+        arithmetic (their native ``round`` raises OverflowError for any negative ``decimals``);
+        pandas (numpy and ArrowDtype; ``%`` is unsupported on ArrowDtype) and PyArrow keep the
+        native ``Expr.round`` they use today, so no working call regresses. Narwhals-on-PyArrow
+        rounds ties half away from zero (``half_towards_infinity``) for floats and Decimals; no
+        dtype-free Narwhals expression can correct that without breaking integer or Decimal
+        operands, so it is the declared NW-MATH-11 divergence.
         """
+        if s < 0 and self.dialect in ("narwhals-polars", "narwhals-lazy"):
+            return _round_negative(x, -s)
         return x.round(s)
+
+
+def _round_negative(x, k: int):
+    """Half-even to a multiple of 10**k on |x| (wrapped-abs form; see the Polars lowering).
+
+    Integer-minimum safe, dtype preserving for ints, floats and Decimals; non-finite input is
+    returned unchanged; ``k >= 19`` uses a float ``p``.
+    """
+    p = 10**k if k < 19 else float(10**k)
+    a = x.abs()
+    wrapped = a < 0
+    b = nw.when(wrapped).then(-(a + 1)).otherwise(a)
+    e = nw.when(wrapped).then(nw.lit(1)).otherwise(nw.lit(0))
+    r0 = b % p
+    r = r0 + e
+    base = b - r0
+    twice = r * 2
+    up = (twice > p) | ((twice == p) & ((base % (2 * p)) != 0))
+    m = base + nw.when(up).then(nw.lit(p)).otherwise(nw.lit(0))
+    out = nw.when(x < 0).then(-m).otherwise(m)
+    return nw.when((x - x) == 0).then(out).otherwise(x)
