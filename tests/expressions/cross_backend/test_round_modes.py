@@ -22,7 +22,7 @@ PANDAS_ROUTES = {"pandas", "narwhals-pandas"}
 NARWHALS_REFUSED_MODES = {"half_away_from_zero", "to_zero"}
 
 # Routes whose behaviour this branch has fixed and pinned; each backend task extends it.
-ROUTES_COVERED: tuple[str, ...] = ()
+ROUTES_COVERED: tuple[str, ...] = ("polars", "polars-lazy")
 ROUTES = [r for r in ALL_BACKENDS if r in ROUTES_COVERED]
 
 
@@ -143,3 +143,128 @@ def test_typed_fixture_round_trips_big_ints_and_nullable_ints(route):
     assert got == BIG_INTS + EXTREME_INTS and dtype == pl.Int64
     got, dtype = run(route, [1, None, 3], ma.col("v"), pa.int64())
     assert got == [1, None, 3] and dtype == pl.Int64
+
+
+def _extreme(s, mode):
+    return [v for v in EXTREME_INTS if fits_int64(oracle_round(v, s, mode))]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("route", ROUTES)
+class TestDefaultIsHalfToEven:
+    @pytest.mark.parametrize("s", [0, 1, 2])
+    @pytest.mark.parametrize("data", [TIES, NEAR, HUGE, NONFINITE], ids=["ties", "near", "huge", "nonfinite"])
+    def test_float_default_matches_oracle(self, route, data, s):
+        actual, _ = run(route, data, ma.col("v").round(s))
+        same(actual, [oracle_round(x, s) for x in data], route=route)
+
+    def test_documented_example(self, route):
+        actual, _ = run(route, [0.5, 1.5, 2.5, -0.5, -2.5], ma.col("v").round(0))
+        assert actual == [0.0, 2.0, 2.0, 0.0, -2.0]
+
+    @pytest.mark.parametrize("s", [0, 2])
+    def test_float_result_dtype_is_float64(self, route, s):
+        _, dtype = run(route, [0.5, 1.5, None], ma.col("v").round(s))
+        assert dtype == pl.Float64
+
+    @pytest.mark.parametrize("s", [0, 1])
+    def test_integer_non_negative_decimals_is_identity(self, route, s):
+        data = INTS[:-1] + BIG_INTS + EXTREME_INTS
+        actual, dtype = run(route, data, ma.col("v").round(s), pa.int64())
+        assert actual == data and dtype == pl.Int64
+
+    @pytest.mark.parametrize("s", [-1, -2, -3])
+    @pytest.mark.parametrize("name", ["nullable", "big", "extreme"])
+    def test_integer_negative_decimals_default_exact(self, route, name, s):
+        data = {"nullable": INTS, "big": BIG_INTS, "extreme": _extreme(s, "half_to_even")}[name]
+        with known_failure(route, s=s, data=data):
+            actual, dtype = run(route, data, ma.col("v").round(s), pa.int64())
+            assert actual == [oracle_round(x, s) for x in data]
+            assert dtype == pl.Int64
+
+    @pytest.mark.parametrize("s", [-1, -2])
+    @pytest.mark.parametrize("data", [FLOATS_NEG, NONFINITE], ids=["floats", "nonfinite"])
+    def test_float_negative_decimals_default(self, route, data, s):
+        with known_failure(route, s=s, data=data):
+            actual, dtype = run(route, data, ma.col("v").round(s))
+            same(actual, [oracle_round(x, s) for x in data], route=route)
+            assert dtype == pl.Float64
+
+    @pytest.mark.parametrize("s", [-1, -2])
+    def test_negative_decimals_numpy_backed_untyped(self, route, s, backend_factory):
+        """Untyped (numpy-backed pandas) frames: non-null ints incl. large, and floats."""
+        for data in (BIG_INTS, FLOATS_NEG[:-1] + [float("inf")]):
+            with known_failure(route, s=s, data=data, typed=False):
+                df = backend_factory.create({"v": data}, route)
+                out = ma.relation(df).select(ma.col("v").round(s).alias("r")).to_polars()["r"].to_list()
+                same(out, [oracle_round(x, s) for x in data], route=route)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("mode", DECIMAL_ROUNDING_MODES)
+class TestExplicitMode:
+    @pytest.mark.parametrize("s", [0, 1, 2])
+    @pytest.mark.parametrize("data", [TIES + NEAR[:-1], HUGE, NONFINITE], ids=["ties", "huge", "nonfinite"])
+    def test_float_mode_matches_oracle(self, route, mode, s, data):
+        with known_failure(route, mode=mode, s=s, data=data):
+            actual, _ = run(route, data, ma.col("v").round(s, mode=mode))
+            same(actual, [oracle_round(x, s, mode) for x in data], route=route)
+
+    @pytest.mark.parametrize("s", [1, 2])
+    def test_integer_non_negative_decimals_identity_in_every_mode(self, route, mode, s):
+        """to_zero on ints must not go through a float product (1844674407370955161 * 10 overflows)."""
+        data = [1844674407370955161, 9000000000000000005, -9000000000000000005, INT64_MAX, INT64_MIN, 15]
+        with known_failure(route, mode=mode, s=s, data=data):
+            actual, dtype = run(route, data, ma.col("v").round(s, mode=mode), pa.int64())
+            assert actual == data and dtype == pl.Int64
+
+    @pytest.mark.parametrize("s", [-1, -2, -3])
+    @pytest.mark.parametrize("name", ["nullable", "big", "extreme"])
+    def test_integer_negative_decimals_mode(self, route, mode, s, name):
+        data = {"nullable": INTS, "big": BIG_INTS, "extreme": _extreme(s, mode)}[name]
+        with known_failure(route, mode=mode, s=s, data=data):
+            actual, dtype = run(route, data, ma.col("v").round(s, mode=mode), pa.int64())
+            assert actual == [oracle_round(x, s, mode) for x in data] and dtype == pl.Int64
+
+    @pytest.mark.parametrize("s", [-1, -2])
+    @pytest.mark.parametrize("data", [FLOATS_NEG, NONFINITE], ids=["floats", "nonfinite"])
+    def test_float_negative_decimals_mode(self, route, mode, s, data):
+        with known_failure(route, mode=mode, s=s, data=data):
+            actual, _ = run(route, data, ma.col("v").round(s, mode=mode))
+            same(actual, [oracle_round(x, s, mode) for x in data], route=route)
+
+    def test_mode_without_decimals(self, route, mode):
+        with known_failure(route, mode=mode, data=TIES):
+            actual, _ = run(route, TIES, ma.col("v").round(mode=mode))
+            same(actual, [oracle_round(x, 0, mode) for x in TIES], route=route)
+
+    @pytest.mark.parametrize("s", [-19, -20])
+    def test_very_large_negative_precision_rounds_ints_to_zero(self, route, mode, s):
+        with known_failure(route, mode=mode, s=s, data=INTS):
+            actual, _ = run(route, INTS, ma.col("v").round(s, mode=mode), pa.int64())
+            assert actual == [None if x is None else 0 for x in INTS]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", [r for r in ROUTES if r != "ibis-sqlite"])  # sqlite has no DECIMAL (declared refusal covered in test_arithmetic_essentials)
+@pytest.mark.parametrize("s", [3, 2, 0, -1, -2])
+@pytest.mark.parametrize("mode", [None, *DECIMAL_ROUNDING_MODES])
+@pytest.mark.parametrize("scale", [(12, 3), (38, 3)], ids=["dec12", "dec38"])
+def test_decimal_operands_honour_mode(backend_name, s, mode, scale, declared_decimal_frame):
+    route = backend_name
+    data = DEC if scale == (12, 3) else DEC38
+    frame_ = declared_decimal_frame({"a": data}, {"a": scale})
+    expr = ma.col("a").round(s) if mode is None else ma.col("a").round(s, mode=mode)
+    expected = [oracle_round(x, s, mode or "half_to_even") for x in data]
+    default_tie = route == "narwhals-pyarrow" and mode in (None, "half_to_even") and has_tie(data, s)
+    with known_failure(route, mode=mode, s=s, data=data) if not default_tie else expect_call_failure(
+        reason="NW-MATH-11: Narwhals-on-PyArrow Decimal ties round half away from zero (declared; "
+               "equally for the default and an explicit half_to_even)",
+        errors=(AssertionError, pa.lib.ArrowInvalid),
+    ):
+        out = ma.relation(frame_).select(expr.alias("r")).to_polars()
+        assert out.schema["r"].is_decimal()
+        if s >= 0 and route.startswith("ibis"):
+            assert out.schema["r"].scale == s            # Ibis types Decimal.round(s) as scale s
+        assert out["r"].to_list() == expected
