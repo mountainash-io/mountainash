@@ -198,7 +198,9 @@ def declared_conversion_target(definition: "FieldDefinition") -> Any:
 
     A native type string is target-specific, so it is accepted when any target reads it as decimal/integer.
     """
-    declared = definition.dtype if definition.dtype is not None else definition.backend_type
+    override = definition.backend_type
+    # A native override wins over the portable dtype, as in the type resolver.
+    declared = override if override is not None and override != "" else definition.dtype
     if isinstance(declared, NativeDtype):
         return registry.from_native(declared.value, target=declared.target)
     if isinstance(declared, str):

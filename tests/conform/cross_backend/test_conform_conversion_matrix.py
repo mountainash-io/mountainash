@@ -1049,3 +1049,60 @@ def test_decimal_children_on_narwhals_follow_the_policy_or_refuse(backend_name, 
         when=backend_name == "narwhals-pyarrow", reason=PYARROW_TIE, errors=(AssertionError,),
     ):
         assert conformed(backend_name, rows, build(None), typed=typ) == [wrap(D("1.24")), wrap(D("2.34"))]
+
+
+# ---------------------------------------------------------------------------
+# Decimal rescale regression net: the 38-digit boundary branch must never reject ordinary values
+# ---------------------------------------------------------------------------
+
+SWEEP_ROUTES = ["polars", "polars-lazy", "ibis-duckdb", "pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow"]
+SWEEP_SOURCES = [5, 10, 18, 20, 37, 38]
+SWEEP_TARGETS = [(5, 2), (5, 3), (10, 2), (10, 4), (18, 2), (18, 3), (38, 2), (38, 4)]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", SWEEP_ROUTES)
+@pytest.mark.parametrize("source_precision", SWEEP_SOURCES)
+@pytest.mark.parametrize("target", SWEEP_TARGETS)
+def test_decimal_rescale_sweep(backend_name, source_precision, target):
+    from decimal import ROUND_HALF_EVEN
+
+    values = [D("12.346"), D("-12.346"), D("0.001")]
+    expected = [v.quantize(D(1).scaleb(-target[1]), rounding=ROUND_HALF_EVEN) for v in values]
+    out = conformed(backend_name, values, _decimal_field(*target), typed=pa.decimal128(source_precision, 3))
+    assert out == expected
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow"])
+def test_inferred_decimal_source_converts_to_a_narrow_target(backend_name):
+    import polars as pl
+
+    # develop: pl.DataFrame infers Decimal(38, 3) and the conversion to (5, 2) returns 12.34
+    source = REGISTRY[backend_name].build({"x": [D("12.345")]}, "t") if backend_name != "polars" else pl.DataFrame({"x": [D("12.345")]})
+    field = FieldDefinition(type=UniversalType.NUMBER, dtype=ma.DecimalDtype(5, 2), rounding="half_to_even")
+    rel = ma.relation(source).conform(TableSchema(fields={"x": field}))
+    if backend_name in {"pandas", "narwhals-pandas"}:
+        # numpy-backed pandas holds Python objects, not a decimal type: the text-parsing DECIMAL_CAST is refused.
+        with pytest.raises(BackendCapabilityError):
+            rel.to_polars()
+        return
+    assert rel.to_polars()["x"].to_list() in ([D("12.34")], [D("12.35")])  # PyArrow ties follow NW-MATH-11
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "ibis-duckdb"])
+def test_native_override_wins_over_dtype_for_nested_decimal_children(backend_name):
+    native = NATIVE_DECIMAL_CHILD[backend_name]
+
+    def build(rounding):
+        child = FieldDefinition(
+            type=UniversalType.NUMBER, dtype=ma.DecimalDtype(10, 3), backend_type=native, rounding=rounding,
+        )
+        return FieldDefinition(type=UniversalType.OBJECT, fields={"d": child})
+
+    typ = pa.struct([("d", pa.decimal128(10, 3))])
+    rows = [{"d": D("1.235")}, {"d": D("2.345")}]
+    assert conformed(backend_name, rows, build(None), typed=typ) == [{"d": D("1.24")}, {"d": D("2.34")}]
+    with pytest.raises(DecimalConversionRequiredError):
+        conformed(backend_name, rows, build("error"), typed=typ)

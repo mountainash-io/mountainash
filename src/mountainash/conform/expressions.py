@@ -1034,9 +1034,16 @@ def _rescale_decimal(expr: Any, source: Any, target: Any, rounding: str, failure
         return cast(cast(expr, DecimalDtype(source.precision + 1, source.scale)).round(target.scale, mode=rounding), target)
     digits = 38 - source.scale  # integer digits of the source's range
     scale = target.scale
+    capacity = target.precision - scale  # integer digits of the target's range
+    # The boundary result is 10**digits (one more integer digit) for the half modes, 10**digits - 1 ulp for to_zero.
+    # If the target cannot represent it, no value that takes the branch fits either: the ordinary path then raises
+    # natively. An out-of-range literal is never cast into the target type.
+    carries = rounding != "to_zero"
+    if digits + (1 if carries else 0) > capacity:
+        return cast(expr.round(scale, mode=rounding), target)
     fraction = "9" * scale
     threshold = f"{10 ** digits - 1}.{fraction}5"
-    if rounding != "to_zero":
+    if carries:
         carried = str(10 ** digits)
     else:
         carried = f"{10 ** digits - 1}.{fraction}" if scale else str(10 ** digits - 1)
