@@ -535,3 +535,98 @@ def test_text_to_datetime_default_microsecond_dtype_truncates_fraction(backend_n
         _sqlite_refuses(backend_name, ["2026-01-01T00:00:00.123456789"], DATETIME)
         return
     assert _epoch_ns(backend_name, ["2026-01-01T00:00:00.123456789"], DATETIME) == [1767225600123456000]
+
+
+# ---------------------------------------------------------------------------
+# Remaining matrix cells (probed): text->integer, text->date, text->Boolean tokens,
+# number->text (value equivalence only), Boolean->integer.
+# Cells that diverge are strict expect_call_failure with the reason, never papered over.
+# ---------------------------------------------------------------------------
+
+INTEGER_FIELD = FieldDefinition(type=UniversalType.INTEGER)
+DATE_FIELD = FieldDefinition(type=UniversalType.DATE)
+WHITESPACE_REJECTED = {"polars", "polars-lazy", "narwhals-polars", "narwhals-lazy", "narwhals-pyarrow"}
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_to_integer_plain_values(backend_name):
+    assert conformed(backend_name, ["1", "-3"], INTEGER_FIELD) == [1, -3]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_to_integer_surrounding_whitespace_is_accepted(backend_name):
+    """DIVERGENCE (pre-existing): Polars-family and PyArrow engines reject ' 2 '; pandas, DuckDB, SQLite trim."""
+    import narwhals as nw
+    from polars.exceptions import InvalidOperationError
+
+    errors = {
+        "polars": InvalidOperationError, "polars-lazy": InvalidOperationError,
+        "narwhals-polars": nw.exceptions.InvalidOperationError,
+        "narwhals-lazy": nw.exceptions.InvalidOperationError,
+        "narwhals-pyarrow": pa.ArrowInvalid,
+    }
+    with expect_call_failure(
+        when=backend_name in WHITESPACE_REJECTED,
+        reason="engine integer parse rejects surrounding whitespace; pandas/DuckDB/SQLite trim it",
+        errors=(errors.get(backend_name, AssertionError),),
+    ):
+        assert conformed(backend_name, [" 2 "], INTEGER_FIELD) == [2]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_fractional_text_to_integer_fails(backend_name):
+    with expect_call_failure(
+        when=backend_name in {"ibis-duckdb", "ibis-sqlite"},
+        reason="DIVERGENCE (pre-existing): DuckDB rounds '1.5' to 2 and SQLite truncates it to 1 instead of failing",
+        errors=(pytest.fail.Exception,),
+    ):
+        with pytest.raises(Exception):
+            conformed(backend_name, ["1.5"], INTEGER_FIELD)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_to_iso_date(backend_name):
+    assert [str(v) for v in conformed(backend_name, ["2026-01-02"], DATE_FIELD)] == ["2026-01-02"]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_impossible_date_fails(backend_name):
+    with expect_call_failure(
+        when=backend_name == "ibis-sqlite",
+        reason="DIVERGENCE (pre-existing): SQLite rolls 2026-02-30 over to 2026-03-02 instead of failing",
+        errors=(pytest.fail.Exception,),
+    ):
+        with pytest.raises(Exception):
+            conformed(backend_name, ["2026-02-30"], DATE_FIELD)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_text_to_boolean_valid_tokens(backend_name):
+    values = ["true", "FALSE", "1", "0"]
+    if backend_name == "ibis-sqlite":
+        with pytest.raises(BackendCapabilityError):
+            conformed(backend_name, values, BOOLEAN)
+        return
+    assert conformed(backend_name, values, BOOLEAN) == [True, False, True, False]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_number_to_text_is_value_equivalent(backend_name):
+    """Spelling (1 vs 1.0, 1e-07 vs 1e-7, 1.0e-07) is the recorded incidental divergence; values must round-trip."""
+    values = [1.5, 2.0, -3.25, 1e-7]
+    out = conformed(backend_name, values, TEXT)
+    assert [float(v) for v in out] == values
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_boolean_to_integer(backend_name):
+    assert conformed(backend_name, [True, False], INTEGER_FIELD) == [1, 0]
+    assert conformed(backend_name, [True, None], INTEGER_FIELD, typed=pa.bool_()) == [1, None]
