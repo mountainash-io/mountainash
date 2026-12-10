@@ -147,3 +147,9 @@ SEGMENT = CapabilitySegment(
         ),
     ),
 )
+
+
+from mountainash.expressions.backends.capabilities.narwhals._default_datetime_null_refusal import with_default_datetime_null_refusal  # noqa: E402
+from .._scope import SCOPE  # noqa: E402
+
+SEGMENT = with_default_datetime_null_refusal(SEGMENT, SCOPE)

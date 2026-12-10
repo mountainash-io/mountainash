@@ -21,6 +21,10 @@ class BaseRelationSystem:
 
     BACKEND_NAME: str = "unknown"
 
+    # Whether conform can check nested float -> integer members (list elements, struct members) for
+    # fractional values. A route without a native list-element expression keeps the direct container cast.
+    CHECKS_NESTED_FLOAT_INTEGER: bool = True
+
     def __init__(self, dialect: str | None = None) -> None:
         self.dialect = dialect
 

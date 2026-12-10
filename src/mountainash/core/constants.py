@@ -588,9 +588,9 @@ class WindowBoundType(str, Enum):
     UNBOUNDED_FOLLOWING = "unbounded_following"
 
 
-# Strict default datetime lexical contract: ISO ``T`` separator, optional fraction, optional ``Z``/offset.
+# Strict default datetime lexical contract: ISO ``T`` separator, optional fraction, optional ``Z``/offset (hours 00-14, minutes 00-59).
 STRICT_DEFAULT_DATETIME_PATTERN = (
-    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?$"
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-](?:0[0-9]|1[0-4]):[0-5][0-9])?$"
 )
 # Engine-visible text that fails the native datetime cast for rows rejected by the strict pattern.
 INVALID_DATETIME_SENTINEL = "__invalid_datetime__"

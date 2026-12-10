@@ -13,6 +13,7 @@ from mountainash.expressions.core.datetime_components import (
 from typing import Any, TYPE_CHECKING
 
 import ibis
+import ibis.expr.datatypes as dt
 
 from mountainash.core.types import BackendCapabilityError
 from mountainash.expressions.core.expression_system.function_keys.enums import (
@@ -449,13 +450,28 @@ class SubstraitIbisScalarDatetimeExpressionSystem(IbisBaseExpressionSystem, Subs
         from mountainash.core.constants import INVALID_DATETIME_SENTINEL, STRICT_DEFAULT_DATETIME_PATTERN
 
         guard = x.re_search(STRICT_DEFAULT_DATETIME_PATTERN)
+        # Microsecond targets parse at microsecond precision (no ns intermediate: it limits the range to
+        # 1677-2262); the fraction is cut to six digits first because the engine cast would round it.
+        source = x if time_unit == "ns" else x.re_replace(r"(\.[0-9]{6})[0-9]+", r"\1")
         if failure_behavior == "null":
-            checked = ibis.cases((guard, x), else_=ibis.null().cast("string"))
-            parsed = checked.try_cast("timestamp(9)")
+            checked = ibis.cases((guard, source), else_=ibis.null().cast("string"))
         else:
-            checked = ibis.cases((guard | x.isnull(), x), else_=ibis.literal(INVALID_DATETIME_SENTINEL))
-            parsed = checked.cast("timestamp(9)")
-        return parsed if time_unit == "ns" else parsed.cast("timestamp")
+            checked = ibis.cases((guard | x.isnull(), source), else_=ibis.literal(INVALID_DATETIME_SENTINEL))
+        convert = (lambda value, target: value.try_cast(target)) if failure_behavior == "null" else (
+            lambda value, target: value.cast(target)
+        )
+        if time_unit == "ns":
+            return convert(checked, "timestamp(9)")
+        # The engine's plain TIMESTAMP cast drops an offset; TIMESTAMPTZ applies it, and DuckDB's own
+        # ``timezone('UTC', ...)`` yields the UTC wall time. Offset-less text is not session-zone shifted.
+        @ibis.udf.scalar.builtin(name="timezone")
+        def utc_wall_time(zone: str, value: dt.Timestamp(timezone="UTC")) -> dt.Timestamp(): ...
+
+        has_offset = checked.re_search(r"(?:Z|[+-][0-9]{2}:[0-9]{2})$")
+        return ibis.cases(
+            (has_offset, utc_wall_time("UTC", convert(checked, dt.Timestamp(timezone="UTC")))),
+            else_=convert(checked, "timestamp"),
+        )
 
     def parse_datetime_default(
         self,

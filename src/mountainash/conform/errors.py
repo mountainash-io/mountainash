@@ -195,13 +195,18 @@ class FractionalIntegerConversionError(ConformError):
 
 
 class InvalidBooleanValueError(ConformError):
-    """A value is not one of the field's declared true/false values."""
+    """A value is not one of the field's declared true/false values.
 
-    def __init__(self, field_name: str) -> None:
-        self.field_name = field_name
-        super().__init__(
-            f"field {field_name!r} has a value that is not one of its declared true_values/false_values"
-        )
+    The engine reports the failure without the column, so when several Boolean fields are converted
+    ``field_names`` lists every candidate and ``field_name`` is ``None`` (ambiguous).
+    """
+
+    def __init__(self, field_names: Any) -> None:
+        names = (field_names,) if isinstance(field_names, str) else tuple(field_names)
+        self.field_names = names
+        self.field_name = names[0] if len(names) == 1 else None
+        subject = f"field {names[0]!r}" if len(names) == 1 else f"one of the fields {', '.join(map(repr, names))}"
+        super().__init__(f"{subject} has a value that is not one of its declared true_values/false_values")
 
 
 class SchemaDriftError(ConformError):

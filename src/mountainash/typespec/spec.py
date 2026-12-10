@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Union
 from mountainash.core.constants import DECIMAL_ROUNDING_MODES
 from mountainash.core.dtypes import (
     ArrayDtype, DecimalDtype, DurationDtype, ListDtype, MountainashDtype,
-    NativeDtype, PortableDtype, SchemaTypeStatus, StructDtype, TimeDtype,
+    INTEGER_DTYPES, NativeDtype, PortableDtype, SchemaTypeStatus, StructDtype, TimeDtype,
     TimestampDtype, parse_cast_target,
 )
 from mountainash.typespec.universal_types import UniversalType, from_canonical, parse_universal
@@ -35,11 +35,6 @@ from mountainash.typespec.frictionless_invariants import (
     InvariantLocation,
     reject_typed_profile_at,
 )
-
-_INTEGER_DTYPES = frozenset({
-    MountainashDtype.I8, MountainashDtype.I16, MountainashDtype.I32, MountainashDtype.I64,
-    MountainashDtype.U8, MountainashDtype.U16, MountainashDtype.U32, MountainashDtype.U64,
-})
 
 
 class FrozenDict(dict):
@@ -326,7 +321,7 @@ class FieldDefinition:
             raise InvalidDtypeDeclaration(None, "dtype and categories cannot be combined")
         if self.rounding is not None:
             integer_target = self.type is UniversalType.INTEGER or (
-                isinstance(self.dtype, MountainashDtype) and self.dtype in _INTEGER_DTYPES
+                isinstance(self.dtype, MountainashDtype) and self.dtype in INTEGER_DTYPES
             )
             if not (isinstance(self.dtype, DecimalDtype) or integer_target):
                 raise InvalidDtypeDeclaration(None, "rounding requires a DecimalDtype or an integer field")

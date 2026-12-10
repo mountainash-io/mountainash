@@ -29,6 +29,7 @@ from mountainash.conform.structured_transport import (
     freeze_structured_field_plans,
     freeze_structured_value,
 )
+from mountainash.core.dtypes import INTEGER_BOUNDS, INTEGER_DTYPES
 from mountainash.typespec._fingerprint import declaration_fingerprint, freeze_table_schema
 from mountainash.typespec.source_shape import SourceShape
 
@@ -888,26 +889,44 @@ def _build_field_expr(
     )
 
 
-def _integer_targets() -> frozenset:
-    from mountainash.core.dtypes import MountainashDtype
+def _integer_target(target: Any) -> "MountainashDtype | None":
+    """The canonical integer dtype of a conversion target (decoding a native one), else None."""
+    from mountainash.core.dtypes import NativeDtype, registry
 
-    return frozenset({
-        MountainashDtype.I8, MountainashDtype.I16, MountainashDtype.I32, MountainashDtype.I64,
-        MountainashDtype.U8, MountainashDtype.U16, MountainashDtype.U32, MountainashDtype.U64,
-    })
+    if isinstance(target, NativeDtype):
+        target = registry.from_native(target.value, target=target.target)
+    return target if target in INTEGER_DTYPES else None
 
 
-def _integer_bounds(target: Any) -> tuple[float, float]:
-    """Half-open float bounds ``lo <= x < hi`` of an integer target."""
-    from mountainash.core.dtypes import MountainashDtype
+def _derived_integer_children(fld: "FieldDefinition", target: Any, shape: SourceShape) -> tuple[Any, Any, bool]:
+    """``(element, fields, derived)``: the child declarations, completed from a dtype-only target.
 
-    bits = {
-        MountainashDtype.I8: 8, MountainashDtype.I16: 16, MountainashDtype.I32: 32, MountainashDtype.I64: 64,
-        MountainashDtype.U8: 8, MountainashDtype.U16: 16, MountainashDtype.U32: 32, MountainashDtype.U64: 64,
-    }[target]
-    if target in {MountainashDtype.U8, MountainashDtype.U16, MountainashDtype.U32, MountainashDtype.U64}:
-        return 0.0, 2.0 ** bits
-    return -(2.0 ** (bits - 1)), 2.0 ** (bits - 1)
+    ``FieldDefinition(dtype=ListDtype(I64))`` declares integer elements without a child field; the
+    float members are still a scale-0 rescale, so they take the same child conversion (and check).
+    """
+    from mountainash.core.dtypes import ArrayDtype, ListDtype, MountainashDtype, StructDtype
+    from mountainash.typespec.spec import FieldDefinition
+    from mountainash.typespec.universal_types import UniversalType
+
+    floats = {MountainashDtype.FP32, MountainashDtype.FP64}
+    if fld.type is UniversalType.ARRAY and fld.element is None and isinstance(target, (ListDtype, ArrayDtype)):
+        leaf = shape.item_shape
+        if isinstance(target, ArrayDtype) and isinstance(target.dimensions, tuple):
+            for _ in target.dimensions[1:]:
+                leaf = leaf.item_shape if leaf is not None else None
+        if leaf is not None and leaf.canonical_type in floats and _integer_target(target.element) is not None:
+            return FieldDefinition(dtype=target.element), fld.fields, True
+    if fld.type is UniversalType.OBJECT and fld.fields is None and isinstance(target, StructDtype) and isinstance(target.fields, tuple):
+        members = dict(shape.struct_fields)
+        derived = {
+            name: FieldDefinition(dtype=member)
+            for name, member in target.fields
+            if _integer_target(member) is not None
+            and name in members and members[name].canonical_type in floats
+        }
+        if derived:
+            return fld.element, derived, True
+    return fld.element, fld.fields, False
 
 
 def _lower_float_to_integer(
@@ -916,6 +935,7 @@ def _lower_float_to_integer(
     *,
     output_name: str,
     effective_type: Any,
+    integer_type: "MountainashDtype",
     type_action: str,
     failure: Any,
     residue: list[MaterializationResidueCheck],
@@ -923,7 +943,8 @@ def _lower_float_to_integer(
     """Float to integer is a scale-0 rescale: declared rounding, else a fractional value fails.
 
     The fractional test ``(x - x == 0) & (x != x.round(0))`` is route-neutral and
-    excludes NaN/inf (which keep the engine cast behaviour) and nulls.
+    excludes NaN/inf (which keep the engine cast behaviour) and nulls. ``effective_type`` is the
+    cast target (possibly native); ``integer_type`` its canonical integer dtype (for bounds).
     """
     import mountainash as ma
 
@@ -934,18 +955,21 @@ def _lower_float_to_integer(
     if type_action in {"discard_value", "discard_row"}:
         # Narwhals has no null-on-failure cast: null every failing value first,
         # so the strict cast below cannot fail.
-        lo, hi = _integer_bounds(effective_type)
+        lo, hi = INTEGER_BOUNDS[integer_type]
         valid = base.ge(ma.lit(lo)) & base.lt(ma.lit(hi))
         if fractional is not None:
             valid = valid & ~fractional
         return ma.when(valid).then(base).otherwise(ma.lit(None)).cast(effective_type)
-    converted = base.cast(effective_type, failure_behavior=failure)
     if fractional is not None and type_action == "coerce":
+        # The marker reports the fractional value; a whole stand-in keeps a strict engine cast
+        # (Arrow-backed pandas raises on truncation) from failing first.
+        converted = ma.when(fractional).then(ma.lit(0.0)).otherwise(base).cast(effective_type, failure_behavior=failure)
         residue.append(MaterializationResidueCheck(
             converted.node.function_key, output_name, fractional,
-            error=lambda: FractionalIntegerConversionError(output_name, getattr(effective_type, "value", effective_type)),
+            error=lambda: FractionalIntegerConversionError(output_name, integer_type.value),
         ))
-    return converted
+        return converted
+    return base.cast(effective_type, failure_behavior=failure)
 
 
 def _lower_field_value(
@@ -994,6 +1018,11 @@ def _lower_field_value(
     shape_known = source_shape is not None
     shape = source_shape or SourceShape(None)
     canonical = shape.canonical_type
+    element_decl, fields_decl, derived_children = (
+        _derived_integer_children(fld, effective_type, shape)
+        if nested_float_check and type_action != "evolve"
+        else (fld.element, fld.fields, False)
+    )
     null_container_target = None
     if (
         fld.type in {UniversalType.ARRAY, UniversalType.OBJECT}
@@ -1266,7 +1295,7 @@ def _lower_field_value(
         )
         float_to_integer = nested_float_check and (
             (child.type is UniversalType.INTEGER or (
-                isinstance(child.dtype, MountainashDtype) and child.dtype in _integer_targets()
+                isinstance(child.dtype, MountainashDtype) and child.dtype in INTEGER_DTYPES
             ))
             and source is not None
             and source.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
@@ -1312,11 +1341,11 @@ def _lower_field_value(
         expr = expr.cast(effective_type, rounding=fld.rounding, failure_behavior=failure)
     elif (
         canonical in {MountainashDtype.FP32, MountainashDtype.FP64}
-        and isinstance(effective_type, MountainashDtype)
-        and effective_type in _integer_targets()
+        and _integer_target(effective_type) is not None
     ):
         expr = _lower_float_to_integer(
             expr, fld, output_name=output_name, effective_type=effective_type,
+            integer_type=_integer_target(effective_type),
             type_action=type_action, failure=failure, residue=residue,
         )
         target_applied = True
@@ -1352,7 +1381,7 @@ def _lower_field_value(
         if isinstance(dimensions, tuple):
             for _ in dimensions[1:]:
                 leaf_shape = leaf_shape.item_shape if leaf_shape is not None else None
-        if isinstance(fld.element, FieldDefinition) and _needs_child_conversion(fld.element, leaf_shape):
+        if isinstance(element_decl, FieldDefinition) and _needs_child_conversion(element_decl, leaf_shape):
             def convert_items(collection, target, source, item_path):
                 remaining = target.dimensions[1:] if (
                     isinstance(target, ArrayDtype) and isinstance(target.dimensions, tuple)
@@ -1369,7 +1398,7 @@ def _lower_field_value(
                     valid = collection.list.agg(nested_valid).list.all() if nested_valid is not None else None
                 else:
                     built = _build_field_expr(
-                        fld.element, output_name=output_name, source_expr=collection.list.element(),
+                        element_decl, output_name=output_name, source_expr=collection.list.element(),
                         path=item_path + (None,), source_shape=item_shape,
                         effective_type=item_target,
                         type_action="discard_row" if type_action in {"discard_value", "discard_row"} else type_action,
@@ -1409,8 +1438,8 @@ def _lower_field_value(
         )
     elif fld.type == UniversalType.OBJECT and isinstance(child_shape_type, StructDtype) and not lexical:
         converted_fields, converted_validity = (
-            _converted_child_fields(fld.fields, expr, shape, child_shape_type, path)
-            if isinstance(fld.fields, Mapping) and _needs_child_conversion(fld, shape)
+            _converted_child_fields(fields_decl, expr, shape, child_shape_type, path)
+            if isinstance(fields_decl, Mapping) and (derived_children or _needs_child_conversion(fld, shape))
             else ((), None)
         )
         expr = expr.struct.cast(

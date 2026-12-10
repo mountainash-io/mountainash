@@ -8,7 +8,7 @@ import mountainash as ma
 from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
 from fixtures.call_expectations import expect_call_failure
 from mountainash.conform import FractionalIntegerConversionError, InvalidBooleanValueError
-from mountainash.core.dtypes import TimestampDtype
+from mountainash.core.dtypes import ListDtype, MountainashDtype, StructDtype, TimestampDtype
 from mountainash.core.types import BackendCapabilityError
 from mountainash.typespec import FieldDefinition, TableSchema, UniversalType
 
@@ -83,14 +83,6 @@ def test_null_float_without_rounding_stays_null(backend_name):
     assert out == [1, None, 2]
 
 
-@pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_nonfinite_and_fractional_are_not_confused_without_rounding(backend_name):
-    """NaN/inf are not 'fractional': a whole-valued column with nulls only (typed) converts."""
-    out = conformed(backend_name, [None, 3.0], FieldDefinition(type=UniversalType.INTEGER), typed=pa.float64())
-    assert out == [None, 3]
-
-
 INTEGER = FieldDefinition(type=UniversalType.INTEGER)
 DISCARD_VALUE = {"data_type": "discard_value"}
 DISCARD_ROW = {"data_type": "discard_row"}
@@ -159,11 +151,12 @@ def test_overflow_under_coerce_keeps_engine_behaviour(backend_name):
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_infinity_is_not_reported_as_fractional(backend_name):
+@pytest.mark.parametrize("bad", [NAN, INF, -INF])
+def test_nonfinite_is_not_reported_as_fractional(backend_name, bad):
     try:
-        conformed(backend_name, [INF, 2.0], INTEGER)
+        conformed(backend_name, [bad, 2.0], INTEGER, typed=pa.float64())
     except FractionalIntegerConversionError:
-        pytest.fail("inf must keep engine behaviour, not be reported as fractional")
+        pytest.fail("non-finite values keep engine behaviour, they are not 'fractional'")
     except Exception:
         pass
 
@@ -268,19 +261,14 @@ def test_nested_declared_rounding_converts(backend_name, kind):
     assert conformed(backend_name, [wrap(2.5)], build("half_to_even"), typed=typ) == [wrap(2)]
 
 
-@pytest.mark.parametrize(
-    "dialect", ["narwhals-polars", "narwhals-lazy", "narwhals-pandas", "narwhals-pyarrow", "narwhals-dask", "narwhals-duckdb"],
-)
-def test_narwhals_list_element_gap_is_a_declared_information_fact(dialect):
+def test_narwhals_list_element_gap_is_a_declared_information_fact():
     from mountainash.core.capabilities import CapabilityRegistry
     from mountainash.core.capabilities.catalogue import InformationQuery
-    from mountainash.core.capabilities.identity import Dialect, Scope
     from mountainash.core.capabilities.schema import CapabilityLevel
-    from mountainash.core.constants import CONST_BACKEND
+    from mountainash.expressions.backends.capabilities.narwhals.family._scope import SCOPE
     from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_LIST
 
-    reader = CapabilityRegistry.reader(Scope(CONST_BACKEND.NARWHALS, Dialect(dialect)))
-    found = reader.search(
+    found = CapabilityRegistry.reader(SCOPE).search(
         InformationQuery(operation=FKEY_MOUNTAINASH_SCALAR_LIST.ELEMENT, level=CapabilityLevel.UNSUPPORTED)
     )
     assert len(found) == 1
@@ -630,3 +618,84 @@ def test_number_to_text_is_value_equivalent(backend_name):
 def test_boolean_to_integer(backend_name):
     assert conformed(backend_name, [True, False], INTEGER_FIELD) == [1, 0]
     assert conformed(backend_name, [True, None], INTEGER_FIELD, typed=pa.bool_()) == [1, None]
+
+
+# ---------------------------------------------------------------------------
+# PR 484 review fixes
+# ---------------------------------------------------------------------------
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy"])
+def test_native_integer_target_honours_rounding_and_fractional_rejection(backend_name):
+    import polars as pl
+
+    rounded = FieldDefinition(type=UniversalType.INTEGER, backend_type=pl.Int64, rounding="half_to_even")
+    assert conformed(backend_name, [1.5, 2.5], rounded) == [2, 2]
+    plain = FieldDefinition(type=UniversalType.INTEGER, backend_type=pl.Int64)
+    with pytest.raises(FractionalIntegerConversionError):
+        conformed(backend_name, [1.5], plain)
+    assert conformed(backend_name, [3.0], plain) == [3]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_arrow_typed_fractional_float_raises_typed_error(backend_name):
+    with pytest.raises(FractionalIntegerConversionError):
+        conformed(backend_name, [1.5, 2.0], INTEGER, typed=pa.float64())
+
+
+DTYPE_ONLY = {
+    "array": (lambda: FieldDefinition(dtype=ListDtype(MountainashDtype.I64)), pa.list_(pa.float64()), lambda v: [v]),
+    "struct": (
+        lambda: FieldDefinition(dtype=StructDtype((("a", MountainashDtype.I64),))),
+        pa.struct([("a", pa.float64())]), lambda v: {"a": v},
+    ),
+}
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "ibis-duckdb"])
+@pytest.mark.parametrize("kind", DTYPE_ONLY)
+def test_dtype_only_nested_integer_declaration_rejects_fractional(backend_name, kind):
+    build, typ, wrap = DTYPE_ONLY[kind]
+    with pytest.raises(FractionalIntegerConversionError):
+        conformed(backend_name, [wrap(2.0), wrap(1.5)], build(), typed=typ)
+    assert conformed(backend_name, [wrap(2.0), wrap(3.0)], build(), typed=typ) == [wrap(2), wrap(3)]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("text", ["2026-01-01T00:00:00+00:99", "2026-01-01T00:00:00+99:00", "2026-01-01T00:00:00+15:00"])
+def test_default_datetime_offset_components_are_validated(backend_name, text):
+    if backend_name == "ibis-sqlite":
+        _sqlite_refuses(backend_name, [text], DATETIME)
+        return
+    with pytest.raises(Exception) as raised:
+        conformed(backend_name, [text], DATETIME)
+    assert not isinstance(raised.value, AssertionError)
+    if backend_name not in NARWHALS_NO_MODE:
+        assert conformed(backend_name, [text], DATETIME, contract=DISCARD_VALUE) == [None]
+        assert conformed(backend_name, [text], DATETIME, contract=DISCARD_ROW) == []
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("year", ["1500", "2500"])
+def test_default_datetime_microsecond_range_is_not_limited_to_nanoseconds(backend_name, year):
+    if backend_name == "ibis-sqlite":
+        _sqlite_refuses(backend_name, [f"{year}-01-01T00:00:00"], DATETIME)
+        return
+    out = conformed(backend_name, [f"{year}-01-01T00:00:00"], DATETIME)
+    assert [str(v) for v in out] == [f"{year}-01-01 00:00:00"]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+@pytest.mark.parametrize("good,bad", [([1], [2]), (["true"], ["no"])])
+def test_invalid_boolean_error_does_not_blame_a_valid_field(backend_name, good, bad):
+    source = REGISTRY[backend_name].build({"good": good, "bad": bad}, "t")
+    spec = TableSchema(fields={"good": BOOLEAN, "bad": BOOLEAN})
+    with pytest.raises(InvalidBooleanValueError) as raised:
+        ma.relation(source).conform(spec).to_polars()
+    assert "bad" in raised.value.field_names
+    assert raised.value.field_name is None or raised.value.field_name == "bad"

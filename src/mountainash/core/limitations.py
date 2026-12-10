@@ -136,7 +136,7 @@ def _translate_boolean_sentinel(exc: BaseException, diagnostics: Iterable[Any]) 
     )
     if not fields:
         return None
-    return InvalidBooleanValueError(fields[0])
+    return InvalidBooleanValueError(fields)
 
 
 def _is_true_marker(result: Any, marker: str) -> bool:

@@ -954,7 +954,7 @@ class UnifiedRelationVisitor:
             apply_value_transforms=apply_value_transforms,
             type_target=type_target,
             raise_on_freeze=not schema_only,
-            nested_float_check=self._supports_list_element(),
+            nested_float_check=self.backend.CHECKS_NESTED_FLOAT_INTEGER,
         )
         if schema_only:
             if _eager_schema_input(native) and not all(
@@ -1118,26 +1118,6 @@ class UnifiedRelationVisitor:
                 diagnostic_trace=trace,
                 execution_context=self.execution_context,
             )
-
-    def _supports_list_element(self) -> bool:
-        """Whether this route can convert list/array elements natively (declared capability fact).
-
-        Conform checks nested float to integer members for fractional values only where it can; a
-        route declaring list ELEMENT unsupported keeps the direct container cast (known divergence).
-        """
-        from mountainash.core.capabilities import CapabilityRegistry
-        from mountainash.core.capabilities.catalogue import InformationQuery
-        from mountainash.core.capabilities.identity import Dialect, Scope
-        from mountainash.core.capabilities.schema import CapabilityLevel
-        from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_LIST
-
-        dialect = getattr(self.backend, "dialect", None)
-        if dialect is None:
-            return True
-        reader = CapabilityRegistry.reader(Scope(self.backend.backend_type, Dialect(dialect)))
-        return not reader.search(
-            InformationQuery(operation=FKEY_MOUNTAINASH_SCALAR_LIST.ELEMENT, level=CapabilityLevel.UNSUPPORTED)
-        )
 
     def _visit_and_coerce_right(self, right_node: RelationNode, left_result: Any) -> Any:
         """Visit the right side of a join, transferring it to the left's location if needed.

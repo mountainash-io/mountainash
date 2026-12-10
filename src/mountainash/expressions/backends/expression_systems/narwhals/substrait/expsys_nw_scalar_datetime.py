@@ -425,16 +425,6 @@ class SubstraitNarwhalsScalarDatetimeExpressionSystem(NarwhalsBaseExpressionSyst
         read from the text so nanoseconds survive where the engine holds them (``time_unit='ns'``);
         otherwise it is truncated to microseconds. Narwhals has no null-on-failure parse.
         """
-        if failure_behavior == "null":
-            from mountainash.core.types import BackendCapabilityError
-            from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_DATETIME
-
-            raise BackendCapabilityError(
-                "Narwhals cannot implement failure_behavior='null' for default datetime parsing; "
-                "native parsing raises on invalid input.",
-                backend=self.BACKEND_NAME,
-                function_key=FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_DEFAULT,
-            )
         from mountainash.core.constants import INVALID_DATETIME_SENTINEL, STRICT_DEFAULT_DATETIME_PATTERN
 
         seconds_format = "%Y-%m-%dT%H:%M:%S"
@@ -459,21 +449,20 @@ class SubstraitNarwhalsScalarDatetimeExpressionSystem(NarwhalsBaseExpressionSyst
         checked = nw.when(consistent | seconds_text.is_null()).then(seconds_text).otherwise(
             nw.lit(INVALID_DATETIME_SENTINEL)
         )
-        whole_seconds = checked.str.to_datetime(format=seconds_format).cast(nw.Datetime("ns"))
-
-        places, nanos_per_unit = (9, 1) if time_unit == "ns" else (6, 1000)
+        # Work at the target precision: a ns intermediate would limit the range to 1677-2262 for us targets.
+        places, per_second = (9, 1_000_000_000) if time_unit == "ns" else (6, 1_000_000)
+        whole_seconds = checked.str.to_datetime(format=seconds_format).cast(nw.Datetime(time_unit))
         fraction = nw.concat_str(core.str.slice(20).fill_null(""), nw.lit("0" * 9)).str.slice(0, places)
-        fraction_ns = fraction.fill_null("0").cast(nw.Int64) * nanos_per_unit
+        fraction_units = fraction.fill_null("0").cast(nw.Int64)
         offset_seconds = (
             nw.when(has_offset).then(guarded.str.slice(-5, 2)).otherwise(nw.lit("0")).fill_null("0").cast(nw.Int64) * 3600
             + nw.when(has_offset).then(guarded.str.slice(-2, 2)).otherwise(nw.lit("0")).fill_null("0").cast(nw.Int64) * 60
         )
         negative = guarded.str.slice(-6, 1) == "-"
-        offset_ns = nw.when(has_offset).then(
-            nw.when(negative).then(-1).otherwise(1) * offset_seconds * 1_000_000_000
+        offset_units = nw.when(has_offset).then(
+            nw.when(negative).then(-1).otherwise(1) * offset_seconds * per_second
         ).otherwise(0)
-        result = whole_seconds + (fraction_ns - offset_ns).cast(nw.Duration("ns"))
-        return result if time_unit == "ns" else result.cast(nw.Datetime("us"))
+        return whole_seconds + (fraction_units - offset_units).cast(nw.Duration(time_unit))
 
     def parse_datetime_default(
         self,
