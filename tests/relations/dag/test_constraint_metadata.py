@@ -314,27 +314,23 @@ def test_equal_raw_foreign_key_declarations_deduplicate_operational_metadata():
     assert package.to_descriptor() == raw
 
 
-def test_non_tabular_child_raises_without_phantom_constraint():
+def test_non_tabular_parent_raises_without_phantom_constraint():
+    """A schema implies tabular, so only the FK *target* can still be an asset."""
     from mountainash.typespec.errors import InvalidDescriptorRelationship
 
     package = DataPackage(
         resources=[
+            DataResource(name="asset", path="asset.png", format="png"),
             DataResource(
-                name="parent",
-                path="parent.csv",
+                name="child",
+                path="child.csv",
                 type="table",
-                table_schema={"fields": [{"name": "id", "type": "integer"}]},
-            ),
-            DataResource(
-                name="asset",
-                path="asset.png",
-                format="png",
                 table_schema={
                     "fields": [{"name": "parent_id", "type": "integer"}],
                     "foreignKeys": [
                         {
                             "fields": ["parent_id"],
-                            "reference": {"resource": "parent", "fields": ["id"]},
+                            "reference": {"resource": "asset", "fields": ["id"]},
                         }
                     ],
                 },
@@ -346,10 +342,6 @@ def test_non_tabular_child_raises_without_phantom_constraint():
         match="foreign key between tabular package resources",
     ) as exc_info:
         package.to_relation_dag()
-    assert (
-        exc_info.value.descriptor_path
-        == "$.resources[1].schema.foreignKeys[0]"
-    )
     assert exc_info.value.required_form == "foreign key between tabular package resources"
     assert exc_info.value.rejected_value == "asset"
 

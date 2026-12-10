@@ -8,6 +8,8 @@ from mountainash.relations.dag.errors import (
     MissingResourceSchema,
     UnsupportedResourceFormat,
     UnknownRelationRef,
+    OverrideTargetNotTabular,
+    UnknownOverrideTarget,
 )
 
 
@@ -22,7 +24,8 @@ def test_dag_base_reexported_from_subsystem():
 
 
 def test_all_dag_errors_under_dagerror():
-    for cls in (RelationDAGRequired, MissingResourceSchema, UnsupportedResourceFormat, UnknownRelationRef):
+    for cls in (RelationDAGRequired, MissingResourceSchema, UnsupportedResourceFormat, UnknownRelationRef,
+                OverrideTargetNotTabular, UnknownOverrideTarget):
         assert issubclass(cls, DAGError)
         assert issubclass(cls, MountainashError)
 
@@ -33,6 +36,8 @@ def test_builtin_compat_preserved():
     assert issubclass(MissingResourceSchema, ValueError)
     assert issubclass(UnsupportedResourceFormat, ValueError)
     assert issubclass(UnknownRelationRef, KeyError)
+    assert issubclass(OverrideTargetNotTabular, ValueError)
+    assert issubclass(UnknownOverrideTarget, KeyError)
 
 
 def test_missing_files_dependency_bases():

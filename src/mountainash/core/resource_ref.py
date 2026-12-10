@@ -27,11 +27,14 @@ class ResourceRef:
 
     @property
     def is_tabular(self) -> bool:
-        if self.resource.type == "table":
+        resource = self.resource
+        if resource.type == "table":
             return True
-        if self.resource.format and self.resource.format.lower() in _TABULAR_FORMATS:
+        if resource.format and resource.format.lower() in _TABULAR_FORMATS:
             return True
-        if self.resource.data is not None and self.resource.format == "json":
+        # A declared schema or dialect implies tabular. Derived at read time;
+        # the stored descriptor is never rewritten.
+        if resource.table_schema is not None or resource.dialect is not None:
             return True
         return False
 

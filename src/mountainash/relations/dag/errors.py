@@ -51,6 +51,22 @@ class UnknownRelationRef(DAGError, KeyError):
     __str__ = Exception.__str__
 
 
+class OverrideTargetNotTabular(DAGError, ValueError):
+    """Raised by ``DataPackage.to_relation_dag(overrides=...)`` when an override
+    names a package resource that is not tabular (an asset)."""
+
+
+class UnknownOverrideTarget(DAGError, KeyError):
+    """Raised by ``DataPackage.to_relation_dag(overrides=...)`` when an override
+    names no resource in the package (typically a typo).
+
+    The ``KeyError`` mixin follows ``UnknownRelationRef``: an unknown name is a
+    missing-key failure. ``__str__`` renders the sentence unquoted.
+    """
+
+    __str__ = Exception.__str__
+
+
 class ResourceSchemaCastError(DAGError, ValueError):
     """Raised when applying a resource's declared schema dtypes to its inline
     data fails at read time.

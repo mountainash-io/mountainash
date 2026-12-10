@@ -14,6 +14,7 @@ def test_facade_reexports_are_same_objects():
     from mountainash.conform.errors import ConformError, MissingFieldsError
     from mountainash.relations.dag.errors import (
         DAGError, RelationDAGRequired, MissingResourceSchema, UnsupportedResourceFormat,
+        OverrideTargetNotTabular, UnknownOverrideTarget,
     )
     from mountainash.core.dtypes.errors import DtypeError, UnknownDtypeError, DtypeMappingError
     from mountainash.core.types import BackendCapabilityError
@@ -30,6 +31,8 @@ def test_facade_reexports_are_same_objects():
         "RelationDAGRequired": RelationDAGRequired,
         "MissingResourceSchema": MissingResourceSchema,
         "UnsupportedResourceFormat": UnsupportedResourceFormat,
+        "OverrideTargetNotTabular": OverrideTargetNotTabular,
+        "UnknownOverrideTarget": UnknownOverrideTarget,
         "DtypeError": DtypeError,
         "UnknownDtypeError": UnknownDtypeError,
         "DtypeMappingError": DtypeMappingError,

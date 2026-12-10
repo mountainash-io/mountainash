@@ -97,3 +97,51 @@ def test_non_tabular_resource_becomes_asset(tmp_path):
     dag = pkg.to_relation_dag()
     assert "logo" in dag.assets
     assert "logo" not in dag.relations
+
+
+def _schema_pkg(*names):
+    return DataPackage.from_descriptor({"resources": [
+        {"name": n, "data": [{"a": 1}], "schema": {"fields": [{"name": "a", "type": "integer"}]}}
+        for n in names]})
+
+
+def test_package_dag_classifies_schema_resource_as_relation():
+    pkg = _schema_pkg("r")
+    dag = pkg.to_relation_dag()
+    assert list(dag.relations) == ["r"] and not dag.assets
+    stored = pkg.resources[0]
+    assert stored.type is None and stored.format is None   # classification is derived, never written back
+
+
+def test_override_on_asset_raises():
+    from mountainash.relations.dag.errors import OverrideTargetNotTabular
+
+    pkg = DataPackage.from_descriptor({"resources": [{"name": "logo", "path": "logo.png", "format": "png"}]})
+    with pytest.raises(OverrideTargetNotTabular, match="logo"):
+        pkg.to_relation_dag(overrides={"logo": pl.DataFrame({"a": [1]})})
+
+
+def test_override_typo_raises_listing_valid_names():
+    from mountainash.relations.dag.errors import DAGError, UnknownOverrideTarget
+
+    pkg = _schema_pkg("orders")
+    with pytest.raises(UnknownOverrideTarget) as exc:
+        pkg.to_relation_dag(overrides={"ordres": pl.DataFrame({"a": [1]})})
+    assert "ordres" in str(exc.value) and "orders" in str(exc.value)
+    assert isinstance(exc.value, (DAGError, KeyError))
+
+
+def test_mixed_valid_and_invalid_override_keys_raise_before_any_is_applied():
+    from mountainash.relations.dag.errors import UnknownOverrideTarget
+
+    pkg = _schema_pkg("orders", "customers")
+    calls = []
+
+    class Recording:                      # a frame whose use would be observable
+        def __getattr__(self, name):
+            calls.append(name)
+            raise AssertionError("override applied")
+
+    with pytest.raises(UnknownOverrideTarget):
+        pkg.to_relation_dag(overrides={"orders": Recording(), "nope": pl.DataFrame({"a": [1]})})
+    assert calls == []

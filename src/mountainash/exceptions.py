@@ -41,6 +41,8 @@ from mountainash.relations.dag.errors import (
     DAGError,
     RelationDAGRequired,
     MissingResourceSchema,
+    OverrideTargetNotTabular,
+    UnknownOverrideTarget,
     UnsupportedResourceFormat,
 )
 from mountainash.core.dtypes.errors import (
@@ -115,6 +117,8 @@ __all__ = [
     "DAGError",
     "RelationDAGRequired",
     "MissingResourceSchema",
+    "OverrideTargetNotTabular",
+    "UnknownOverrideTarget",
     "UnsupportedResourceFormat",
     "CapabilityResidueInvariantError",
     "DtypeError",
