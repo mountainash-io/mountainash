@@ -44,7 +44,12 @@ class RelationAPIProtocol(Protocol):
 
     # ── Sorting ──
 
-    def sort(self, *by: Any, descending: Union[bool, list[bool]] = False) -> Self: ...
+    def sort(
+        self,
+        *by: Any,
+        descending: Union[bool, list[bool]] = False,
+        nulls_last: Union[bool, Sequence[bool]] = False,
+    ) -> Self: ...
 
     # ── Fetch ──
 
@@ -90,7 +95,14 @@ class RelationAPIProtocol(Protocol):
     # ── Aggregation ──
 
     def group_by(self, *keys: Any) -> Any: ...
-    def unique(self, *columns: Any, subset: Optional[list[str]] = None, keep: str = "any") -> Self: ...
+    def unique(
+        self,
+        *columns: Any,
+        subset: Optional[list[str]] = None,
+        keep: str = "any",
+        maintain_order: bool = False,
+        order_by: Union[str, Sequence[str], None] = None,
+    ) -> Self: ...
 
     # ── Extensions ──
 

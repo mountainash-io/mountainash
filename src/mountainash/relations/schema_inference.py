@@ -788,8 +788,7 @@ def _aggregate_input_names(
     if isinstance(node, AggregateRelNode):
         names = names_of(node.input)
         if not node.measures:
-            # Subset DISTINCT retains non-key columns only on some backends.
-            return None if node.keys else names
+            return names  # DISTINCT preserves every input column
         return require_projection_names(
             [*node.keys, *node.measures], operation=node.operation_key, input_names=names,
         )
@@ -839,15 +838,7 @@ def _infer_aggregate_schema(
     """Resolve complete aggregate names and retain only proven key source types."""
     input_schema = infer_schema(node.input, ref_resolver, identity_resolver=identity_resolver, _drifts=_drifts, _name_resolver=_name_resolver, _name_binding=_name_binding)
     if not node.measures:
-        if not node.keys:
-            return input_schema  # Whole-row DISTINCT preserves every input field.
-        # Preserve the existing key-only schema behavior for keyed DISTINCT.
-        result = {}
-        for key in node.keys:
-            name = infer_expression_name(key)
-            if name:
-                result[name] = input_schema.get(name, SchemaTypeStatus.UNKNOWN)
-        return result
+        return input_schema  # DISTINCT (whole-row or subset) preserves every input field.
 
     input_names = _aggregate_input_names(
         node.input, identity_resolver=identity_resolver,

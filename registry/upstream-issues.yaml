@@ -2216,7 +2216,11 @@ issues:
     backlog item 282. Backlog 313 adds public adapter-refusal gates for
     Narwhals 2.27.1 with PyArrow 26.0.0 or DuckDB 1.5.6. The adapter still
     raises NotImplementedError when protection is disabled; this is not a
-    native-provider Decimal execution witness or an upstream fix.
+    native-provider Decimal execution witness or an upstream fix. Item 244:
+    Narwhals-on-PyArrow rounds float and Decimal ties half away from zero
+    (pc.round half_towards_infinity), a declared divergence pinned by strict
+    xfail; Narwhals-on-PyArrow and pandas ArrowDtype also raise ArrowInvalid
+    when x * 10**s overflows (round(1e307, 2)).
   last_verified: '2026-10-15'
 - id: NW-CAST-01
   project: narwhals

@@ -116,11 +116,8 @@ def test_declared_decimal_unary(
         assert dtype.scale == (2 if backend_name.startswith("ibis") and operation == "round" else 3)
         assert dtype.precision is None or dtype.precision >= dtype.scale + 1
     with expect_call_failure(
-        when=(backend_name == "ibis-duckdb" and operation == "round")
-        or (backend_name == "narwhals-pyarrow" and operation == "round"),
-        reason="244: DuckDB native round uses half-away-from-zero rather than half-even"
-        if backend_name == "ibis-duckdb"
-        else "NW-MATH-11: Narwhals-on-PyArrow Decimal round rounds half away from zero (no rounding mode)",
+        when=backend_name == "narwhals-pyarrow" and operation == "round",
+        reason="NW-MATH-11: Narwhals-on-PyArrow Decimal round rounds half away from zero (no rounding mode)",
         errors=(AssertionError,),
     ):
         assert out["r"].to_list() == [D(x) if x is not None else None for x in expected]
