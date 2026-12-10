@@ -20,6 +20,10 @@ from mountainash.core.capabilities.schema import (
     PolicyConsumer,
     Predicate,
 )
+from mountainash.relations.backends.capabilities.narwhals.family.substrait.relation import (
+    SORT_MIXED_NULLS_KEY,
+    SORT_MIXED_NULLS_MESSAGE,
+)
 from mountainash.relations.core.relation_system.relation_keys.enums import RKEY_SUBSTRAIT_REL
 
 _MESSAGE = (
@@ -54,6 +58,14 @@ SEGMENT = CapabilitySegment(
             key=_KEY,
             level=CapabilityLevel.UNSUPPORTED,
             message=_MESSAGE,
+            consumer=PolicyConsumer.GATE,
+            action=PolicyAction.BLOCK,
+            applicability=unbounded,
+        ),
+        CapabilityPolicyRule(
+            key=SORT_MIXED_NULLS_KEY,
+            level=CapabilityLevel.UNSUPPORTED,
+            message=SORT_MIXED_NULLS_MESSAGE,
             consumer=PolicyConsumer.GATE,
             action=PolicyAction.BLOCK,
             applicability=unbounded,

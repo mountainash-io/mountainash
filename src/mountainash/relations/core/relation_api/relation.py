@@ -73,24 +73,34 @@ def _normalize_execution_target(value: Any) -> ExecutionTarget | None:
     raise ValueError("execute_on must be None, 'left', 'right', or ExecutionTarget")
 
 
+def _broadcast_sort_flags(name: str, value: Union[bool, Sequence[bool]], count: int) -> list[bool]:
+    if isinstance(value, bool):
+        return [value] * count
+    flags = list(value)
+    if len(flags) != count:
+        raise ValueError(
+            f"Length of {name} ({len(flags)}) does not match "
+            f"number of sort columns ({count})"
+        )
+    return flags
+
+
 def _normalize_sort_fields(
     columns: tuple[Any, ...],
-    descending: Union[bool, list[bool]],
+    descending: Union[bool, Sequence[bool]],
+    nulls_last: Union[bool, Sequence[bool]] = False,
 ) -> list[SortField]:
-    """Convert column names and descending flags to SortField objects."""
+    """Convert column names and flags to SortField objects.
+
+    Null placement is decided here (default nulls first, as Polars), NOT in
+    SortField's own default, which window ``order_by`` shares.
+    """
     cols = list(columns)
-    if isinstance(descending, bool):
-        desc_list = [descending] * len(cols)
-    else:
-        desc_list = list(descending)
-        if len(desc_list) != len(cols):
-            raise ValueError(
-                f"Length of descending ({len(desc_list)}) does not match "
-                f"number of sort columns ({len(cols)})"
-            )
+    desc_list = _broadcast_sort_flags("descending", descending, len(cols))
+    nulls_list = _broadcast_sort_flags("nulls_last", nulls_last, len(cols))
     return [
-        SortField(column=c, descending=d)
-        for c, d in zip(cols, desc_list)
+        SortField(column=c, descending=d, nulls_last=n)
+        for c, d, n in zip(cols, desc_list, nulls_list)
     ]
 
 
@@ -401,9 +411,10 @@ class Relation(RelationBase):
         self,
         *by: Any,
         descending: Union[bool, list[bool]] = False,
+        nulls_last: Union[bool, Sequence[bool]] = False,
     ) -> Relation:
-        """Sort rows."""
-        sort_fields = _normalize_sort_fields(by, descending)
+        """Sort rows. Nulls come first unless ``nulls_last`` (Polars semantics)."""
+        sort_fields = _normalize_sort_fields(by, descending, nulls_last)
         return self._make(
             SortRelNode(input=self._node, sort_fields=sort_fields)
         )

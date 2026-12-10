@@ -44,7 +44,12 @@ class RelationAPIProtocol(Protocol):
 
     # ── Sorting ──
 
-    def sort(self, *by: Any, descending: Union[bool, list[bool]] = False) -> Self: ...
+    def sort(
+        self,
+        *by: Any,
+        descending: Union[bool, list[bool]] = False,
+        nulls_last: Union[bool, Sequence[bool]] = False,
+    ) -> Self: ...
 
     # ── Fetch ──
 

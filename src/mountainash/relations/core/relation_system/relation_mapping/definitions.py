@@ -125,6 +125,7 @@ SUBSTRAIT_OPERATIONS = [
         substrait_rel="SortRel",
         protocol_method=SubstraitSortRelationSystemProtocol.sort,
         args=(_IN, ArgBinding("sort_fields", ArgKind.LITERAL)),
+        gate_params=("mixed_nulls_last",),
     ),
     RelationOperationDef(
         operation_key=RS.FETCH,
