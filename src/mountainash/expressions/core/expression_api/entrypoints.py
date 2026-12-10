@@ -24,7 +24,7 @@ from ..expression_nodes import (
 from ..expression_system.function_keys.enums import (
     FKEY_SUBSTRAIT_SCALAR_COMPARISON,
     FKEY_SUBSTRAIT_SCALAR_BOOLEAN,
-    FKEY_SUBSTRAIT_SCALAR_ARITHMETIC,
+    FKEY_MOUNTAINASH_SCALAR_ARITHMETIC,
     FKEY_MOUNTAINASH_SCALAR_LIST,
 )
 from .api_builders.substrait.api_bldr_conditional import SubstraitWhenAPIBuilder
@@ -309,21 +309,41 @@ def len() -> BaseExpressionAPI:
     return count_records()
 
 
-def sum_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
-    """Element-wise sum across expressions. Polars-compatible horizontal sum."""
+def sum_horizontal(
+    *exprs: Union[BaseExpressionAPI, ExpressionNode, Any],
+    ignore_nulls: bool = True,
+) -> BaseExpressionAPI:
+    """Row-wise sum across expressions. Polars-compatible ``sum_horizontal``.
+
+    Args:
+        *exprs: Two or more expressions or values (arguments).
+        ignore_nulls: Option (literal bool). ``True`` (default) skips nulls, so a row of
+            only nulls sums to 0; ``False`` makes any null operand null the row.
+
+    Returns:
+        BooleanExpressionAPI (the full builder: supports ``.alias()`` and namespaces).
+
+    Raises:
+        ValueError: If fewer than 2 arguments are provided.
+        TypeError: If ``ignore_nulls`` is not a ``bool``.
+    """
     if _builtin_len(exprs) < 2:
         raise ValueError("sum_horizontal requires at least 2 arguments")
-    from ..expression_api import BaseExpressionAPI as _BaseAPI
+    if not isinstance(ignore_nulls, bool):
+        raise TypeError(
+            f"sum_horizontal(ignore_nulls=...) requires a literal bool, got {type(ignore_nulls).__name__}. "
+            "Options must be raw Python values (see principle: arguments-vs-options.md)."
+        )
+
+    from ..expression_api import BooleanExpressionAPI
 
     operands = [_to_substrait_node(e) for e in exprs]
-    # Left-fold into nested binary ADD nodes
-    result = operands[0]
-    for operand in operands[1:]:
-        result = ScalarFunctionNode(
-            function_key=FKEY_SUBSTRAIT_SCALAR_ARITHMETIC.ADD,
-            arguments=[result, operand],
-        )
-    return _BaseAPI(result)
+    node = ScalarFunctionNode(
+        function_key=FKEY_MOUNTAINASH_SCALAR_ARITHMETIC.SUM_HORIZONTAL,
+        arguments=operands,
+        options={"ignore_nulls": ignore_nulls},
+    )
+    return BooleanExpressionAPI(node)
 
 
 # ============================================================================

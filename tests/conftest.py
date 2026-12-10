@@ -521,6 +521,28 @@ def declared_decimal_frame(backend_name):
         connection.disconnect()
 
 
+@pytest.fixture
+def typed_frame(backend_name):
+    """Build a native frame from an Arrow table so the declared Arrow type is the source type.
+
+    Ibis connections are disconnected on teardown (mirrors ``declared_decimal_frame``).
+    """
+    from fixtures.backend_registry import MATRIX_BACKENDS
+
+    spec = MATRIX_BACKENDS[backend_name]
+    connections = []
+
+    def create(table):
+        native = spec.build_typed(table, "typed_frame")
+        if spec.family == "ibis":
+            connections.append(native.get_backend())
+        return native
+
+    yield create
+    for connection in connections:
+        connection.disconnect()
+
+
 # =============================================================================
 # Cleanup Fixtures
 # =============================================================================

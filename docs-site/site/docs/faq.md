@@ -34,6 +34,7 @@ Names, parameters and chaining follow Polars. mountainash covers a subset of Pol
 
 - `with_columns` takes positional expressions only; name a column with `.alias()`.
 - `ma.when(...).then("A")` produces the string `"A"`, not the column `A`.
+- `remove()` drops rows where the predicate is null.
 - `ma.sum_horizontal()` does not skip nulls.
 - `sort` has no `nulls_last` parameter; the backend decides null placement.
 

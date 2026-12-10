@@ -133,6 +133,21 @@ class _CallOperandResolver:
             return argument.value
         return self.native(index)
 
+    def resolved_type(self, index: int) -> Any:
+        """Resolve one operand's metadata in the active input scope.
+
+        Metadata only (item 67): the scope-bound ``TypeContext`` reads native schema /
+        expression types, never rows. Raises ``BackendCapabilityError`` when no input
+        scope is bound, when the operand has no metadata-only resolution, or when the
+        argument is not an AST node.
+        """
+        argument = self._arguments[index]
+        if not isinstance(argument, ExpressionNode):
+            raise self._visitor.type_context._unresolved(
+                self._function_key, f"operand {index} is a native value with no AST metadata"
+            )
+        return self._visitor.type_context.resolve_native(argument)
+
     def raw_literal(self, index: int, message: str) -> Any:
         """Require a raw literal for a backend intrinsic scalar parameter."""
         argument = self._arguments[index]

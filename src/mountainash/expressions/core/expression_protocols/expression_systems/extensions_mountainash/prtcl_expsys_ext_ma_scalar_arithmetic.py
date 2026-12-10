@@ -5,6 +5,7 @@ URI: file://extensions/functions_arithmetic.yaml
 
 Extensions beyond Substrait standard:
 - floor_divide: Floor division (Python's //)
+- sum_horizontal: Row-wise sum across operands (Polars semantics)
 """
 
 from __future__ import annotations
@@ -39,6 +40,23 @@ class MountainAshScalarArithmeticExpressionSystemProtocol(Protocol[ExpressionT])
 
         Returns:
             Floor of x / y.
+        """
+        ...
+
+    def sum_horizontal(
+        self,
+        *operands: ExpressionT,
+        ignore_nulls: bool = True,
+    ) -> ExpressionT:
+        """Row-wise sum across operands (Polars ``sum_horizontal`` semantics).
+
+        Args:
+            *operands: Two or more expressions (arguments, visited by the compiler).
+            ignore_nulls: Option (raw bool). When True nulls count as zero, so a row of
+                only nulls sums to 0; when False any null operand makes the row null.
+
+        Substrait has no horizontal (row-wise) sum — its ``sum`` aggregates across rows
+        — hence a Mountainash extension key.
         """
         ...
 
