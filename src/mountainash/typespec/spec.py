@@ -519,7 +519,8 @@ class TableSchema:
 
         Args:
             columns: Dict mapping column names to type strings (e.g. "integer", "string")
-            **metadata: Additional metadata (title, description, primary_key)
+            **metadata: Any TableSchema keyword (title, description, primary_key,
+                foreign_keys, missing_values, fields_match, unique_keys, ...)
 
         Example:
             >>> schema = TableSchema.from_simple_dict({"id": "integer", "name": "string"})
@@ -529,9 +530,7 @@ class TableSchema:
                 name: FieldDefinition(type=parse_universal(type_str))
                 for name, type_str in columns.items()
             },
-            title=metadata.get("title"),
-            description=metadata.get("description"),
-            primary_key=metadata.get("primary_key"),
+            **metadata,
         )
 
     @classmethod

@@ -555,3 +555,36 @@ def test_parameterized_field_derives_semantic_type_without_losing_detail():
     unknown = FieldDefinition(type=UniversalType.INTEGER, dtype=SchemaTypeStatus.UNKNOWN)
     assert unknown.type is UniversalType.INTEGER
     assert unknown.dtype is SchemaTypeStatus.UNKNOWN
+
+
+class TestTableSchemaForwarding:
+    def test_fields_match_forwarded(self):
+        import mountainash as ma
+
+        assert ma.table_schema({"a": "integer"}, fields_match="open").fields_match == "open"
+
+    def test_default_fields_match_stays_exact(self):
+        import mountainash as ma
+
+        assert ma.table_schema({"a": "integer"}).fields_match == "exact"
+
+    def test_all_metadata_forwarded(self):
+        import mountainash as ma
+
+        schema = ma.table_schema(
+            {"id": "integer", "name": "string"},
+            title="T", description="D", primary_key=["id"],
+            missing_values=["", "NA"], unique_keys=[["name"]],
+        )
+        assert (schema.title, schema.description) == ("T", "D")
+        assert list(schema.primary_key) == ["id"]
+        assert list(schema.missing_values) == ["", "NA"]
+        assert schema.unique_keys is not None and [list(u) for u in schema.unique_keys] == [["name"]]
+
+    def test_unknown_kwarg_raises_like_constructor(self):
+        import mountainash as ma
+
+        with pytest.raises(TypeError):
+            ma.table_schema({"a": "integer"}, fields_mach="open")
+        with pytest.raises(TypeError):
+            TableSchema(fields={}, fields_mach="open")

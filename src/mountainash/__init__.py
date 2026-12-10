@@ -79,7 +79,11 @@ __getattr__, _lazy_dir, _LAZY_EXPORTS = lazy_loader.attach(
 
 
 def table_schema(columns: dict[str, str], **metadata) -> TableSchema:
-    """Create a TableSchema from a simple {name: type_string} dict."""
+    """Create a TableSchema from a simple {name: type_string} dict.
+
+    ``**metadata`` is any ``TableSchema`` keyword (``fields_match``,
+    ``missing_values``, ``unique_keys``, ``foreign_keys``, ``primary_key``, ...).
+    """
     return TableSchema.from_simple_dict(columns, **metadata)
 
 
