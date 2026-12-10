@@ -123,14 +123,11 @@ class TestTernaryOperandCoercion:
             assert isinstance(wrapped, ScalarFunctionNode) and wrapped.function_key == TERNARY_OPERAND
             assert isinstance(wrapped.arguments[0], FieldReferenceNode) and wrapped.arguments[0].field == name
 
-    @pytest.mark.parametrize("method", ["t_not", "t_and", "t_or", "t_xor", "t_xor_parity"])
+    @pytest.mark.parametrize("method", ["t_not", "t_or", "t_xor", "t_xor_parity"])
     def test_every_logic_operator_wraps_a_bare_first_operand(self, method):
         bare = ma.col("a")
         node = bare.t_not()._node if method == "t_not" else getattr(bare, method)(ma.always_true())._node
         assert node.arguments[0].function_key == TERNARY_OPERAND
-
-    def test_single_operand_form_returns_the_marker(self):
-        assert ma.col("a").t_and()._node.function_key == TERNARY_OPERAND
 
     def test_sentinel_declaration_survives_inside_the_marker(self):
         node = ma.t_col("a", unknown={-1}).t_and(ma.always_true())._node

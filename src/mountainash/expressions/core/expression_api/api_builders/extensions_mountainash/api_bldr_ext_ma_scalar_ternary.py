@@ -116,6 +116,22 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
             )
         return node
 
+    def _singleton_operand(self) -> "ExpressionNode":
+        """The operand of a zero-extra-operand logic call (``x.t_and()``).
+
+        A Boolean literal converted to ``1``/``-1`` would leave a bare integer literal, which is not
+        a ternary operation and so escapes booleanization. Keep it a ``to_ternary`` node over the
+        original literal instead.
+        """
+        original = self._to_substrait_node(self._node)
+        node = self._ternary_operand(original)
+        if isinstance(original, LiteralNode) and isinstance(node, LiteralNode) and node is not original:
+            return ScalarFunctionNode(
+                function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.TO_TERNARY,
+                arguments=[original],
+            )
+        return node
+
     # ========================================
     # Sentinel Value Extraction
     # ========================================
@@ -277,7 +293,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         F ∧ F = F
         """
         if not others:
-            return self._build(self._ternary_operand(self._node))
+            return self._build(self._singleton_operand())
 
         # _ternary_operand() coerces boolean results and Boolean literals
         operands = [self._ternary_operand(self._node)] + [
@@ -305,7 +321,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         F ∨ F = F
         """
         if not others:
-            return self._build(self._ternary_operand(self._node))
+            return self._build(self._singleton_operand())
 
         # _ternary_operand() coerces boolean results and Boolean literals
         operands = [self._ternary_operand(self._node)] + [
@@ -343,7 +359,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         Automatically coerces boolean expressions to ternary via to_ternary().
         """
         if not others:
-            return self._build(self._ternary_operand(self._node))
+            return self._build(self._singleton_operand())
 
         # _ternary_operand() coerces boolean results and Boolean literals
         operands = [self._ternary_operand(self._node)] + [
@@ -367,7 +383,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         Automatically coerces boolean expressions to ternary via to_ternary().
         """
         if not others:
-            return self._build(self._ternary_operand(self._node))
+            return self._build(self._singleton_operand())
 
         # _ternary_operand() coerces boolean results and Boolean literals
         operands = [self._ternary_operand(self._node)] + [
