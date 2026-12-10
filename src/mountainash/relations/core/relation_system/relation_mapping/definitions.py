@@ -117,7 +117,7 @@ SUBSTRAIT_OPERATIONS = [
         node_type=FilterRelNode,
         substrait_rel="FilterRel",
         protocol_method=SubstraitFilterRelationSystemProtocol.filter,
-        args=(_IN, ArgBinding("predicate", ArgKind.EXPRESSION)),
+        args=(_IN, ArgBinding("predicate", ArgKind.EXPRESSION, booleanize=True)),
     ),
     RelationOperationDef(
         operation_key=RS.SORT,

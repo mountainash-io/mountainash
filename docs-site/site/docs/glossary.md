@@ -98,7 +98,7 @@ See [Booleanization](chapters/06-ternary-logic/index.md#booleanization).
 
 ### Booleanizer
 
-A rule that maps a ternary result (1, 0, -1) to a boolean. Six are built in, such as `t_is_true` (the default) and `t_maybe_true`. `compile()` applies one to ternary expressions automatically. Relation methods take ternary values as they are, so a filter needs an explicit booleanizer.
+A rule that maps a ternary result (1, 0, -1) to a boolean. Six are built in, such as `t_is_true` (the default) and `t_maybe_true`. `compile()` applies one to ternary expressions automatically. Relation `filter` and `remove` apply the default to a ternary predicate; projections keep the raw integers.
 
 See [Booleanization](chapters/06-ternary-logic/index.md#booleanization).
 

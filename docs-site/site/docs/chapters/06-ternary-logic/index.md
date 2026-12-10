@@ -133,7 +133,7 @@ shape: (4, 7)
 ## Booleanization
 
 <!-- concept:354 -->
-Filters and most downstream code expect booleans in place of -1/0/1. A booleanizer maps a ternary result to `true` or `false`. `expr.compile(df)` applies one automatically to a ternary expression, using `"t_is_true"` by default: only definite TRUE becomes `true`. Pass `booleanizer=` to choose another, a callable that takes and returns an expression for a custom rule, or `None` to keep the raw integers. An expression that already ends in a booleanizer compiles as it is.
+Filters and most downstream code expect booleans in place of -1/0/1. A booleanizer maps a ternary result to `true` or `false`. `expr.compile(df)` applies one automatically to a ternary expression, using `"t_is_true"` by default: only definite TRUE becomes `true`. Pass `booleanizer=` to choose another, a callable that takes and returns an expression for a custom rule, or `None` to keep the raw integers. An expression that already ends in a booleanizer compiles as it is. Relation `filter` and `remove` apply the default booleanizer to a ternary predicate; `select`/`with_columns`/aggregates keep the raw integers.
 
 ```python
 passed = score.t_ge(70)
@@ -159,21 +159,25 @@ shape: (4, 4)
 └─────┴─────────┴────────────┴────────────┘
 ```
 
-!!! warning "Relations do not booleanize ternary results"
-    `expr.compile(df)` is the one place that booleanizes automatically. Relation methods compile their expressions as they are, so a ternary expression passed straight to `relation.filter(...)` reaches the engine as an integer column, which the engine rejects. In `with_columns` and `select` the result stays as raw -1/0/1. In relation code, call a booleanizer method explicitly.
+!!! note "Relations booleanize predicates, not projections"
+    `relation.filter(passed)` keeps only the TRUE rows (the `t_is_true` default), and `relation.remove(passed)` drops only the TRUE rows. `select`, `with_columns` and aggregates keep the raw -1/0/1; an explicit `.t_is_true()` or another booleanizer turns a projection into a Boolean. A terminal booleanizer you write yourself is never re-wrapped.
 
 ```python
-try:
-    ma.relation(scores).filter(passed).to_polars()
-except Exception as exc:
-    print(type(exc).__name__, exc)
+print(ma.relation(scores).filter(passed).to_polars())
 ```
 
 ```text
-ComputeError filter predicate must be of type `Boolean`, got `i32`
+shape: (1, 2)
+┌───────┬────────┐
+│ score ┆ status │
+│ ---   ┆ ---    │
+│ i64   ┆ str    │
+╞═══════╪════════╡
+│ 80    ┆ active │
+└───────┴────────┘
 ```
 
-The working pattern names the policy in the plan:
+A terminal booleanizer names another policy in the plan:
 
 ```python
 print(ma.relation(scores).filter(passed.t_maybe_true()).to_polars())

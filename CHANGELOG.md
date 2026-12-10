@@ -5,6 +5,9 @@
 ### Breaking
 - `ma.t_col(name, unknown={...})` sentinels are additive: a null is always UNKNOWN. A set that omitted `None` used to turn a null into FALSE (and, on pandas, `t_ne` into TRUE); it now gives UNKNOWN on every operation and backend. Callers who relied on null → FALSE must `fill_null` first. `{None}` and `set()` are accepted and equal the default (backlog 396).
 
+### Fixed
+- `Relation.filter(ternary_expr)` and `remove(...)` booleanize a non-terminal ternary predicate with `t_is_true` on every backend (Polars and Ibis raised, pandas raised `KeyError`, Narwhals-Polars silently kept UNKNOWN/FALSE rows); a terminal booleanizer such as `t_maybe_true()` is never re-wrapped. `select`, `with_columns` and aggregates keep raw -1/0/1 (backlog 423).
+
 ## Unreleased — 2026-12-10 (GeoJSON residuals, backlog 404)
 
 ### Fixed

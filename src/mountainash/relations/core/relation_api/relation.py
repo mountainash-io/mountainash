@@ -320,7 +320,12 @@ class Relation(RelationBase):
     # --- Filtering ---
 
     def filter(self, *predicates: Any) -> Relation:
-        """Filter rows.  Multiple predicates produce chained FilterRelNodes."""
+        """Filter rows.  Multiple predicates produce chained FilterRelNodes.
+
+        A non-terminal ternary predicate (``t_gt``, ``t_and``, ...) is booleanized
+        with ``t_is_true``: only TRUE rows pass. Write a terminal booleanizer
+        (``t_maybe_true()`` ...) to choose another policy.
+        """
         result = self
         for pred in predicates:
             result = result._make(
@@ -740,6 +745,7 @@ class Relation(RelationBase):
 
         Rows whose predicate is NULL are kept: ``filter`` keeps only TRUE rows and
         ``remove`` drops only TRUE rows, so together they partition the relation.
+        A ternary predicate drops only its TRUE rows.
         """
         return self.filter(predicate.not_().or_(predicate.is_null()))
 

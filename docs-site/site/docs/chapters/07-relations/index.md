@@ -278,7 +278,7 @@ print(base.filter(ma.col("amount") > 20, ma.col("customer_id") == 20).to_dicts()
 [{'order_id': 2, 'customer_id': 20, 'amount': 40.0}]
 ```
 
-Booleanize a ternary expression before using it as a filter, for example `ma.t_col("amount").t_gt(20).t_is_true()`, because relations pass ternary results through as integers; see [Booleanization](../06-ternary-logic/index.md#booleanization).
+A ternary predicate (`ma.t_col("amount").t_gt(20)`) keeps only the rows where it is TRUE; write `.t_maybe_true()` to keep unknowns as well. Projections keep raw -1/0/1; see [Booleanization](../06-ternary-logic/index.md#booleanization).
 
 `remove(predicate)` is the complement of `filter`: it drops the rows where the predicate is true and keeps the rest, including rows where the predicate is null, as Polars `remove` does. `filter` and `remove` with the same predicate therefore split the relation between them. Order 5 has a null amount, so it survives:
 

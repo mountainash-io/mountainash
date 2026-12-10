@@ -197,3 +197,11 @@ def test_gate_params_accept_read_only_properties_but_reject_methods():
 
     with pytest.raises(ValueError, match="gate_param"):
         _validate_def(definition(WithMethod, "callable_gate"))
+
+
+def test_booleanize_flag_is_only_valid_on_an_expression_binding():
+    ArgBinding("predicate", ArgKind.EXPRESSION, booleanize=True)
+    with pytest.raises(ValueError, match="booleanize"):
+        ArgBinding("input", ArgKind.INPUT, booleanize=True)
+    with pytest.raises(ValueError, match="booleanize"):
+        ArgBinding("rename_mapping", ArgKind.LITERAL, booleanize=True)
