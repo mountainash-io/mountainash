@@ -680,7 +680,7 @@ def test_lexical_array_geopoint_has_public_refusal(backend_name: str) -> None:
 
 
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_geojson_is_polars_only(backend_name: str) -> None:
+def test_geojson_parse_is_polars_only(backend_name: str) -> None:
     expr = ma.col("geometry").geo.parse_geojson(
         format="default",
         field_name="geometry",
@@ -697,8 +697,9 @@ def test_geojson_is_polars_only(backend_name: str) -> None:
             frame, compiled, "geometry", backend_name
         ) == ['{"type":"Point","coordinates":[1,2]}', None]
         return
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(BackendCapabilityError) as error:
         visitor()
+    assert error.value.function_key is FK_GEO.PARSE_GEOJSON
 
 
 @pytest.mark.parametrize("backend_name", ["narwhals-polars", "narwhals-pandas", "ibis-duckdb", ])
@@ -952,8 +953,9 @@ def test_geojson_parse_exceptional_documents_one_per_test(
     )
     visitor = lambda: _compile_for(backend_name, expr)
     if backend_name not in {"polars", "polars-lazy"}:
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(BackendCapabilityError) as error:
             visitor()
+        assert error.value.function_key is FK_GEO.PARSE_GEOJSON
         return
 
     if valid:
@@ -997,8 +999,9 @@ def test_geojson_serialization_matrix_and_topojson_refusals(
     )
     visitor = lambda: _compile_for(backend_name, expr)
     if backend_name not in {"polars", "polars-lazy"}:
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(BackendCapabilityError) as error:
             visitor()
+        assert error.value.function_key is FK_GEO.SERIALIZE_GEOJSON
         return
 
     compiled = visitor()

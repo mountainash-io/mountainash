@@ -127,3 +127,39 @@ class TestCompiledDatacontract:
 
         assert summaries["area_type_format"]["status"] == "passed"
         assert summaries["area_geojson"]["status"] == "passed"
+
+
+STRUCT_ROWS = [{"type": "Point", "coordinates": [1.0, 2.0]}, None]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_struct_source_serializes_on_polars_and_is_a_declared_refusal_elsewhere(
+    backend_name, backend_factory
+):
+    """Struct-typed GEOJSON sources are serialized to JSON text on Polars only.
+
+    Every other backend refuses through the declared GATE/BLOCK capability on
+    ``serialize_geojson`` (public information, no backend-raised error).
+    """
+    schema = ma.TableSchema(
+        fields={"area": ma.FieldDefinition(type=UniversalType.GEOJSON)}
+    )
+    if backend_name in ("pandas", "narwhals-pandas"):
+        pytest.skip("pandas object columns carry no struct shape evidence")
+    try:
+        frame = backend_factory.create({"area": STRUCT_ROWS}, backend_name)
+    except Exception as exc:  # backend cannot even hold a struct column
+        pytest.skip(f"{backend_name} cannot build a struct column: {exc}")
+    run = lambda: ValidationRunner().validate_relation(
+        ma.relation(frame), plan=compile_datacontract(schema)
+    )
+    if backend_name in ("polars", "polars-lazy"):
+        summaries = {r["check_id"]: r for r in run().check_summaries.to_dicts()}
+        assert summaries["area_type_format"]["status"] == "passed"
+        assert summaries["area_geojson"]["status"] == "passed"
+        return
+    result = run()
+    errors = {r["check_id"]: r["error"] for r in result.check_summaries.to_dicts()}
+    assert errors["area_type_format"] is not None
+    assert errors["area_type_format"].startswith("BackendCapabilityError:"), errors

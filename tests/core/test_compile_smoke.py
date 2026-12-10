@@ -173,16 +173,6 @@ _NATIVE_SMOKE_WITNESSES: dict[tuple[str, str], NativeSmokeWitness] = {
     ("SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST", "pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: cume_dist() is not supported by the Narwhals backend. Since 2026-05-20."),
     ("SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: cume_dist() is not supported by the Narwhals backend. Since 2026-05-20."),
     ("SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: cume_dist() is not supported by the Narwhals backend. Since 2026-05-20."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON", "pandas"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete parser call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete parser call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete parser call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON", "ibis-duckdb"): NativeSmokeWitness(NotImplementedError, "Ibis GeoJSON compiler is unavailable for this concrete parser call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON", "ibis-sqlite"): NativeSmokeWitness(NotImplementedError, "Ibis GeoJSON compiler is unavailable for this concrete parser call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON", "pandas"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete serializer call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete serializer call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete serializer call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON", "ibis-duckdb"): NativeSmokeWitness(NotImplementedError, "Ibis GeoJSON compiler is unavailable for this concrete serializer call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON", "ibis-sqlite"): NativeSmokeWitness(NotImplementedError, "Ibis GeoJSON compiler is unavailable for this concrete serializer call."),
 }
 
 # The public canonical calls match their registered protocols, but concrete
@@ -220,6 +210,12 @@ _intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_VALUE", "DECIMAL_CAST", _NARWHALS_C
                     "Narwhals has no round mode or non-strict cast: NW-MATH-11, NW-CAST-01.")
 _intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_VALUE", "DECIMAL_CAST", ("ibis-sqlite",),
                     "SQLite has no fixed-precision decimal type.")
+
+# GeoJSON parse/serialize are declared GATE/BLOCK refusals outside Polars (item 404): Narwhals has
+# no JSON text validation or struct-to-JSON operation, the Ibis adapter does not implement them.
+_intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL", "PARSE_GEOJSON SERIALIZE_GEOJSON",
+                    (*_NARWHALS_CASES, *_IBIS_CASES),
+                    "GeoJSON parse and serialize are declared capability refusals outside Polars.")
 
 _intrinsic_refusals("FKEY_SUBSTRAIT_SCALAR_AGGREGATE", "PRODUCT",
                     (*_NARWHALS_CASES, *_IBIS_CASES),
