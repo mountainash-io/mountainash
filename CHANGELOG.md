@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — 2026-12-11 (Decimal round at high scale, #484 follow-up)
+
+### Fixed
+- `round(s, mode=...)` on a Decimal no longer fails or returns a wrong value near the type's limits. Ibis-DuckDB raised `ConversionException`/`OutOfRangeException` for `Decimal(37, 37)` at `s=-1` (the quantum did not fit the comparison type), for `Decimal(38, 37)` `5` at `s=-1` (doubling the remainder overflowed) and for a carry into the saturated source type (`Decimal(38, 38)` `0.5` at `s=0`, `Decimal(38, 37)` `9.5` and `Decimal(38, 38)` `0.95` truncated). Direct Polars overflowed on the same truncations and on the remainder doubling. Ibis-SQLite returned `5` for `5` and `1` for `0.5` (half-to-even) because parity came from the text `"5.0"`/`"1.0"`.
+- Ibis-DuckDB and Polars decide ties from the integer part and an exact remainder, never from a value above `|x|`; the Ibis result of a negative-digit round is `Decimal(min(38, p + 1), 0)` so a carry into a new digit is kept. Ibis-SQLite rounds a decimal column (REAL there) with the float arithmetic and returns the same result types.
+
+### Known divergences recorded (strict, in `test_decimal_round_sweep`)
+- Polars keeps the operand's scale, so a rounded value needing more than `38 - scale` integer digits raises `ComputeError`/`InvalidOperationError` (Narwhals-Polars: same). Ibis-DuckDB raises when a negative-digit result exceeds 38 digits. Ibis-SQLite holds about 16 digits: past 2**52 units of the kept digit `to_zero` returns the value rounded to the result scale.
+- pyarrow routes (pandas, Narwhals-pandas, Narwhals-PyArrow) keep the input precision: a carry that does not fit raises `ArrowInvalid` (or is wrong), `Decimal(p, p)` refuses `s=0`; Narwhals-PyArrow ties stay half away (NW-MATH-11); Narwhals routes refuse `half_away_from_zero`/`to_zero`.
+
 ## Unreleased — 2026-12-10 (conform conversions, backlog 432, 350)
 
 ### Breaking

@@ -70,8 +70,8 @@ class SubstraitPolarsScalarRoundingExpressionSystem(PolarsBaseExpressionSystem, 
 def _to_zero_positive(x, s: int):
     """Truncate to ``s`` places by operand dtype (schema-time dispatch, no data inspection).
 
-    Integers are returned unchanged. Decimals: native ``round`` (exact, no scaling) then step
-    back by one unit when it rounded away. Floats: product form, guarded at |x*10**s| >= 2**52.
+    Integers are returned unchanged. Decimals: exact integer-part / fraction split
+    (:func:`_decimal_truncate`). Floats: product form, guarded at |x*10**s| >= 2**52.
     Non-matching operands are replaced by zero before arithmetic and each branch is cast to the
     operand dtype, so no branch can overflow or change the result type.
     """
@@ -89,36 +89,84 @@ def _to_zero_positive(x, s: int):
         .otherwise(pl.when(y >= 0).then(y.floor()).otherwise(y.ceil()) / divisor)
         .cast(dt)
     )
-    xd = pl.when(is_dec).then(x).otherwise(pl.lit(D(0)))
-    u = pl.lit(D(1).scaleb(-s))
-    ra = xd.round(s)
-    as_decimal = (
-        pl.when(ra.abs() > xd.abs())
-        .then(pl.when(xd > 0).then(ra - u).otherwise(ra + u))
-        .otherwise(ra)
-        .cast(dt)
-    )
+    as_decimal = _decimal_truncate(pl.when(is_dec).then(x).otherwise(pl.lit(D(0))), s, dt).cast(dt)
     return pl.when(is_int).then(x).when(is_dec).then(as_decimal).otherwise(as_float)
+
+
+def _decimal_truncate(xd, s: int, dt):
+    """Truncate a Decimal toward zero at ``s`` places without ever forming a value above ``|xd|``.
+
+    Native ``round`` followed by a step back overflows when the carried value does not fit the
+    operand's 38-digit type (9.5 at Decimal(38, 37) rounds to 10). Instead |x| is split exactly
+    into its integer part and a fraction f < 1; f is clamped to ``1 - 10**-s`` (the largest value
+    whose truncation is itself), cast to scale ``s`` (which rounds, ties to even) and stepped back
+    one unit when the cast rounded up. What was dropped, ``f - kept``, is cast back to the operand
+    dtype (it is below one unit and exact there) and subtracted, so no operand is ever rescaled
+    and every intermediate is at most |x|.
+    """
+    if s >= 38:  # no Decimal digit lies beyond the 38th place: nothing to drop
+        return xd
+    a = xd.abs()
+    f = a - a.cast(pl.Int128).cast(dt)
+    unit = pl.lit(D(1).scaleb(-s))
+    top = pl.lit(D("0." + "9" * s) if s else D(0))
+    clamped = pl.when(f > top).then(top).otherwise(f)
+    nearest = clamped.cast(pl.Decimal(38, s))
+    kept = nearest - pl.when(nearest > clamped).then(unit).otherwise(pl.lit(D(0)))
+    truncated = a - (f - kept).cast(dt)
+    return pl.when(xd < 0).then(-truncated).otherwise(truncated)
+
+
+def _round_negative_decimal(xd, k: int, mode: str):
+    """Round a Decimal to a multiple of 10**k in exact Int128 arithmetic on its integer part.
+
+    |x| = t + f (t the truncated integer part, f < 1). With q = 10**k, the remainder t % q decides
+    every mode: the fraction f can only break a tie (t % q == q/2) and never moves a remainder
+    across it, so no Decimal intermediate larger than |x| is formed. A result that does not fit
+    the operand's type raises on the final cast (the Polars limit: scale is kept).
+    """
+    if k > 38:  # |x| < 10**38 <= q / 10: rounds to zero in every mode
+        return xd.cast(pl.Int128) * 0
+    a = xd.abs()
+    t = a.cast(pl.Int128)
+    q = pl.lit(10**k, dtype=pl.Int128)
+    half = pl.lit(5 * 10 ** (k - 1), dtype=pl.Int128)
+    n, rem = t // q, t % q
+    one, zero = pl.lit(1, dtype=pl.Int128), pl.lit(0, dtype=pl.Int128)
+    if mode == "to_zero":
+        up = pl.lit(False)
+    elif mode == "half_away_from_zero":
+        up = rem >= half
+    else:
+        up = (rem > half) | ((rem == half) & (((a % 1) > 0) | ((n % 2) == 1)))
+    m = (n + pl.when(up).then(one).otherwise(zero)) * q
+    return pl.when(xd < 0).then(m * -1).otherwise(m)
 
 
 def _round_negative(x, k: int, mode: str):
     """Round to a multiple of 10**k, dispatched on the operand dtype (schema-time, no data).
 
-    Integers are computed exactly in Int128 (no narrow-type wrap, no ``abs(MIN)`` wrap, unsigned
-    dtypes have no unary minus) and cast back to the input dtype; a result that does not fit it
-    raises (the documented unrepresentable case). Floats and Decimals use remainder arithmetic on
-    |x|; every branch is cast to one result dtype, so no branch changes the result type.
+    Integers and Decimals are computed exactly in Int128 (no narrow-type wrap, no ``abs(MIN)`` wrap,
+    unsigned dtypes have no unary minus) and cast back to the operand dtype; a result that does not
+    fit it raises (the documented unrepresentable case). Floats use remainder arithmetic on |x|;
+    every branch is cast to one result dtype, so no branch changes the result type.
     """
     dt = pl.dtype_of(x)
     # Result dtype: the operand's own arithmetic type. Identical for ints and floats; Decimal
     # arithmetic widens to precision 38, which is what a carry into a new digit needs.
     out_dt = pl.dtype_of(x - x)
     is_int = dt.matches(pl.selectors.integer())
+    is_dec = dt.matches(pl.selectors.decimal())
     as_int = _round_negative_int(pl.when(is_int).then(x).otherwise(pl.lit(0)).cast(pl.Int128), k, mode)
-    # Integer operands are zeroed before the float/Decimal arithmetic (and its literals) can
-    # overflow or widen them; their result comes from ``as_int``.
-    as_other = _round_negative_float(pl.when(is_int).then(x * 0).otherwise(x), k, mode)
-    return pl.when(is_int).then(as_int.cast(out_dt)).otherwise(as_other.cast(out_dt))
+    as_dec = _round_negative_decimal(pl.when(is_dec).then(x).otherwise(pl.lit(D(0))), k, mode)
+    # Integer and Decimal operands are zeroed before the float arithmetic (and its literals) can
+    # overflow or widen them; their results come from ``as_int`` / ``as_dec``.
+    as_float = _round_negative_float(pl.when(is_int | is_dec).then(pl.lit(0.0)).otherwise(x), k, mode)
+    return (
+        pl.when(is_int).then(as_int.cast(out_dt))
+        .when(is_dec).then(as_dec.cast(out_dt))
+        .otherwise(as_float.cast(out_dt))
+    )
 
 
 def _round_negative_int(xi, k: int, mode: str):
@@ -140,7 +188,7 @@ def _round_negative_int(xi, k: int, mode: str):
 
 
 def _round_negative_float(x, k: int, mode: str):
-    """Floats and Decimals; ``k >= 19`` uses a float ``p``. Non-finite input is unchanged."""
+    """Floats; ``k >= 19`` uses a float ``p``. Non-finite input is unchanged."""
     p = 10**k if k < 19 else float(10**k)
     a = x.abs()
     r = a % p
