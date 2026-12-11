@@ -108,7 +108,7 @@ def test_native_frame_custom_results_follow_native_row_discard(tagging_converter
 def test_decimal_target_needs_the_declared_source_precision_when_it_differs_from_the_values():
     target = TableSchema(fields={"amount": FieldDefinition(
         rename_from="raw", type=UniversalType.NUMBER, dtype=DecimalDtype(precision=38, scale=2),
-    )}, fields_match="open")
+    )}, fields_match="open", rounding="error")
     with pytest.raises(DecimalConversionRequiredError):  # undeclared Decimal is the smallest decimal(p, s)
         PydataIngress.convert([{"raw": Decimal("1.25")}], target)
     source = TableSchema(fields={"raw": FieldDefinition(

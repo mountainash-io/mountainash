@@ -168,7 +168,11 @@ def _round_decimal(x, s, mode):
         step = ibis.ifelse(x > 0, ibis.literal(u, type=target), ibis.literal(-u, type=target))
         if mode == "to_zero":
             return _pin(ibis.ifelse(ra.abs() > x.abs(), ra - step, ra), target)
-        tie = (ra.abs() - x.abs()) == ibis.literal(u / 2)
+        # The half unit is exact decimal text (u / 2 would round in the context and an untyped Python Decimal
+        # literal can compile as DOUBLE, which makes the tie test inexact).
+        gap = ra.abs() - x.abs()
+        half = ibis.literal(format(D(5).scaleb(-(s + 1)), "f"), type="string").cast(gap.type())
+        tie = gap == half
         odd = ra.cast("string").substr(-1, 1).isin(["1", "3", "5", "7", "9"])
         return _pin(ibis.ifelse(tie & odd, ra - step, ra), target)
     k = -s

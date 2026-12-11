@@ -111,6 +111,34 @@ def _diagnostic_matches(
     return matches
 
 
+def _translate_boolean_sentinel(exc: BaseException, diagnostics: Iterable[Any]) -> Exception | None:
+    """A conform boolean parse failure carries our own sentinel; surface it as a typed, value-safe error."""
+    from mountainash.conform.errors import InvalidBooleanValueError
+    from mountainash.core.constants import INVALID_BOOLEAN_SENTINEL
+    from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_BOOLEAN
+
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    carries = False
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if INVALID_BOOLEAN_SENTINEL in str(current):
+            carries = True
+            break
+        current = current.__cause__ or current.__context__
+    if not carries:
+        return None
+    fields = tuple(
+        dict.fromkeys(
+            diagnostic.field_name for diagnostic in diagnostics
+            if diagnostic.function_key == FKEY_MOUNTAINASH_SCALAR_BOOLEAN.PARSE_TOKENS
+        )
+    )
+    if not fields:
+        return None
+    return InvalidBooleanValueError(fields)
+
+
 def _is_true_marker(result: Any, marker: str) -> bool:
     try:
         values = result[marker]
@@ -180,6 +208,9 @@ def enrich_materialization(
     except ConformError:
         raise
     except Exception as exc:
+        translated = _translate_boolean_sentinel(exc, diagnostics)
+        if translated is not None:
+            raise translated from None
         if execution_context is not None and not execution_context.policy.has_demand(
             PolicyConsumer.MATERIALIZATION_ERROR
         ):
@@ -275,6 +306,10 @@ def enrich_materialization(
     true_checks = tuple(check for check in checks if _is_true_marker(marker_result, check.marker))
     if not true_checks:
         return _drop_markers(result, (check.marker for check in checks))
+
+    for check in true_checks:
+        if check.error is not None:
+            raise check.error()
 
     matched = []
     for check in true_checks:

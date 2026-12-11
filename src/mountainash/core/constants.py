@@ -6,6 +6,15 @@ from dataclasses import dataclass
 
 DECIMAL_ROUNDING_MODES = ("half_to_even", "half_away_from_zero", "to_zero")
 
+# Conform policy for conversions that lose fractional digits (float -> integer, Decimal scale reduction):
+# a rounding mode, or "error" to fail. Field > schema-wide (TableSchema.rounding) > built-in default.
+ROUNDING_POLICY_ERROR = "error"
+CONFORM_ROUNDING_POLICIES = (*DECIMAL_ROUNDING_MODES, ROUNDING_POLICY_ERROR)
+DEFAULT_CONFORM_ROUNDING = "half_to_even"
+
+# Engine-visible sentinel that makes an invalid boolean token fail the native cast.
+INVALID_BOOLEAN_SENTINEL = "__invalid_boolean_token__"
+
 
 class CONST_BACKEND(StrEnum):
     """
@@ -583,3 +592,11 @@ class WindowBoundType(str, Enum):
     FOLLOWING = "following"
     UNBOUNDED_PRECEDING = "unbounded_preceding"
     UNBOUNDED_FOLLOWING = "unbounded_following"
+
+
+# Strict default datetime lexical contract: ISO ``T`` separator, optional fraction, optional ``Z``/offset (hours 00-14, minutes 00-59).
+STRICT_DEFAULT_DATETIME_PATTERN = (
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-](?:0[0-9]|1[0-4]):[0-5][0-9])?$"
+)
+# Engine-visible text that fails the native datetime cast for rows rejected by the strict pattern.
+INVALID_DATETIME_SENTINEL = "__invalid_datetime__"

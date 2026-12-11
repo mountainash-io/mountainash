@@ -922,7 +922,7 @@ def _builtin_function_definitions() -> tuple[ExpressionFunctionDef, ...]:
             substrait_name="parse_datetime_default",
             is_extension=True,
             protocol_method=SubstraitScalarDatetimeExpressionSystemProtocol.parse_datetime_default,
-            options=("failure_behavior",),
+            options=("failure_behavior", "time_unit"),
         ),
         ExpressionFunctionDef(
             function_key=FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_XSD_DURATION,

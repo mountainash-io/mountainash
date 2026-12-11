@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 class NarwhalsBaseRelationSystem(BaseRelationSystem):
     """Base mixin that identifies this relation system as Narwhals."""
 
+    # Narwhals has no list-element expression: nested float -> integer keeps the direct container cast.
+    CHECKS_NESTED_FLOAT_INTEGER = False
+
     BACKEND_NAME = "narwhals"
     identify_native_issue = staticmethod(_identify_native_issue)
 

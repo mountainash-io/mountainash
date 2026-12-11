@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — 2026-12-10 (conform conversions, backlog 432, 350)
+
+### Breaking
+- Conversions that lose fractional digits in `conform` (float to integer, Decimal scale reduction, including native integer declarations, nested children and dtype-only list/struct declarations) now follow a rounding policy instead of failing. The built-in default is `half_to_even`; `FieldDefinition.rounding` sets it per field and the new `TableSchema.rounding` (serialised as `x-mountainash.rounding`) sets a schema-wide default. Precedence: field, then schema, then built-in. Allowed values: `half_to_even`, `half_away_from_zero`, `to_zero`, and `"error"` (the strict form: `FractionalIntegerConversionError` for float to integer, `DecimalConversionRequiredError` for Decimal). **Breaking:** float to integer no longer truncates silently (Polars, pandas, SQLite) or half-even rounds only on DuckDB, it rounds half-to-even everywhere; Decimal scale reduction without a declared rounding no longer raises. Narwhals routes accept `half_to_even` and refuse `half_away_from_zero`/`to_zero` (narwhals#3698); Narwhals-on-PyArrow `half_to_even` ties follow NW-MATH-11. Under `"error"` a per-row check raises the typed error; it travels as a column, so a later row-dropping operation (for example a filter on the converted value) can remove a fractional row before the terminal check (a backlog item covers the redesign). Under a rounding mode no check is compiled. Bare `ma.col(...).cast("i64")` keeps engine semantics. `rounding` is valid on integer fields and round-trips through `x-mountainash.rounding`.
+- Boolean to text in `conform` is `true`/`false` on every route (pandas was `True`/`False`, Ibis-SQLite `1`/`0`); null stays null.
+- A value outside the declared true/false tokens (including an integer such as `2` declared Boolean) raises the new `InvalidBooleanValueError` instead of leaking the engine's sentinel error. Ibis-SQLite's throw-mode refusal is now a declared capability fact (`SQLite CAST leniency`); use `data_type: discard_value` there.
+- Narwhals routes: float list/array elements and struct members declared integer are NOT checked for fractional values (Narwhals has no list-element expression, now a declared information fact); on Narwhals backends nested float to integer conversion keeps the container cast, which truncates fractional values, instead of applying the rounding policy.
+
+### Fixed
+- Ibis-DuckDB bytes to text decodes UTF-8 (it returned the escaped form `\xC3\xA9`); invalid UTF-8 raises, or is null under the null policy.
+- Default-format text to datetime (`YYYY-MM-DDTHH:MM:SS[.f][Z|±HH:MM]`, offsets normalised to UTC) is native on Ibis-DuckDB and all four Narwhals routes (was a `BackendCapabilityError`); Ibis-SQLite remains a declared refusal. Narwhals has no null-on-failure parse, so the null policy stays refused there.
+- Polars default datetime parse keeps nanoseconds on a declared nanosecond field (backlog 350); other fields keep microseconds.
+
+### Known divergences recorded (pre-existing, strict-xfail pinned in the conversion matrix)
+- Text to integer: surrounding whitespace is accepted on pandas, DuckDB and SQLite and rejected elsewhere; `"1.5"` becomes `2` on DuckDB and `1` on SQLite instead of failing. Text to date: SQLite rolls `2026-02-30` over to `2026-03-02`. Number to text spelling (`1` vs `1.0`, `1e-07` vs `1e-7`, SQLite `1.0e-07`) is incidental.
+- Float to integer with `rounding="half_to_even"` on Narwhals-on-PyArrow rounds ties away from zero (NW-MATH-11); `half_away_from_zero`/`to_zero` are refused on Narwhals routes (narwhals#3698).
+
 ## Unreleased — 2026-12-11 (native structured values, backlog 249)
 
 ### Fixed

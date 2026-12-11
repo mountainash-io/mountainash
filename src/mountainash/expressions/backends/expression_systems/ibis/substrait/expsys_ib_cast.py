@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
+import ibis
+
 from ..base import IbisBaseExpressionSystem
 from mountainash.expressions.core.expression_protocols.expression_systems.substrait import SubstraitCastExpressionSystemProtocol
 from mountainash.core.dtypes import (
@@ -55,6 +57,30 @@ class SubstraitIbisCastExpressionSystem(IbisBaseExpressionSystem, SubstraitCastE
                 dtype, registry.from_native(x.type(), self._TARGET),
             )
         native_target = registry.to_native_cast(dtype, self._TARGET)
+        if self.dialect == "ibis-duckdb" and ibis.dtype(native_target).is_string():
+            from ibis.common.deferred import Deferred, deferrable
+
+            if isinstance(x, Deferred):
+                return deferrable(
+                    lambda bound: self.cast(bound, dtype=dtype, failure_behavior=failure_behavior)
+                )(x)
+            if x.type().is_binary():
+                return self._duckdb_decode_utf8(x, failure_behavior)
         if failure_behavior == "null":
             return x.try_cast(native_target)
         return x.cast(native_target)
+
+    @staticmethod
+    def _duckdb_decode_utf8(x: IbisValueExpr, failure_behavior: str) -> IbisValueExpr:
+        """DuckDB's CAST(blob AS VARCHAR) escapes bytes (\\xC3\\xA9); its native ``decode`` reads UTF-8."""
+
+        @ibis.udf.scalar.builtin(name="decode")
+        def decode(value: bytes) -> str: ...
+
+        if failure_behavior == "null":
+
+            @ibis.udf.scalar.builtin(name="try")
+            def try_(value: str) -> str: ...
+
+            return try_(decode(x))
+        return decode(x)

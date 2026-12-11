@@ -731,6 +731,10 @@ _KNOWN_UNTESTED_OPTION_PARAMS: dict[tuple[str, str, str], KnownGap] = {
         since="2026-05-12",
     )
     for key in {
+        # time_unit behavior is covered by the conform matrix and test_parse_default_precision.py,
+        # not by an option-disposition cell.
+        ("SubstraitScalarDatetimeExpressionSystemProtocol", "parse_default", "time_unit"),
+        ("SubstraitScalarDatetimeExpressionSystemProtocol", "parse_datetime_default", "time_unit"),
         ("MountainAshNameExpressionSystemProtocol", "alias", "name"),
         ("MountainAshNameExpressionSystemProtocol", "prefix", "prefix"),
         ("MountainAshNameExpressionSystemProtocol", "suffix", "suffix"),

@@ -18,10 +18,10 @@ from copy import deepcopy
 from dataclasses import InitVar, dataclass, field, fields as dataclass_fields, replace
 from typing import Any, Dict, List, Optional, Union
 
-from mountainash.core.constants import DECIMAL_ROUNDING_MODES
+from mountainash.core.constants import CONFORM_ROUNDING_POLICIES
 from mountainash.core.dtypes import (
     ArrayDtype, DecimalDtype, DurationDtype, ListDtype, MountainashDtype,
-    NativeDtype, PortableDtype, SchemaTypeStatus, StructDtype, TimeDtype,
+    INTEGER_DTYPES, NativeDtype, PortableDtype, TypeTarget, registry, SchemaTypeStatus, StructDtype, TimeDtype,
     TimestampDtype, parse_cast_target,
 )
 from mountainash.typespec.universal_types import UniversalType, from_canonical, parse_universal
@@ -193,6 +193,28 @@ def _canonical_of(definition: "FieldDefinition") -> Any:
     return _resolve_broad_field_canonical(definition) or SchemaTypeStatus.UNKNOWN
 
 
+def declared_conversion_target(definition: "FieldDefinition") -> Any:
+    """The canonical type a field declares through ``dtype`` or ``backend_type`` (native types decoded), else None.
+
+    A native type string is target-specific, so it is accepted when any target reads it as decimal/integer.
+    """
+    override = definition.backend_type
+    # A native override wins over the portable dtype, as in the type resolver.
+    declared = override if override is not None and override != "" else definition.dtype
+    if isinstance(declared, NativeDtype):
+        return registry.from_native(declared.value, target=declared.target)
+    if isinstance(declared, str):
+        decoded = None
+        for candidate in TypeTarget:
+            native = registry.parse_type_string(declared, candidate)
+            if native is not None:
+                decoded = registry.from_native(native, target=candidate)
+                if isinstance(decoded, DecimalDtype) or decoded in INTEGER_DTYPES:
+                    break
+        return decoded
+    return declared
+
+
 @dataclass(frozen=True, kw_only=True)
 class FieldDefinition:
     """An immutable, unnamed field declaration (Frictionless Table Schema compliant).
@@ -320,9 +342,13 @@ class FieldDefinition:
         if isinstance(self.dtype, DecimalDtype) and self.categories is not None:
             raise InvalidDtypeDeclaration(None, "dtype and categories cannot be combined")
         if self.rounding is not None:
-            if not isinstance(self.dtype, DecimalDtype):
-                raise InvalidDtypeDeclaration(None, "rounding requires a DecimalDtype")
-            if not isinstance(self.rounding, str) or self.rounding not in DECIMAL_ROUNDING_MODES:
+            integer_target = self.type is UniversalType.INTEGER or (
+                isinstance(self.dtype, MountainashDtype) and self.dtype in INTEGER_DTYPES
+            )
+            declared = declared_conversion_target(self)
+            if not (isinstance(declared, DecimalDtype) or integer_target or declared in INTEGER_DTYPES):
+                raise InvalidDtypeDeclaration(None, "rounding requires a DecimalDtype or an integer field")
+            if not isinstance(self.rounding, str) or self.rounding not in CONFORM_ROUNDING_POLICIES:
                 raise InvalidDtypeDeclaration(None, "invalid decimal rounding mode", self.rounding)
 
     def _declare_composition(self, set_: Any) -> None:
@@ -443,6 +469,8 @@ class TableSchema:
 
     contract: Optional[Dict[str, str]] = None  # item 48: reconciliation contract, layered
                                                 # under conform(contract=...) overrides
+    rounding: Optional[str] = None  # schema-wide default for conversions that lose fractional digits
+                                    # (field rounding > this > half_to_even); a mode or "error"
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name == "schema_url" and getattr(self, "_schema_url_frozen", False):
@@ -474,6 +502,10 @@ class TableSchema:
         # `from_preset=False` on any non-None contract) — normalise to None.
         if self.contract is not None and len(self.contract) == 0:
             self.contract = None
+        if self.rounding is not None and (
+            not isinstance(self.rounding, str) or self.rounding not in CONFORM_ROUNDING_POLICIES
+        ):
+            raise InvalidDtypeDeclaration(None, "invalid schema rounding policy", self.rounding)
         if self.primary_key is not None:
             _validate_key_shape(self.primary_key, "primary_key")
         if self.unique_keys is not None:

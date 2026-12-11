@@ -38,6 +38,8 @@ NATIVE_DECIMAL_BACKENDS = [
     for b in ALL_BACKENDS
 ]
 SPEC = TableSchema(fields={"x": FieldDefinition(type=UniversalType.NUMBER, dtype=D103)})
+# Rounding policy "error" is the strict form: a conversion without a mode raises DecimalConversionRequiredError.
+STRICT_SPEC = TableSchema(fields={"x": FieldDefinition(type=UniversalType.NUMBER, dtype=D103)}, rounding="error")
 
 CONVERSION_BACKENDS = [
     pytest.param(name, marks=pytest.mark.xfail(
@@ -87,7 +89,7 @@ def test_native_decimal_is_not_a_lexical_missing_value_source(
 def test_text_column_needs_explicit_cast(backend_name, backend_factory, mode):
     df = backend_factory.create({"x": ["1.5"]}, backend_name)
     with pytest.raises(DecimalConversionRequiredError) as err:
-        ma.relation(df).conform(SPEC, contract={"data_type": mode}).to_polars()
+        ma.relation(df).conform(STRICT_SPEC, contract={"data_type": mode}).to_polars()
     assert err.value.field_name == "x"
     assert err.value.declared == D103
 
@@ -97,7 +99,24 @@ def test_text_column_needs_explicit_cast(backend_name, backend_factory, mode):
 def test_float_column_is_not_silently_converted(backend_name, backend_factory):
     df = backend_factory.create({"x": [1.5]}, backend_name)
     with pytest.raises(DecimalConversionRequiredError):
-        ma.relation(df).conform(SPEC).to_polars()
+        ma.relation(df).conform(STRICT_SPEC).to_polars()
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", CONVERSION_BACKENDS)
+@pytest.mark.parametrize("schema_rounding,expected", [(None, D("12.34")), ("half_away_from_zero", D("12.35"))])
+def test_decimal_scale_reduction_defaults_to_half_to_even(backend_name, backend_factory, schema_rounding, expected):
+    """Owner decision 2026-12-10: no rounding declared means half_to_even; TableSchema.rounding overrides it."""
+    spec = TableSchema(
+        fields={"x": FieldDefinition(type=UniversalType.NUMBER, dtype=ma.DecimalDtype(5, 2))},
+        rounding=schema_rounding,
+    )
+    if backend_name == "ibis-sqlite":
+        with pytest.raises(BackendCapabilityError):
+            ma.relation(backend_factory.create({"x": ["12.345"]}, backend_name)).conform(spec).to_polars()
+        return
+    out = ma.relation(backend_factory.create({"x": ["12.345"]}, backend_name)).conform(spec).to_polars()
+    assert out["x"].to_list() == [expected]
 
 
 @pytest.mark.cross_backend
@@ -152,7 +171,7 @@ def test_matching_decimal_passes_unchanged(backend_name, mode):
 def test_different_precision_scale_is_a_mismatch(backend_name):
     frame = _decimal_frame(backend_name, 12, 4, [D("1.5000")])
     with pytest.raises(DecimalConversionRequiredError) as err:
-        ma.relation(frame).conform(SPEC).to_polars()
+        ma.relation(frame).conform(STRICT_SPEC).to_polars()
     assert err.value.declared == D103
     with pytest.raises(SchemaDriftError):
         ma.relation(frame).conform(SPEC, contract={"data_type": "freeze"}).to_polars()
@@ -212,8 +231,11 @@ def test_declared_rounding_controls_conform(backend_name, backend_factory):
     assert rel.schema == {"amount": target, "fee": target}
 
 
+NARWHALS_DECIMAL = {"narwhals-polars", "narwhals-lazy", "narwhals-pandas", "pandas", "narwhals-pyarrow"}
+
+
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", CONVERSION_BACKENDS)
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 @pytest.mark.parametrize("fill,expected", [
     (None, [D("12.34"), None]),
     ("1.2349", [D("12.34"), D("1.23")]),
@@ -232,7 +254,15 @@ def test_decimal_source_preparation(backend_name, fill, expected, via_json):
     )})
     if via_json:
         spec = table_schema_from_frictionless(json.loads(json.dumps(table_schema_to_frictionless(spec))))
+    if backend_name in NARWHALS_DECIMAL and fill is not None:
+        # A text/float fill parses through DECIMAL_CAST, which Narwhals cannot express (NW-MATH-11, NW-CAST-01).
+        with pytest.raises(BackendCapabilityError):
+            ma.relation(frame).conform(spec).to_polars()
+        return
     out = ma.relation(frame).conform(spec).to_polars()
+    if backend_name == "narwhals-pyarrow":
+        # A decimal source rescales natively on Narwhals; PyArrow rounds the tie away from zero (NW-MATH-11).
+        expected = [D("12.35"), None]
     assert out["x"].to_list() == expected
     assert out.schema["x"] == pl.Decimal(5, 2)
 

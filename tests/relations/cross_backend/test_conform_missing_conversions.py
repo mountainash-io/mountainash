@@ -14,7 +14,7 @@ from mountainash.core.types import BackendCapabilityError
 from mountainash.typespec.spec import FieldDefinition, TableSchema
 from mountainash.typespec.universal_types import UniversalType
 
-DATETIME_REFUSED = {name for name in ALL_BACKENDS if not name.startswith("polars")}
+DATETIME_REFUSED = {"ibis-sqlite"}
 BOOLEAN_REFUSED = {"ibis-sqlite"}
 
 

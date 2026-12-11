@@ -415,22 +415,63 @@ class SubstraitNarwhalsScalarDatetimeExpressionSystem(NarwhalsBaseExpressionSyst
         x: NarwhalsExpr,
         /,
         failure_behavior: str = "throw",
+        time_unit: str = "us",
     ) -> NarwhalsExpr:
-        from mountainash.core.types import BackendCapabilityError
-        from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_DATETIME
+        """Strict ISO ``YYYY-MM-DDTHH:MM:SS[.f...][Z|+-HH:MM]``; offsets normalise to UTC naive.
 
-        raise BackendCapabilityError(
-            "Narwhals native datetime inference does not implement the strict default datetime lexical contract.",
-            backend=self.BACKEND_NAME,
-            function_key=FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_DEFAULT,
+        Rows rejected by the strict pattern (or by an impossible date: PyArrow's parser rolls
+        2026-02-30 over silently, so the parsed components are compared back to the text) are swapped
+        for a sentinel the native parser rejects, so they fail under ``throw`` natively. The fraction is
+        read from the text so nanoseconds survive where the engine holds them (``time_unit='ns'``);
+        otherwise it is truncated to microseconds. Narwhals has no null-on-failure parse.
+        """
+        from mountainash.core.constants import INVALID_DATETIME_SENTINEL, STRICT_DEFAULT_DATETIME_PATTERN
+
+        seconds_format = "%Y-%m-%dT%H:%M:%S"
+        guarded = nw.when(x.str.contains(STRICT_DEFAULT_DATETIME_PATTERN) | x.is_null()).then(x).otherwise(
+            nw.lit(INVALID_DATETIME_SENTINEL)
         )
+        has_offset = guarded.str.contains(r"[+-][0-9]{2}:[0-9]{2}$")
+        core = guarded.str.replace(r"(?:Z|[+-][0-9]{2}:[0-9]{2})$", "")
+        seconds_text = core.str.slice(0, 19)
+
+        def digits(expr, start):
+            return expr.str.slice(start, 2).fill_null("0").cast(nw.Int64)
+
+        probe = seconds_text.str.to_datetime(format=seconds_format)
+        consistent = (
+            (probe.dt.month() == digits(seconds_text, 5))
+            & (probe.dt.day() == digits(seconds_text, 8))
+            & (probe.dt.hour() == digits(seconds_text, 11))
+            & (probe.dt.minute() == digits(seconds_text, 14))
+            & (probe.dt.second() == digits(seconds_text, 17))
+        )
+        checked = nw.when(consistent | seconds_text.is_null()).then(seconds_text).otherwise(
+            nw.lit(INVALID_DATETIME_SENTINEL)
+        )
+        # Work at the target precision: a ns intermediate would limit the range to 1677-2262 for us targets.
+        places, per_second = (9, 1_000_000_000) if time_unit == "ns" else (6, 1_000_000)
+        whole_seconds = checked.str.to_datetime(format=seconds_format).cast(nw.Datetime(time_unit))
+        fraction = nw.concat_str(core.str.slice(20).fill_null(""), nw.lit("0" * 9)).str.slice(0, places)
+        fraction_units = fraction.fill_null("0").cast(nw.Int64)
+        offset_seconds = (
+            nw.when(has_offset).then(guarded.str.slice(-5, 2)).otherwise(nw.lit("0")).fill_null("0").cast(nw.Int64) * 3600
+            + nw.when(has_offset).then(guarded.str.slice(-2, 2)).otherwise(nw.lit("0")).fill_null("0").cast(nw.Int64) * 60
+        )
+        negative = guarded.str.slice(-6, 1) == "-"
+        offset_units = nw.when(has_offset).then(
+            nw.when(negative).then(-1).otherwise(1) * offset_seconds * per_second
+        ).otherwise(0)
+        return whole_seconds + (fraction_units - offset_units).cast(nw.Duration(time_unit))
+
     def parse_datetime_default(
         self,
         x: NarwhalsExpr,
         /,
         failure_behavior: str = "throw",
+        time_unit: str = "us",
     ) -> NarwhalsExpr:
-        return self.parse_default(x, failure_behavior=failure_behavior)
+        return self.parse_default(x, failure_behavior=failure_behavior, time_unit=time_unit)
 
     def parse_xsd_duration(
         self,
