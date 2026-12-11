@@ -349,7 +349,7 @@ def enrich_materialization(
             "format": diagnostic.format,
         }
     else:
-        message = "multiple conform operations produced null-emergence residue"
+        message = "multiple operations produced null-emergence residue"
         function_key = None
         limitation = None
         context = None
