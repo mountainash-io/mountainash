@@ -5,6 +5,7 @@ shared declaration boundary so semantic validation and runtime execution agree.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -37,6 +38,19 @@ def _json_pointer(parts: Iterable[Any]) -> str:
     )
 
 
+def _non_finite_paths(instance: Any, path: tuple[Any, ...] = ()) -> Iterable[tuple[Any, ...]]:
+    """Locate numbers JSON cannot represent; a JSON Schema cannot judge them."""
+    if isinstance(instance, float):
+        if not math.isfinite(instance):
+            yield path
+    elif isinstance(instance, Mapping):
+        for key, item in instance.items():
+            yield from _non_finite_paths(item, (*path, key))
+    elif isinstance(instance, (list, tuple)):
+        for index, item in enumerate(instance):
+            yield from _non_finite_paths(item, (*path, index))
+
+
 @dataclass(frozen=True)
 class CompiledJSONSchema:
     """A checked local JSON Schema declaration and its selected validator."""
@@ -46,6 +60,17 @@ class CompiledJSONSchema:
 
     def validate(self, instance: Any) -> tuple[JSONSchemaDiagnostic, ...]:
         """Return every instance error in stable pointer order."""
+        non_finite = sorted(_json_pointer(path) for path in _non_finite_paths(instance))
+        if non_finite:
+            return tuple(
+                JSONSchemaDiagnostic(
+                    instance_path=pointer,
+                    schema_path="",
+                    validator="type",
+                    message="non-finite number is not a JSON value",
+                )
+                for pointer in non_finite
+            )
         diagnostics = [
             JSONSchemaDiagnostic(
                 instance_path=_json_pointer(error.absolute_path),

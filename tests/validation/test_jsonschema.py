@@ -1,5 +1,7 @@
 """Closed, deterministic JSON Schema declaration and instance validation."""
 
+import math
+
 import pytest
 
 from mountainash.typespec.errors import JSONSchemaReferenceDenied
@@ -119,3 +121,16 @@ def test_remote_reference_inside_frozen_sequence_is_denied() -> None:
         compile_json_schema(
             {"allOf": ({"$ref": "https://example.com/schema.json"},)}
         )
+
+
+def test_non_finite_number_is_a_failure_not_a_crash() -> None:
+    """A non-finite number is not a JSON value, so it cannot satisfy a JSON Schema."""
+    compiled = compile_json_schema({"items": {"multipleOf": 0.5}})
+
+    diagnostics = compiled.validate([math.nan, 1.0, {"deep": [math.inf]}])
+
+    assert [(item.instance_path, item.validator, item.message) for item in diagnostics] == [
+        ("/0", "type", "non-finite number is not a JSON value"),
+        ("/2/deep/0", "type", "non-finite number is not a JSON value"),
+    ]
+    assert compiled.validate([0.5, 1.0]) == ()

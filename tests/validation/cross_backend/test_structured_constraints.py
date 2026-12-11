@@ -518,3 +518,23 @@ def test_validation_accepts_native_non_finite_and_rejects_json_text(backend_name
     assert {
         row["check_id"]: row["fail_count"] for row in text.check_summaries.to_dicts()
     } == {"p_type_format": 1}
+
+
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+def test_json_schema_over_a_native_infinity_fails_the_row(backend_name, backend_factory):
+    """SQLite cannot hold the native list. Infinity is used because some backends store NaN as null."""
+    spec = TableSchema(
+        fields={"p": FieldDefinition(
+            type=UniversalType.ARRAY,
+            constraints=FieldConstraints(json_schema={"items": {"multipleOf": 0.5}}),
+        )},
+        missing_values=[],
+    )
+    result = ValidationRunner().validate_relation(
+        ma.relation(backend_factory.create({"p": [[math.inf], [1.0]]}, backend_name)),
+        plan=compile_datacontract(spec),
+    )
+    assert {
+        row["check_id"]: (row["status"], row["fail_count"])
+        for row in result.check_summaries.to_dicts()
+    } == {"p_type_format": ("passed", 0), "p_json_schema": ("failed", 1)}
