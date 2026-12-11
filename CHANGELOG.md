@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — 2026-12-11 (native structured values, backlog 249)
+
+### Fixed
+- A native list or struct column declared `ARRAY`/`OBJECT` gives the same result whatever else the table holds. When the table also had a JSON-text structured field, native values were run through the JSON decoder: a `NaN`, an infinity or a binary member raised `ConformTransformError` (or was nulled or its row dropped under `discard_value`/`discard_row`), a `null_fill` could be applied twice, and Arrow maps were reshaped. Native values are now left exactly as native conform produced them. JSON text is unchanged: `"[NaN]"` and `"[Infinity]"` are still invalid.
+- Validation no longer fails `type_format` for a native list or struct holding a non-finite number.
+- A `jsonSchema` constraint over a value containing a non-finite number fails that row; it used to stop the check with an error.
+- A JSON-text `null_fill` (for example `"[1]"`) on a native list or struct column is decoded and applied. It used to raise a cast error, or return the fill text as a string column. An invalid fill fills nothing.
+- Native columns conformed with `discard_value` or `discard_row` can be filtered, sorted and used as keys.
+- Python lists and dicts in a pandas object column may hold infinities and `bytes`.
+
 ## Unreleased — 2026-12-10 (structured lineage, backlog 249 F4)
 
 ### Fixed
