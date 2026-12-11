@@ -718,3 +718,42 @@ def test_frame_terminals_keep_the_native_column_with_json_sibling():
     relation = ma.relation(frame).conform(_with_json_sibling(FieldDefinition(type=UniversalType.ARRAY)))
     assert relation.to_polars().schema["p"] == pl.List(pl.Float64)
     assert [list(cell) for cell in relation.to_pandas()["p"]] == [[math.inf], [1.0]]
+
+
+# SQLite cannot hold the native list.
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+@pytest.mark.parametrize("fill", ["[1]", [1]])
+def test_json_text_fill_on_a_native_list_is_decoded(backend_name, backend_factory, fill):
+    relation = ma.relation(
+        backend_factory.create({"id": [1, 2], "p": [None, [2]]}, backend_name)
+    ).conform(TableSchema(fields={
+        "id": FieldDefinition(type=UniversalType.INTEGER),
+        "p": FieldDefinition(type=UniversalType.ARRAY, null_fill=fill),
+    }))
+    assert [row["p"] for row in relation.sort("id").to_dicts()] == [[1], [2]]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+@pytest.mark.parametrize("fill", ["[NaN]", "{}", "["])
+def test_invalid_json_text_fill_on_a_native_list_fills_nothing(backend_name, backend_factory, fill):
+    """The fill is text, so the text rules apply to it; an invalid fill fills nothing."""
+    relation = ma.relation(
+        backend_factory.create({"id": [1, 2], "p": [None, [2]]}, backend_name)
+    ).conform(TableSchema(fields={
+        "id": FieldDefinition(type=UniversalType.INTEGER),
+        "p": FieldDefinition(type=UniversalType.ARRAY, null_fill=fill),
+    }))
+    assert [row["p"] for row in relation.sort("id").to_dicts()] == [None, [2]]
+
+
+def test_json_text_fill_on_an_all_null_native_list_keeps_the_list_type():
+    import polars as pl
+
+    frame = pl.DataFrame({"p": pl.Series([None], dtype=pl.List(pl.Int64))})
+    relation = ma.relation(frame).conform(
+        TableSchema(fields={"p": FieldDefinition(type=UniversalType.ARRAY, null_fill="[1]")})
+    )
+    assert relation.to_dicts() == [{"p": [1]}]
+    assert relation.to_polars().schema["p"] == pl.List(pl.Int64)

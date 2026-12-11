@@ -858,13 +858,32 @@ def _build_field_expr(
         values = categorical_values(list(sentinels))
         if values:
             missing = missing | source_expr.is_in(*values)
+    fill = definition.null_fill
+    if isinstance(fill, str) and definition.type in {UniversalType.ARRAY, UniversalType.OBJECT}:
+        # A string fill for a structured field is JSON text. Decode it once
+        # here; an invalid fill fills nothing.
+        from mountainash.conform.structured_transport import (
+            INVALID_STRUCTURED_VALUE,
+            StructuredRoot,
+            decode_structured_value,
+        )
+
+        fill = decode_structured_value(
+            fill,
+            expected_root=(
+                StructuredRoot.ARRAY if definition.type is UniversalType.ARRAY
+                else StructuredRoot.OBJECT
+            ),
+        )
+        if fill is INVALID_STRUCTURED_VALUE or fill is None:
+            return result
     # Guard before conversion so an invalid unused fill never reaches a cast.
-    fill_expr = ma.when(missing).then(ma.lit(definition.null_fill)).otherwise(ma.lit(None))
+    fill_expr = ma.when(missing).then(ma.lit(fill)).otherwise(ma.lit(None))
     fill_shape = source_shape if (
         _is_null_shape(source_shape)
         and definition.type in {UniversalType.ARRAY, UniversalType.OBJECT}
     ) else shape_from_dtype(
-        registry.from_native(type(definition.null_fill), target=TypeTarget.PYTHON),
+        registry.from_native(type(fill), target=TypeTarget.PYTHON),
     )
     fill_action = data_type_action or type_action
     if fill_action not in {"discard_value", "discard_row"}:
