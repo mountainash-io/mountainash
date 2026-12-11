@@ -1,7 +1,8 @@
 """Decimal ``round`` sweep: every precision/scale, every digit count, every mode, every route.
 
 Oracle: ``Decimal.quantize`` with the mode's rounding constant. Sources: precisions 10, 18, 37, 38 with
-scales 0..p; rounding digits ``s`` from -3..p (negative, within the scale, at and beyond it); values are
+scales 0..p; rounding digits ``s`` from -3..p plus the boundary -37, -38, -39 (negative, within the scale,
+at and beyond it); values are
 ties, near-ties, carries (including into a new integer digit at the type's integer capacity), negatives
 and nulls, derived per (p, scale, s). Each case compares *every* ``s`` for one (route, source type, mode)
 and asserts that the set of deviating cells equals the declared set exactly: a route either returns the
@@ -9,8 +10,9 @@ oracle's value or raises a declared, typed refusal; a declared deviation that st
 (strict), and no deviation may be undeclared.
 
 SQLite has no fixed-precision DECIMAL (Ibis lowers it to REAL), so its source is a physical
-``DECIMAL(p, s)`` column filled by SQL literals, restricted to values a double holds exactly, and compared
-as floats; values beyond 2**52 units of the kept digit exceed a double's 16 digits (declared).
+``DECIMAL(p, s)`` column filled by SQL literals and compared as floats. REAL holds about 15 significant
+digits: values whose unscaled integer has 16 or more digits are not stored (the column rounds the literal
+itself); every other value must match the oracle.
 """
 from __future__ import annotations
 
@@ -37,12 +39,6 @@ ARROW_ROUTES = {"pandas", "narwhals-pandas", "narwhals-pyarrow"}
 POLARS_ROUTES = {"polars", "polars-lazy", "narwhals-polars", "narwhals-lazy"}
 WRONG_VALUE = AssertionError  # outcome of a route that returned a value different from the oracle
 
-NARWHALS_REASON = "NW-MATH-11: Narwhals Expr.round has no mode (narwhals#3698); refused by declared policy"
-ARROW_REASON = (
-    "pyarrow Decimal round keeps the input precision: a carry into a new digit, or a digit count beyond "
-    "precision - scale, cannot be held (ArrowInvalid, native)"
-)
-PYARROW_TIE_REASON = "NW-MATH-11: Narwhals-on-PyArrow rounds Decimal ties away from zero (no rounding mode)"
 
 
 def sweep_values(p, sc, s):
@@ -78,10 +74,6 @@ def oracle(value, s, mode):
         return value.quantize(D(1).scaleb(-s), rounding=_Q[mode])
 
 
-def float_exact(value):
-    return value is None or D(float(value)) == value
-
-
 def _arrow_table(columns, p, sc):
     width = max(len(v) for v in columns.values())
     data = {name: pa.array(v + [None] * (width - len(v)), pa.decimal128(p, sc)) for name, v in columns.items()}
@@ -107,10 +99,10 @@ def build_frame(route, columns, p, sc):
     return conn.table("t")
 
 
-def _run(route, frame, items):
+def _run(route, frame, items, operand=lambda column: column):
     """items: [(alias, column, s, mode)] -> {alias: list | Exception}; falls back per cell on failure."""
     def select(subset):
-        exprs = [ma.col(col).round(s, mode=mode).alias(alias) for alias, col, s, mode in subset]
+        exprs = [operand(ma.col(col)).round(s, mode=mode).alias(alias) for alias, col, s, mode in subset]
         return ma.relation(frame).select(*exprs).to_polars()
 
     try:
@@ -147,10 +139,6 @@ def declared(route, p, sc, s, mode, values):
             return (WRONG_VALUE, pa.lib.ArrowInvalid)
     if route == "ibis-duckdb" and s < 0 and overflows_capacity(values, min(38, p + 1), s, mode):
         return (duckdb.OutOfRangeException, duckdb.ConversionException)
-    if route == "ibis-sqlite" and mode == "to_zero" and any(
-        v is not None and abs(v) * D(10) ** s >= 2**52 and oracle(v, s, mode) != v for v in values
-    ):
-        return (WRONG_VALUE,)  # REAL holds ~16 digits: past 2**52 units the value is returned unchanged and the cast to scale s rounds it
     if route in POLARS_ROUTES and overflows_capacity(values, 38 - sc, s, mode):
         return (
             pl.exceptions.ComputeError, pl.exceptions.InvalidOperationError,
@@ -178,20 +166,35 @@ def _matches(route, actual, expected):
     return True
 
 
-def check_cells(route, p, sc, mode, cells):
-    """Run ``round(s, mode)`` for each ``{s: values}`` against the oracle; return (undeclared, stale)."""
-    if route == "ibis-sqlite":
-        cells = {s: [v for v in values if float_exact(v)] for s, values in cells.items()}
+REAL_DIGITS = 10**15  # a SQLite REAL holds ~15 significant digits: larger unscaled values are not stored
+
+
+def check_cells(route, p, sc, mode, cells, *, computed=False):
+    """Run ``round(s, mode)`` for each ``{s: values}`` against the oracle; return (undeclared, stale).
+
+    ``computed`` rounds ``x * x`` instead of ``x``: Ibis infers Decimal(p, sc) for the product while
+    the engines produce Decimal(2p, 2sc) (capped at 38), so the metadata of the operand is untrue.
+    """
+    out_p, out_sc = (min(38, 2 * p), min(38, 2 * sc)) if computed else (p, sc)
+    if route == "ibis-sqlite":  # the REAL limit: a value of 16 or more digits is rounded by the column itself
+        cells = {
+            s: [v for v in values if v is None or abs(v * v if computed else v) * D(10) ** out_sc < REAL_DIGITS]
+            for s, values in cells.items()
+        }
     names = {s: f"v{i}" for i, s in enumerate(cells)}
     frame = build_frame(route, {names[s]: values for s, values in cells.items()}, p, sc)
-    results = _run(route, frame, [(f"r{names[s]}", names[s], s, mode) for s in cells])
+    operand = (lambda column: column * column) if computed else (lambda column: column)
+    results = _run(route, frame, [(f"r{names[s]}", names[s], s, mode) for s in cells], operand)
     undeclared, stale = [], []
     for s, values in cells.items():
+        with decimal.localcontext() as ctx:
+            ctx.prec = 200
+            inputs = [None if v is None else (v * v if computed else v) for v in values]
         actual = results[f"r{names[s]}"]
         if not isinstance(actual, Exception):
             actual = actual[: len(values)]
-        expected = [oracle(v, s, mode) for v in values]
-        allowed = declared(route, p, sc, s, mode, values)
+        expected = [oracle(v, s, mode) for v in inputs]
+        allowed = declared(route, out_p, out_sc, s, mode, inputs)
         if isinstance(actual, Exception):
             outcome = type(actual)
         elif _matches(route, actual, expected):
@@ -201,13 +204,13 @@ def check_cells(route, p, sc, mode, cells):
         if outcome is None and allowed is not None:
             stale.append((s, "declared limit now passes"))
         elif outcome is not None and (allowed is None or outcome not in allowed):
-            detail = actual if isinstance(actual, Exception) else list(zip(values, actual, expected))
+            detail = actual if isinstance(actual, Exception) else list(zip(inputs, actual, expected))
             undeclared.append((s, outcome.__name__, str(detail)[:300]))
     return undeclared, stale
 
 
-def assert_cells(route, p, sc, mode, cells):
-    undeclared, stale = check_cells(route, p, sc, mode, cells)
+def assert_cells(route, p, sc, mode, cells, **options):
+    undeclared, stale = check_cells(route, p, sc, mode, cells, **options)
     assert not undeclared, f"undeclared deviations ({route}, Decimal({p},{sc}), {mode}): {undeclared}"
     assert not stale, f"stale declarations ({route}, Decimal({p},{sc}), {mode}): {stale}"
 
@@ -217,7 +220,7 @@ def assert_cells(route, p, sc, mode, cells):
 @pytest.mark.parametrize("p,sc", SOURCES, ids=[f"dec{p}_{sc}" for p, sc in SOURCES])
 @pytest.mark.parametrize("mode", MODES)
 def test_decimal_round_sweep(backend_name, p, sc, mode):
-    assert_cells(backend_name, p, sc, mode, {s: sweep_values(p, sc, s) for s in range(-3, p + 1)})
+    assert_cells(backend_name, p, sc, mode, {s: sweep_values(p, sc, s) for s in (*range(-3, p + 1), -37, -38, -39)})
 
 
 def _dec(*texts):
@@ -236,6 +239,8 @@ REPORTED = [
     pytest.param(38, 38, _dec("0.95", "-0.95", None), 1, "to_zero", id="truncation-carry-at-one-digit"),
     pytest.param(10, 2, _dec("5", "-5", None), -1, "half_to_even", id="sqlite-last-digit-of-5.0-is-not-0"),
     pytest.param(10, 1, _dec("0.5", "-0.5", None), 0, "half_to_even", id="sqlite-1.0-is-not-even"),
+    pytest.param(10, 3, _dec("0.290", "1.150", "-0.290", "4.350", None), 2, "to_zero", id="sqlite-float-product-truncates-a-unit"),
+    pytest.param(10, 3, _dec("0.290", "1.150", "-0.290", "4.350", None), 2, "half_to_even", id="sqlite-float-product-half-even"),
 ]
 
 
@@ -244,3 +249,33 @@ REPORTED = [
 @pytest.mark.parametrize("p,sc,values,s,mode", REPORTED)
 def test_reported_decimal_round_defects(backend_name, p, sc, values, s, mode):
     assert_cells(backend_name, p, sc, mode, {s: values})
+
+
+COMPUTED = [(5, 2), (10, 3), (18, 9), (19, 0), (20, 10)]
+
+
+IBIS_ROUTES = [route for route in ALL_BACKENDS if route.startswith("ibis")]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", IBIS_ROUTES)  # only Ibis infers a product type; the others carry the engine's
+@pytest.mark.parametrize("p,sc", COMPUTED, ids=[f"dec{p}_{sc}" for p, sc in COMPUTED])
+@pytest.mark.parametrize("mode", MODES)
+def test_computed_decimal_round(backend_name, p, sc, mode):
+    """``(x * x).round``: the engines produce Decimal(2p, 2sc) while Ibis infers Decimal(p, sc) for the
+    product, so no bound, shortcut or narrowing may trust the inferred type of a computed operand."""
+    # Small values only: the engines multiply in int64 (DuckDB) or a double (SQLite), so squares near the
+    # capacity of the source type overflow the *multiplication*, which is not what this test is about.
+    cells = {
+        s: [v for v in sweep_values(p, sc, s) if v is None or abs(v) * D(10) ** sc < 2 * 10**9]
+        for s in range(-4, 2 * sc + 2)
+    }
+    assert_cells(backend_name, p, sc, mode, cells, computed=True)
+
+
+def test_native_half_away_needs_no_decimal_metadata():
+    """A Decimal with no declared precision or scale (a native ``Decimal()`` cast) still rounds half away."""
+    table = REGISTRY["ibis-duckdb"].build_typed(pa.table({"x": pa.array([D("1.235"), D("-1.235")], pa.decimal128(10, 3))}), "t")
+    operand = ma.col("x").cast(ibis.expr.datatypes.Decimal())
+    out = ma.relation(table).select(operand.round(2, mode="half_away_from_zero").alias("r")).to_polars()
+    assert out["r"].to_list() == [D("1.24"), D("-1.24")]
