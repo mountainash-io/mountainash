@@ -67,3 +67,9 @@ def test_a_call_carries_the_window_that_encloses_it():
     assert call.node is windowed._node.expression and [w.window_spec for w in call.windows] == [windowed._node.window_spec]
     (plain,) = find_protected_calls([P().alias("x")], ANY_KEY)
     assert plain.windows == ()
+
+
+def test_a_node_shared_by_two_windows_is_found_once_per_window_context():
+    call = ma.col("v").max().dt.parse_xsd_duration(field_name="v")
+    found = find_protected_calls([call.over("k").alias("x"), call.over("j").alias("y"), call.alias("z")], ANY_KEY)
+    assert [len(c.windows) for c in found] == [1, 1, 0] and all(c.node is call._node for c in found)

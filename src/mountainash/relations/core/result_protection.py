@@ -53,13 +53,17 @@ def find_protected_calls(expressions: Iterable[Any], is_protected: Callable[[Any
     from mountainash.relations.core.unified_visitor.relation_visitor import _expression_children
 
     found: list[ProtectedCall] = []
-    seen: set[int] = set()
+    # A node shared by two windows is a distinct check in each: its marker depends on the window.
+    seen: set[tuple[int, ...]] = set()
 
     def walk(value: Any, windows: tuple[OverNode, ...]) -> None:
         node = _as_node(value)
-        if not isinstance(node, ExpressionNode) or id(node) in seen:
+        if not isinstance(node, ExpressionNode):
             return
-        seen.add(id(node))
+        key = (id(node), *map(id, windows))
+        if key in seen:
+            return
+        seen.add(key)
         if isinstance(node, ScalarFunctionNode) and _is_throw(node) and is_protected(node.function_key):
             found.append(ProtectedCall(node, windows))
         inner = (*windows, node) if isinstance(node, OverNode) else windows

@@ -153,6 +153,25 @@ def test_window_keeps_the_marker_per_partition(backend_name, backend_factory, ve
 
 
 @pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", PROTECTED)
+@pytest.mark.parametrize("verb", ["select", "with_columns"])
+@pytest.mark.parametrize("order", ["k-first", "j-first"])
+@pytest.mark.parametrize("bad_context", ["k", "j"])
+def test_one_node_under_two_windows_is_checked_in_each(backend_name, backend_factory, verb, order, bad_context):
+    # The same parse node reused under .over("k") and .over("j"): only one partitioning exposes the
+    # invalid value (the other sees a valid group maximum), so each context needs its own marker.
+    call = ma.col("v").max().dt.parse_xsd_duration(field_name="v")
+    k_out, j_out = call.over("k").alias("x"), call.over("j").alias("y")
+    data = {"v": ["P1D", "A", None], "k": [1, 2, 3], "j": [1, 1, 1]}
+    if bad_context == "j":
+        data["k"], data["j"] = [1, 1, 1], [1, 2, 3]
+    outputs = [k_out, j_out] if order == "k-first" else [j_out, k_out]
+    rel = ma.relation(backend_factory.create(data, backend_name))
+    with pytest.raises(BackendCapabilityError):
+        getattr(rel, verb)(*outputs).to_dicts()
+
+
+@pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name,build,raises", SHAPE_CASES)
 @pytest.mark.parametrize("verb", ["select", "with_columns"])
 def test_projection_shape_is_unchanged_by_protection(backend_name, backend_factory, build, raises, verb):
