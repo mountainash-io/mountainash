@@ -1056,8 +1056,10 @@ def test_decimal_children_on_narwhals_follow_the_policy_or_refuse(backend_name, 
 # ---------------------------------------------------------------------------
 
 SWEEP_ROUTES = ["polars", "polars-lazy", "ibis-duckdb", "pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow"]
-SWEEP_SOURCES = [(5, 3), (10, 3), (20, 4), (37, 3), (38, 3), (38, 38)]
-SWEEP_TARGETS = [(5, 0), (5, 2), (10, 0), (10, 3), (18, 2), (18, 4), (38, 0), (38, 2), (38, 4)]
+SWEEP_SOURCES = [(5, 3), (10, 3), (20, 4), (37, 3), (38, 3), (10, 10), (38, 38)]
+SWEEP_TARGETS = [
+    (5, 0), (5, 2), (10, 0), (10, 3), (18, 2), (18, 4), (38, 0), (38, 2), (38, 4), (38, 6), (38, 36), (38, 37),
+]
 PYTHON_ROUNDING = {"half_to_even": "ROUND_HALF_EVEN", "half_away_from_zero": "ROUND_HALF_UP", "to_zero": "ROUND_DOWN"}
 
 
@@ -1074,10 +1076,18 @@ def _sweep_values(source, target_scale):
     return [D(sign + text) for text in dict.fromkeys(texts) for sign in ("", "-")]
 
 
+def _sweep_fits(source, target):
+    """The sweep's values (integer part 12/13, or 0 for a fraction-only source) must fit the target."""
+    needed = 2 if source[0] - source[1] >= 2 else 1
+    return target[0] - target[1] >= needed
+
+
+SWEEP_CASES = [(source, target) for source in SWEEP_SOURCES for target in SWEEP_TARGETS if _sweep_fits(source, target)]
+
+
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", SWEEP_ROUTES)
-@pytest.mark.parametrize("source", SWEEP_SOURCES)
-@pytest.mark.parametrize("target", SWEEP_TARGETS)
+@pytest.mark.parametrize("source,target", SWEEP_CASES)
 @pytest.mark.parametrize("mode", list(PYTHON_ROUNDING))
 def test_decimal_rescale_sweep(backend_name, source, target, mode):
     """Every precision/scale/mode (ties included) against Python Decimal's matching rounding constant."""
@@ -1137,3 +1147,18 @@ def test_native_override_wins_over_dtype_for_nested_decimal_children(backend_nam
     assert conformed(backend_name, rows, build(None), typed=typ) == [{"d": D("1.24")}, {"d": D("2.34")}]
     with pytest.raises(DecimalConversionRequiredError):
         conformed(backend_name, rows, build("error"), typed=typ)
+
+
+@pytest.mark.parametrize("scale_digits", range(0, 10))
+@pytest.mark.parametrize("mode", list(PYTHON_ROUNDING))
+def test_duckdb_decimal_round_of_a_scale_equals_precision_column(scale_digits, mode):
+    """Expression-level DuckDB decimal round: exact for every digit count, ties and nulls included (half-unit text is fixed-point)."""
+    import decimal
+
+    values = [D("0.1250000000"), D("-0.1250000000"), None, D("0.5000000000"), D("0.0000005000"), D("-0.0000005000"), D("0.9999999995")]
+    source = REGISTRY["ibis-duckdb"].build_typed(pa.table({"x": pa.array(values, pa.decimal128(10, 10))}), "t")
+    out = ma.relation(source).select(ma.col("x").round(scale_digits, mode=mode).alias("x")).to_polars()["x"].to_list()
+    quantum = D(1).scaleb(-scale_digits)
+    constant = getattr(decimal, PYTHON_ROUNDING[mode])
+    expected = [None if v is None else v.quantize(quantum, rounding=constant) for v in values]
+    assert out == expected

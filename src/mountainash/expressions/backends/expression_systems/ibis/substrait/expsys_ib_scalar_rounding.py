@@ -171,7 +171,7 @@ def _round_decimal(x, s, mode):
         # The half unit is exact decimal text (u / 2 would round in the context and an untyped Python Decimal
         # literal can compile as DOUBLE, which makes the tie test inexact).
         gap = ra.abs() - x.abs()
-        half = ibis.literal(str(D(5).scaleb(-(s + 1))), type="string").cast(gap.type())
+        half = ibis.literal(format(D(5).scaleb(-(s + 1)), "f"), type="string").cast(gap.type())
         tie = gap == half
         odd = ra.cast("string").substr(-1, 1).isin(["1", "3", "5", "7", "9"])
         return _pin(ibis.ifelse(tie & odd, ra - step, ra), target)
