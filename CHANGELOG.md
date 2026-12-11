@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — 2026-12-11 (result protection outside conform, backlog 408)
+
+### Fixed
+- Invalid XSD duration and partial-date lexicals no longer become NULL silently under the default throw policy when a relation `select` or `with_columns` materialises them. pandas, Narwhals pandas/polars/lazy/pyarrow and Ibis DuckDB now raise `BackendCapabilityError`; Polars keeps its own engine error and Ibis SQLite keeps its declared refusal. `failure_behavior=ma.CaseFailureBehaviour.NULL` still returns NULL, and `CapabilityPolicy.trusted()` switches the check off.
+- `conform` raises the same `BackendCapabilityError` on `narwhals-lazy` and `narwhals-pyarrow`, where it returned a silent NULL (the result-protection declaration now covers both dialects).
+
+### Changed
+- The message for several simultaneous null-emergence residues no longer says "conform"; relation verbs reach it too.
+
+### Known limits recorded
+- A bare `expr.compile(df)`, `Relation.compile()`, `explain()`, `columns` and `schema` do not carry or evaluate the check (no result frame).
+- A row-dropping operation after the verb (`filter`, `remove`, `drop_nulls`, `sort` then `head`, an inner `join`) removes the bad row before the check runs and hides it (backlog 446, strict-xfail pinned). A projection that drops the check column (`with_columns(...).select("x")`) evaluates the intermediate before the projection.
+
 ## Unreleased — 2026-12-11 (Decimal round at high scale, #484 follow-up)
 
 ### Fixed

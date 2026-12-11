@@ -238,7 +238,9 @@ mountainash keeps a registry of capability declarations for each backend family 
 |---|---|---|
 | gate | block | The gate refuses the call with `BackendCapabilityError` before anything runs. |
 | immediate or materialization error | enrich | A native error from that call is re-raised as `BackendCapabilityError` carrying the declared message and workaround. |
-| result protection | detect non-null to null | Conformance checks the result for values the engine silently turned into nulls ([Conforming data to a schema](../11-conforming-data/index.md)). |
+| result protection | detect non-null to null | `conform` and the relation verbs `select` and `with_columns` check the result for values the engine silently turned into nulls ([Conforming data to a schema](../11-conforming-data/index.md), [Filtering, selecting and sorting](../07-relations/index.md#filtering-selecting-and-sorting)). |
+
+Result protection is generated only while the policy selects it: `CapabilityPolicy.trusted()` switches it off and `native_debugging()` keeps it. It applies only when a relation executes (`collect`, `to_*`, `RelationDAG.collect`), so `Relation.compile()`, `explain()`, `columns` and `schema` do not carry or evaluate it, and a bare `expr.compile(df)` has no result frame and is unprotected.
 
 Compilation consults declarations against the whole bound call (the operation and its actual arguments) and the execution location. A gate can therefore refuse one argument combination and allow another: the example in [Capability errors and capability_policy](#capability-errors-and-capability_policy) blocks a seeded exact-count sample on Ibis and allows a fractional one. Some declarations are qualified by package or engine versions and apply only when the running environment matches. A missing declaration means unknown coverage. [Backend support and known limits](../16-backend-support-and-limits/index.md) lists what is declared; [The capability spine](../20-capability-spine/index.md) explains how declarations are authored, loaded and evaluated.
 

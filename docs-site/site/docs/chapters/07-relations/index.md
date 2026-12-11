@@ -310,6 +310,28 @@ print(base.select("^.*_id$").columns)
 
 A string that starts with `^` and ends with `$` is a regular expression over column names, and `"*"` selects every column.
 
+Throw-mode parses that the engine silently turns into NULL (`dt.parse_xsd_duration()` and `dt.parse_xsd_partial_date()` on pandas, the Narwhals routes and Ibis DuckDB) raise `BackendCapabilityError` when `select` or `with_columns` materialises them. Polars keeps its own engine error and Ibis SQLite refuses throw mode. Pass `failure_behavior=ma.CaseFailureBehaviour.NULL` to get NULL on invalid input instead:
+
+```python
+import pandas as pd
+from mountainash.exceptions import BackendCapabilityError
+
+codes = ma.relation(pd.DataFrame({"code": ["P1D", "bogus"]}))
+try:
+    codes.with_columns(ma.col("code").dt.parse_xsd_duration(field_name="code").alias("span")).to_dicts()
+except BackendCapabilityError as error:
+    print(type(error).__name__)
+null_span = ma.col("code").dt.parse_xsd_duration(field_name="code", failure_behavior=ma.CaseFailureBehaviour.NULL)
+print(codes.with_columns(null_span.alias("span")).to_dicts())
+```
+
+```text
+BackendCapabilityError
+[{'code': 'P1D', 'span': 'P1D'}, {'code': 'bogus', 'span': None}]
+```
+
+The check runs when the relation executes (`collect`, `to_*`, `RelationDAG.collect`); `compile()`, `explain()`, `columns` and `schema` neither carry nor evaluate it. A later operation that removes the offending row before the result is collected (`filter`, `remove`, `drop_nulls`, a `head` after a `sort`, an inner `join`) also removes the check; backlog item 446 tracks that gap.
+
 <!-- concept:364 -->
 
 `sort(*columns, descending=False, nulls_last=False)` orders rows by one or more column names. `descending` is a single flag or one flag per column. Nulls come first by default in both directions, on every backend, as in Polars; `nulls_last=True` puts them last. `nulls_last` is one flag or one flag per column. Sort keys are column names; to sort by a computed value, add it with `with_columns` first. `head(n)` and `tail(n)` keep the first or last `n` rows (default 5), and `slice(offset, length)` keeps a window. `limit`, `first` and `last` are the Polars aliases for `head(n)`, `head(1)` and `tail(1)`.
