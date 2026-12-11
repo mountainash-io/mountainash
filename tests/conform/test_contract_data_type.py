@@ -160,10 +160,14 @@ def test_narrowing_decimal_is_unsafe_equivalent():
     assert out.emitted[0].effective_type == DecimalDtype(5, 2)
 
 
-def test_lossy_decimal_still_requires_rounding():
+def test_lossy_decimal_uses_the_effective_rounding_policy():
     actual = {"v": DecimalDtype(5, 3)}
+    # Default policy rounds: LOSSY is reported and the cast proceeds.
+    out = _resolve(_spec({"v": _decimal_field(DecimalDtype(5, 2))}), ["v"], actual, _contract("coerce"))
+    assert out.drift.type_mismatches[0].safety == "lossy"
+    # Policy "error" refuses a conversion that is not already the declared decimal.
     with pytest.raises(DecimalConversionRequiredError):
-        _resolve(_spec({"v": _decimal_field(DecimalDtype(5, 2))}), ["v"], actual, _contract("coerce"))
+        _resolve(_spec({"v": _decimal_field(DecimalDtype(5, 2), rounding="error")}), ["v"], actual, _contract("coerce"))
     spec = _spec({"v": _decimal_field(DecimalDtype(5, 2), rounding="half_to_even")})
     for policy in ("coerce", "evolve", "freeze"):
         out = _resolve(spec, ["v"], actual, _contract(policy))
@@ -182,11 +186,15 @@ def test_decimal_widening_is_not_drift(policy):
     assert same.drift.type_mismatches == []
 
 
-def test_decimal_narrowing_requires_rounding_and_freezes():
+def test_decimal_narrowing_follows_rounding_policy_and_freezes():
     spec = _spec({"v": _decimal_field(DecimalDtype(3, 1))})
     actual = {"v": DecimalDtype(5, 2)}
+    out = _resolve(spec, ["v"], actual, _contract("coerce"))  # default policy rounds
+    assert out.drift.type_mismatches[0].safety == "narrowing"
     with pytest.raises(DecimalConversionRequiredError):
-        _resolve(spec, ["v"], actual, _contract("coerce"))
+        _resolve(
+            _spec({"v": _decimal_field(DecimalDtype(3, 1), rounding="error")}), ["v"], actual, _contract("coerce"),
+        )
     with pytest.raises(SchemaDriftError) as exc_info:
         _resolve(spec, ["v"], actual, _contract("freeze"))
     assert exc_info.value.drift.type_mismatches[0].safety == "narrowing"

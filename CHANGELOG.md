@@ -56,8 +56,8 @@
 - Unknown `FieldDefinition.type` names (`"nonsense"`, `"Integer"`) raise `UnknownDtypeError` at construction
 - `to_relation_dag(overrides=...)` raises `OverrideTargetNotTabular` for an override naming a non-tabular resource (it was dropped silently) and `UnknownOverrideTarget` for a name no resource has (message lists the valid names); both raise before anything is built
 - Drift reports now carry four cast-safety categories: `CastSafety.LOSSY` (`I64`/`U64` to `FP64`, `TIMESTAMP` to `DATE`, decimal pairs that only drop scale) and `CastSafety.NARROWING` (decimal pairs that lose integer digits). LOSSY is reported (`TypeDrift.safety == "lossy"`, `action == "coerce"`) and never enforced: the cast proceeds under every `data_type` policy and `freeze` does not raise. An integer column declared `number` now reports one `lossy` drift item (it reported none). NARROWING behaves as UNSAFE. The foreign-key check flags NARROWING and UNSAFE pairs, not LOSSY
-- Behaviour change, decimals: a LOSSY decimal pair such as `Decimal(5,3)` to `Decimal(5,2)` under `data_type="evolve"` or `"freeze"` now casts and requires `rounding` (`DecimalConversionRequiredError` without it) instead of keeping the source type or raising `SchemaDriftError`
-- Behaviour change, decimals: a lossless decimal widening (`Decimal(5,2)` to `Decimal(6,3)`) is no longer drift and needs no `rounding`
+- Behaviour change, decimals: a LOSSY decimal pair such as `Decimal(5,3)` to `Decimal(5,2)` under `data_type="evolve"` or `"freeze"` now casts by the effective rounding policy (default `half_to_even`; policy `"error"` raises `DecimalConversionRequiredError`) instead of keeping the source type or raising `SchemaDriftError`. It is reported as `lossy`
+- Behaviour change, decimals: a lossless decimal widening (`Decimal(5,2)` to `Decimal(6,3)`, `Decimal(38,3)`) is no longer drift, is a plain cast with no rounding, and is accepted under rounding policy `"error"`
 
 ## Unreleased — 2026-12-10 (windows and ranks, backlog 398, 376)
 
