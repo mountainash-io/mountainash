@@ -11,8 +11,8 @@ oracle's value or raises a declared, typed refusal; a declared deviation that st
 
 SQLite has no fixed-precision DECIMAL (Ibis lowers it to REAL), so its source is a physical
 ``DECIMAL(p, s)`` column filled by SQL literals and compared as floats. REAL holds about 15 significant
-significant digits: a value with more (after stripping trailing zeros, so 0.29 in DECIMAL(38, 18) has two)
-is not stored, the column rounds the literal itself; every other value must match the oracle.
+significant digits: a value with more (after stripping trailing zeros, so 0.29 in DECIMAL(38, 18) has two), or
+past 10**15 and not a double, is not stored (the column rounds the literal itself); every other value must match.
 """
 from __future__ import annotations
 
@@ -199,6 +199,16 @@ def _matches(route, actual, expected):
 REAL_SIGNIFICANT_DIGITS = 15  # a SQLite REAL holds ~15 significant digits; a longer value is not stored exactly
 
 
+def storable_as_real(value):
+    """A value a SQLite REAL keeps: at most 15 significant digits (trailing zeros do not count) and either below
+    10**15, where the spacing of doubles is under one eighth, or a double exactly (5e17 is, 3e37 is not)."""
+    return (
+        value is None
+        or significant_digits(value) <= REAL_SIGNIFICANT_DIGITS
+        and (abs(value) < 10**15 or D(float(value)) == value)
+    )
+
+
 def beyond_inferred_type(p, sc, s, inputs, mode):
     """True when a computed operand reaches past the type Ibis inferred for it: ``s`` at or beyond the inferred
     scale, or an operand or result with more integer digits than the inferred precision. DuckDB rounds such an
@@ -234,7 +244,7 @@ def check_cells(route, p, sc, mode, cells, *, shape=None, strict=False):
 
     if route == "ibis-sqlite":
         cells = {
-            s: [v for v in values if v is None or significant_digits(squared(v)) <= REAL_SIGNIFICANT_DIGITS]
+            s: [v for v in values if v is None or storable_as_real(squared(v))]
             for s, values in cells.items()
         }
     names = {s: f"v{i}" for i, s in enumerate(cells)}
