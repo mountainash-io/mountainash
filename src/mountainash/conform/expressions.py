@@ -615,8 +615,9 @@ def resolve_conform_output(
                     str(em.effective_type.value), apply_value_transforms,
                 )
         elif isinstance(em.effective_type, DecimalDtype):
-            # Exact decimals match only equal precision/scale. All other source types
-            # are mismatches resolved by the existing data_type policy below.
+            # Equal precision/scale and lossless (SAFE) widenings are not drift. Every other
+            # source type is a mismatch classified below; LOSSY is reported but coerces,
+            # NARROWING and UNSAFE are resolved by the data_type policy.
             if actual_shapes is not None or actual_dtypes is not None:
                 actual_decimal = (
                     actual_shape.decimal if actual_shape is not None
@@ -632,17 +633,25 @@ def resolve_conform_output(
                         actual_report = actual_dtype
                     else:
                         actual_report = None
-                    mismatch = TypeDrift(
-                        em.output_name,
-                        em.effective_type,
-                        actual_report,
-                        "unknown" if actual_report is None else "unsafe",
-                        None,
-                        "unknown" if actual_report is None else "representation",
-                        None if actual_report is None else str(actual_report),
-                        str(em.effective_type),
-                        apply_value_transforms,
-                    )
+                    if actual_report is None:
+                        decimal_safety = None
+                    elif isinstance(actual_report, (MountainashDtype, DecimalDtype)):
+                        decimal_safety = classify_cast(actual_report, em.effective_type)
+                    else:
+                        decimal_safety = CastSafety.UNSAFE
+                    # A lossless widening needs no rounding and no policy action.
+                    if decimal_safety is not CastSafety.SAFE:
+                        mismatch = TypeDrift(
+                            em.output_name,
+                            em.effective_type,
+                            actual_report,
+                            "unknown" if decimal_safety is None else decimal_safety.value,
+                            None,
+                            "unknown" if actual_report is None else "representation",
+                            None if actual_report is None else str(actual_report),
+                            str(em.effective_type),
+                            apply_value_transforms,
+                        )
             declared = None  # skip the canonical comparisons below
         if declared is not None and actual_shapes is not None:
             expected_shape = _expected_shape(em.effective_type)
@@ -708,12 +717,12 @@ def resolve_conform_output(
                     requirement,
                     apply_value_transforms,
                 )
-            elif classify_cast(actual_dtype, declared) is not CastSafety.SAFE:
+            elif (safety := classify_cast(actual_dtype, declared)) is not CastSafety.SAFE:
                 mismatch = TypeDrift(
                     em.output_name,
                     declared,
                     actual_dtype,
-                    "unsafe",
+                    safety.value,
                     None,
                     "cast_safety",
                     str(actual_dtype),
@@ -724,6 +733,11 @@ def resolve_conform_output(
             resolved.append(em)
             continue
         reported_action = contract.data_type
+        if mismatch.safety == "lossy":
+            # LOSSY is reported and never enforced: the cast proceeds whatever
+            # the contract's data_type says, so the report must not claim
+            # evolve/discard/freeze enforcement.
+            reported_action = "coerce"
         action = reported_action if apply_value_transforms else None
         applied = bool(
             apply_value_transforms
@@ -755,7 +769,7 @@ def resolve_conform_output(
         and contract.data_type == "freeze"
         and (
             has_non_native_structured_representation
-            or any(item.reason != "unknown" for item in type_mismatches)
+            or any(item.reason != "unknown" and item.safety != "lossy" for item in type_mismatches)
         )
         and raise_on_freeze
     ):
@@ -786,7 +800,12 @@ def resolve_conform_output(
                 child = emitted_by_name.get(local)
                 child_type = child.effective_type if child and child.effective_type is not None else (child.declared_type if child else None)
                 parent_type = parent.get(remote)
-                if isinstance(child_type, MountainashDtype) and isinstance(parent_type, MountainashDtype) and classify_cast(child_type, parent_type) is CastSafety.UNSAFE:
+                comparable = (
+                    isinstance(child_type, MountainashDtype) and isinstance(parent_type, MountainashDtype)
+                ) or (
+                    isinstance(child_type, DecimalDtype) and isinstance(parent_type, DecimalDtype)
+                )
+                if comparable and classify_cast(child_type, parent_type) in (CastSafety.UNSAFE, CastSafety.NARROWING):
                     key_changes.append(KeyDrift("fk_type_mismatch", [local], target, declared=parent_type, actual=child_type, action=contract.keys))
         if contract.keys == "freeze" and key_changes and raise_on_freeze:
             _raise_drift(key_changes=key_changes, node_identity=node_identity)
@@ -1115,9 +1134,14 @@ def _lower_decimal(
     precision 38; any other source goes through the exact text-parsing ``DECIMAL_CAST`` (precision <= 16).
     Policy ``"error"`` refuses a conversion that is not already the declared decimal.
     """
+    from mountainash.core.dtypes import CastSafety, classify_cast
+
     if rounding == ROUNDING_POLICY_ERROR:
         if shape.decimal == target:
             return expr
+        if shape.decimal is not None and classify_cast(shape.decimal, target) is CastSafety.SAFE:
+            # Lossless widening drops no digit: a plain cast, no rounding policy involved.
+            return _rescale_decimal(expr, shape.decimal, target, rounding, failure)
         raise DecimalConversionRequiredError(
             output_name, target, shape.detailed_dtype or shape.canonical_type or "an unknown type"
         )
@@ -1269,7 +1293,7 @@ def _lower_field_value(
         }
         integer = numeric - {MountainashDtype.FP32, MountainashDtype.FP64}
         temporal_fields = {
-            UniversalType.DATE: {MountainashDtype.DATE, MountainashDtype.STRING},
+            UniversalType.DATE: {MountainashDtype.DATE, MountainashDtype.TIMESTAMP, MountainashDtype.STRING},
             UniversalType.TIME: {MountainashDtype.TIME, MountainashDtype.STRING},
             UniversalType.DATETIME: {MountainashDtype.TIMESTAMP, MountainashDtype.STRING},
             UniversalType.DURATION: {

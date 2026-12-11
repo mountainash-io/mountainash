@@ -294,6 +294,7 @@ class FieldDefinition:
             from mountainash.validation.checks import validate_severity
             validate_severity("FieldDefinition", self.severity)
 
+        set_("type", UniversalType.ANY if self.type is None else parse_universal(self.type))
         self._declare_composition(set_)
 
         if self.dtype is not None and self.dtype is not SchemaTypeStatus.UNKNOWN:
@@ -519,7 +520,8 @@ class TableSchema:
 
         Args:
             columns: Dict mapping column names to type strings (e.g. "integer", "string")
-            **metadata: Additional metadata (title, description, primary_key)
+            **metadata: Any TableSchema keyword (title, description, primary_key,
+                foreign_keys, missing_values, fields_match, unique_keys, ...)
 
         Example:
             >>> schema = TableSchema.from_simple_dict({"id": "integer", "name": "string"})
@@ -529,9 +531,7 @@ class TableSchema:
                 name: FieldDefinition(type=parse_universal(type_str))
                 for name, type_str in columns.items()
             },
-            title=metadata.get("title"),
-            description=metadata.get("description"),
-            primary_key=metadata.get("primary_key"),
+            **metadata,
         )
 
     @classmethod

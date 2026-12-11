@@ -209,3 +209,39 @@ class TestFreezePolicy:
         assert mismatch.declared is MountainashDtype.I64
         assert mismatch.actual is MountainashDtype.STRING
         assert mismatch.action == "freeze"
+
+
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("policy", ["coerce", "evolve", "discard_value", "discard_row", "freeze"])
+class TestLossyIntegerAsNumber:
+    """Integer declared ``number``: LOSSY is reported and never enforced (281)."""
+
+    def test_lossy_reported_and_cast_proceeds(self, backend_name, policy, backend_factory):
+        df = backend_factory.create({"n": [1, 2, 3]}, backend_name)
+        spec = TableSchema(fields={"n": FieldDefinition(type=UniversalType.NUMBER)})
+        collected = ma.relation(df).conform(spec, contract={"data_type": policy}).collect_with_drift()
+        mismatches = collected.drift.type_mismatches
+        assert [m.safety for m in mismatches] == ["lossy"]
+        assert mismatches[0].action == "coerce"
+        out = ma.relation(collected.frame).to_polars()
+        assert out["n"].dtype == pl.Float64
+        assert out["n"].to_list() == [1.0, 2.0, 3.0]
+
+
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("policy", ["coerce", "evolve", "discard_value", "discard_row", "freeze"])
+class TestLossyTimestampAsDate:
+    """TIMESTAMP declared ``date``: LOSSY is reported and the cast still happens (281)."""
+
+    def test_lossy_reported_and_cast_proceeds(self, backend_name, policy, backend_factory):
+        import datetime as dt
+
+        df = backend_factory.create(
+            {"d": [dt.datetime(2024, 1, 2, 13, 45), dt.datetime(2024, 3, 4, 0, 0)]}, backend_name,
+        )
+        spec = TableSchema(fields={"d": FieldDefinition(type=UniversalType.DATE)})
+        collected = ma.relation(df).conform(spec, contract={"data_type": policy}).collect_with_drift()
+        assert [m.safety for m in collected.drift.type_mismatches] == ["lossy"]
+        out = ma.relation(collected.frame).to_polars()
+        assert out["d"].dtype == pl.Date
+        assert out["d"].to_list() == [dt.date(2024, 1, 2), dt.date(2024, 3, 4)]

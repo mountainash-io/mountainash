@@ -57,3 +57,19 @@ def test_resource_ref_relation_compatibility_method(tmp_path):
     rel = ResourceRef(res).relation()
 
     assert isinstance(rel._node, ResourceReadRelNode)
+
+
+def test_schema_makes_inline_resource_tabular():
+    res = DataResource(name="r", data=[{"a": 1}], schema={"fields": [{"name": "a", "type": "integer"}]})
+    assert ResourceRef(res).is_tabular
+    assert res.type is None and res.format is None      # stored descriptor untouched
+
+
+def test_dialect_makes_path_resource_tabular():
+    res = DataResource(name="s", path="x.txt", dialect={"delimiter": ";"})
+    assert ResourceRef(res).is_tabular
+    assert res.type is None and res.format is None
+
+
+def test_plain_file_stays_non_tabular():
+    assert not ResourceRef(DataResource(name="logo", path="logo.png", format="png")).is_tabular
