@@ -109,7 +109,8 @@ def _round_decimal_operand(dialect, x, s, mode):
                 return x                                   # no digit to drop: identity in every mode
             result = dt.Decimal(precision, s) if s >= 0 else dt.Decimal(min(38, precision + 1), 0)
         return _round_float(x.cast("float64"), s, mode, snap=True).cast(result)
-    if declared is not None and s >= declared[1]:
+    scale = x.type().scale if declared is None else declared[1]
+    if scale is not None and s >= scale:
         return x                                           # no digit to drop: identity in every mode
     if s >= 0 and mode == "half_away_from_zero":
         return x.round(s)                                  # native and exact; needs no metadata
@@ -130,16 +131,17 @@ def _round_float_positive(x, s, mode, snap=False):
     result is guarded.
 
     ``snap`` is for a decimal held as REAL: ``0.29 * 100`` is 28.999999999999996, which truncates a
-    unit, and ``0.285 * 100`` is 28.499999999999996, which is no tie. The product of a decimal is
-    an integer or a half up to binary noise, so a product within 2**-50 of its value of a multiple
-    of 0.5 is that multiple. A float is not a decimal: its product is judged as it is."""
+    unit, and ``0.285 * 100`` is 28.499999999999996, which is no tie. A REAL keeps 15 significant
+    digits of a decimal, so its product with a power of ten also has 15: rounding the product to
+    15 significant digits recovers the decimal product exactly (``round(p, 14 - floor(log10 p))``,
+    the exponent taken by comparison with the powers of ten, which are all native). A float is not
+    a decimal: its product is judged as it is."""
     p = 10**s if s < 19 else float(10**s)      # a Python int beyond int64 is not a SQL literal
     y = x * p
     ok = y.abs() < _EXACT                       # False for nan / inf / huge
     ya = ibis.ifelse(ok, y.abs(), 0.0)
     if snap:
-        halves = (ya * 2).round(0) / 2
-        ya = ibis.ifelse((ya - halves).abs() <= ya * 2.0**-50, halves, ya)
+        ya = _round_to_15_significant(ya)
     f = ya.floor()                              # int64
     diff = ya - f
     if mode == "to_zero":
@@ -149,6 +151,12 @@ def _round_float_positive(x, s, mode, snap=False):
         r = ibis.cases((diff < 0.5, f), (diff > 0.5, f + 1), else_=tie)
     signed = ibis.ifelse(y < 0, -r, r)
     return ibis.ifelse(ok, signed / p, x).cast(x.type())
+
+
+def _round_to_15_significant(a):
+    """``a >= 0`` (below 2**52) rounded to 15 significant digits; ROUND takes literal digit counts, 0 for 10**14 and up."""
+    branches = [(a >= 10.0**k, a.round(14 - k).cast("float64")) for k in range(14, -1, -1)]
+    return ibis.cases(*branches, else_=a.round(15).cast("float64"))
 
 
 def _up(mode, twice, p, tie_odd, positive):
