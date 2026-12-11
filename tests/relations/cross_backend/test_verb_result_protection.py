@@ -171,6 +171,41 @@ def test_one_node_under_two_windows_is_checked_in_each(backend_name, backend_fac
         getattr(rel, verb)(*outputs).to_dicts()
 
 
+NESTED = {
+    "two": lambda c: c.over("k").over("j"),
+    "three": lambda c: c.over("k").over("j").over("m"),
+    "ordered": lambda c: c.over("k", order_by="o").over("j", order_by="o"),
+}
+# (nesting, the one partition column that separates the invalid row from the valid group maximum)
+NESTED_CASES = [
+    pytest.param(nest, distinct, id=f"{nest}-{distinct}")
+    for nest, columns in (("two", "kj"), ("three", "kjm"), ("ordered", "kj"))
+    for distinct in columns
+]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", PROTECTED)
+@pytest.mark.parametrize("verb", ["select", "with_columns"])
+@pytest.mark.parametrize("nest,distinct", NESTED_CASES)
+def test_every_enclosing_window_reaches_the_marker(backend_name, backend_factory, verb, nest, distinct):
+    # Nested .over() keeps every partitioning in the user's expression, so the marker must too. Some
+    # routes cannot compile a nested window at all (pre-existing): protection then changes nothing.
+    outputs = lambda: [NESTED[nest](ma.col("v").max().dt.parse_xsd_duration(field_name="v")).alias("x")]
+    columns = {"k": [1, 1, 1], "j": [1, 1, 1], "m": [1, 1, 1], "o": [1, 2, 3]}
+    columns[distinct] = [1, 2, 3]
+    run = lambda v: getattr(ma.relation(backend_factory.create({"v": v, **columns}, backend_name)), verb)(*outputs()).to_dicts()
+    good, bad = ["P1D", "P1D", None], ["P1D", "A", None]
+    with ma.capability_policy(ma.CapabilityPolicy.trusted()):
+        unprotected_good, unprotected_bad = _outcome(lambda: run(good)), _outcome(lambda: run(bad))
+    assert _outcome(lambda: run(good)) == unprotected_good
+    if unprotected_bad[0] == "rows":
+        with pytest.raises(BackendCapabilityError):
+            run(bad)
+    else:
+        assert _outcome(lambda: run(bad)) == unprotected_bad
+
+
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name,build,raises", SHAPE_CASES)
 @pytest.mark.parametrize("verb", ["select", "with_columns"])

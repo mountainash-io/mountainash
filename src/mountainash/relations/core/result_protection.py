@@ -152,8 +152,9 @@ def marker_for(
             ScalarFunctionNode(function_key=FKEY_SUBSTRAIT_SCALAR_COMPARISON.IS_NULL, arguments=[node]),
         ],
     )
-    for window in reversed(call.windows):
-        if _reduction(condition, native_shape) is True:
+    if call.windows and _reduction(condition, native_shape) is True:
+        # Every enclosing window, innermost first, as the user's expression nests them.
+        for window in reversed(call.windows):
             condition = OverNode(expression=condition, window_spec=window.window_spec)
     # Reduce only a per-row condition: one already built on an aggregate (or constant) is scalar.
     if reduced and _reduction(condition, native_shape) not in (True, None):
