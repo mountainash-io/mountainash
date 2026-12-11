@@ -124,9 +124,12 @@ REDUCING = [
     ("aggregate-input", lambda p: [ma.col("v").max().dt.parse_xsd_duration(field_name="v").alias("x")], PROTECTED, "data"),
     ("constant-and-count", lambda p: [ma.lit("P1D").dt.parse_xsd_duration(field_name="v").alias("x"), ma.len().alias("n")], PROTECTED, "never"),
     ("constant-invalid-and-count", lambda p: [ma.lit("bogus").dt.parse_xsd_duration(field_name="v").alias("x"), ma.len().alias("n")], PROTECTED, "always"),
+    # The call's input aggregates inside the window: the marker must keep the enclosing .over(...).
+    ("windowed-input", lambda p: [ma.col("v").max().dt.parse_xsd_duration(field_name="v").over("k").alias("x")], PROTECTED, "data"),
     # Native expressions carry their shape in the compiled native, not in the AST.
     ("native-count", lambda p: [p.max().alias("m"), ma.native(nw.len()).alias("n")], NARWHALS_PROTECTED, "data"),
     ("native-computed-aggregate", lambda p: [p.max().alias("m"), ma.native(nw.col("k").sum() + 1).alias("n")], NARWHALS_PROTECTED, "data"),
+    ("native-scalar-input", lambda p: [ma.native(nw.col("v").max()).dt.parse_xsd_duration(field_name="v").alias("x")], NARWHALS_PROTECTED, "data"),
     ("native-row", lambda p: [p.max().alias("m"), ma.native(nw.col("k")).alias("n")], NARWHALS_PROTECTED, "data"),
     ("row-and-native-count", lambda p: [p.alias("x"), ma.native(nw.len()).alias("n")], NARWHALS_PROTECTED, "data"),
 ]
@@ -135,6 +138,18 @@ SHAPE_CASES = [
     for case_id, build, routes, raises in REDUCING
     for backend in routes
 ]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", PROTECTED)
+@pytest.mark.parametrize("verb", ["select", "with_columns"])
+def test_window_keeps_the_marker_per_partition(backend_name, backend_factory, verb):
+    # The invalid value is not the global maximum: a marker that lost its .over("k") evaluates the
+    # input aggregate globally, sees "P1D", and stays silent.
+    windowed = lambda: ma.col("v").max().dt.parse_xsd_duration(field_name="v").over("k").alias("x")
+    rel = ma.relation(backend_factory.create({"v": ["P1D", "A", None], "k": [1, 2, 3]}, backend_name))
+    with pytest.raises(BackendCapabilityError):
+        getattr(rel, verb)(windowed()).to_dicts()
 
 
 @pytest.mark.cross_backend

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from mountainash.expressions.core.expression_api.api_base import BaseExpressionAPI
@@ -40,24 +41,33 @@ def _is_throw(node: ScalarFunctionNode) -> bool:
     return getattr(behaviour, "value", behaviour) == "throw"
 
 
-def find_protected_calls(expressions: Iterable[Any], is_protected: Callable[[Any], bool]) -> list[ScalarFunctionNode]:
+@dataclass(frozen=True)
+class ProtectedCall:
+    """A protected throw-mode call and the ``.over(...)`` nodes enclosing it (outermost first)."""
+
+    node: ScalarFunctionNode
+    windows: tuple[OverNode, ...] = ()
+
+
+def find_protected_calls(expressions: Iterable[Any], is_protected: Callable[[Any], bool]) -> list[ProtectedCall]:
     from mountainash.relations.core.unified_visitor.relation_visitor import _expression_children
 
-    found: list[ScalarFunctionNode] = []
+    found: list[ProtectedCall] = []
     seen: set[int] = set()
 
-    def walk(value: Any) -> None:
+    def walk(value: Any, windows: tuple[OverNode, ...]) -> None:
         node = _as_node(value)
         if not isinstance(node, ExpressionNode) or id(node) in seen:
             return
         seen.add(id(node))
         if isinstance(node, ScalarFunctionNode) and _is_throw(node) and is_protected(node.function_key):
-            found.append(node)
+            found.append(ProtectedCall(node, windows))
+        inner = (*windows, node) if isinstance(node, OverNode) else windows
         for child in _expression_children(node):
-            walk(child)
+            walk(child, inner)
 
     for expression in expressions:
-        walk(expression)
+        walk(expression, ())
     return found
 
 
@@ -74,8 +84,11 @@ def declared_output_names(expressions: Iterable[Any]) -> set[str]:
     return names
 
 
-def _reduction(value: Any) -> Any:
-    """True: one value per input relation (aggregate); False: one per row; None: constant; _UNKNOWN: native."""
+def _reduction(value: Any, native_shape: Callable[[Any], bool | None] | None = None) -> Any:
+    """True: one value per input relation (aggregate); False: one per row; None: constant; _UNKNOWN: native.
+
+    ``native_shape(native_expression)`` classifies a native literal node (None = unknown).
+    """
     from mountainash.relations.core.unified_visitor.relation_visitor import _expression_children
 
     node = _as_node(value)
@@ -84,12 +97,15 @@ def _reduction(value: Any) -> Any:
     if not isinstance(node, ExpressionNode):
         return _UNKNOWN
     if isinstance(node, LiteralNode):
-        return _UNKNOWN if node.is_native else None
+        if not node.is_native:
+            return None
+        scalar = native_shape(node.value) if native_shape is not None else None
+        return _UNKNOWN if scalar is None else scalar
     if isinstance(node, (WindowFunctionNode, OverNode, FieldReferenceNode)):
         return False
     if isinstance(node.function_key, _AGGREGATES):
         return True
-    shapes = [_reduction(child) for child in _expression_children(node)]
+    shapes = [_reduction(child, native_shape) for child in _expression_children(node)]
     if any(shape is False for shape in shapes):
         return False
     if any(shape is _UNKNOWN for shape in shapes):
@@ -114,15 +130,28 @@ def projection_is_reduced(
     return bool(shapes) and all(shape is not False for shape in shapes) and any(shape is True for shape in shapes)
 
 
-def marker_for(call: ScalarFunctionNode, alias: str, *, reduced: bool) -> ScalarFunctionNode:
+def marker_for(
+    call: ProtectedCall, alias: str, *, reduced: bool,
+    native_shape: Callable[[Any], bool | None] | None = None,
+) -> ScalarFunctionNode:
+    """The marker column ``input.is_not_null() & call.is_null()`` for one protected call.
+
+    A condition built on an aggregate (``parse(v.max())``) is scalar unless its call sat inside a
+    window: the marker then keeps that ``.over(...)`` so the aggregate stays per partition.
+    ``native_shape`` classifies native expressions inside the condition (see ``_reduction``).
+    """
+    node = call.node
     condition = ScalarFunctionNode(
         function_key=FKEY_SUBSTRAIT_SCALAR_BOOLEAN.AND,
         arguments=[
-            ScalarFunctionNode(function_key=FKEY_SUBSTRAIT_SCALAR_COMPARISON.IS_NOT_NULL, arguments=[call.arguments[0]]),
-            ScalarFunctionNode(function_key=FKEY_SUBSTRAIT_SCALAR_COMPARISON.IS_NULL, arguments=[call]),
+            ScalarFunctionNode(function_key=FKEY_SUBSTRAIT_SCALAR_COMPARISON.IS_NOT_NULL, arguments=[node.arguments[0]]),
+            ScalarFunctionNode(function_key=FKEY_SUBSTRAIT_SCALAR_COMPARISON.IS_NULL, arguments=[node]),
         ],
     )
+    for window in reversed(call.windows):
+        if _reduction(condition, native_shape) is True:
+            condition = OverNode(expression=condition, window_spec=window.window_spec)
     # Reduce only a per-row condition: one already built on an aggregate (or constant) is scalar.
-    if reduced and _reduction(condition) not in (True, None):
+    if reduced and _reduction(condition, native_shape) not in (True, None):
         condition = ScalarFunctionNode(function_key=FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR, arguments=[condition])
     return ScalarFunctionNode(function_key=FKEY_MOUNTAINASH_NAME.ALIAS, arguments=[condition], options={"name": alias})

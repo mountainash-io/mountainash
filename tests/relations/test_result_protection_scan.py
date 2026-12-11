@@ -4,12 +4,8 @@ import pytest
 import mountainash as ma
 import narwhals as nw
 
-from mountainash.expressions.core.expression_system.function_keys.enums import (
-    FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
-    FKEY_SUBSTRAIT_SCALAR_BOOLEAN,
-)
 from mountainash.relations.core.result_protection import (
-    declared_output_names, find_protected_calls, marker_for, projection_is_reduced,
+    declared_output_names, find_protected_calls, projection_is_reduced,
 )
 
 P = lambda **kw: ma.col("v").dt.parse_xsd_duration(field_name="v", **kw)
@@ -19,7 +15,7 @@ ANY_KEY = lambda key: True
 def test_finds_a_call_under_wrappers_and_dedupes_shared_nodes():
     call = P()
     found = find_protected_calls([ma.coalesce(call, ma.lit("f")).alias("w"), call.is_null().alias("n")], ANY_KEY)
-    assert len(found) == 1 and found[0] is call._node
+    assert len(found) == 1 and found[0].node is call._node
 
 
 def test_ignores_null_policy_unprotected_keys_strings_and_native_expressions():
@@ -30,7 +26,7 @@ def test_ignores_null_policy_unprotected_keys_strings_and_native_expressions():
 
 def test_finds_several_distinct_calls_in_order():
     a, b = P(), ma.col("w").dt.parse_xsd_duration(field_name="w")
-    assert [c.diagnostic_context["field_name"] for c in find_protected_calls([a.alias("x"), b.alias("y")], ANY_KEY)] == ["v", "w"]
+    assert [c.node.diagnostic_context["field_name"] for c in find_protected_calls([a.alias("x"), b.alias("y")], ANY_KEY)] == ["v", "w"]
 
 
 @pytest.mark.parametrize("build,expected", [
@@ -65,12 +61,9 @@ def test_declared_output_names_include_root_aliases_over_native_expressions():
     assert declared_output_names(outputs) == {"x", "n", "k", "w"}
 
 
-@pytest.mark.parametrize("build,reduced,expected", [
-    (lambda: P(), False, FKEY_SUBSTRAIT_SCALAR_BOOLEAN.AND),
-    (lambda: P(), True, FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR),                   # per-row condition in an aggregate select
-    (lambda: ma.col("v").max().dt.parse_xsd_duration(field_name="v"), True, FKEY_SUBSTRAIT_SCALAR_BOOLEAN.AND),  # already scalar
-    (lambda: ma.lit("P1D").dt.parse_xsd_duration(field_name="v"), True, FKEY_SUBSTRAIT_SCALAR_BOOLEAN.AND),     # constant
-])
-def test_marker_is_reduced_only_when_its_condition_is_per_row(build, reduced, expected):
-    marker = marker_for(build()._node, "m", reduced=reduced)
-    assert marker.arguments[0].function_key is expected
+def test_a_call_carries_the_window_that_encloses_it():
+    windowed = ma.col("v").max().dt.parse_xsd_duration(field_name="v").over("k")
+    (call,) = find_protected_calls([windowed.alias("x")], ANY_KEY)
+    assert call.node is windowed._node.expression and [w.window_spec for w in call.windows] == [windowed._node.window_spec]
+    (plain,) = find_protected_calls([P().alias("x")], ANY_KEY)
+    assert plain.windows == ()

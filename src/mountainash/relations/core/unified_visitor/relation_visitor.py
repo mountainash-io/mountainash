@@ -542,11 +542,14 @@ class UnifiedRelationVisitor:
         if self._owned_checks_by_node or id(node) in self._local_checks_by_node:
             from mountainash.relations.core.structured_lineage import propagate_owned_residue
 
-            child_checks = [self._owned_checks_by_node.get(id(child), ())
-                            for child in self._relation_children(node, op)]
-            carried = propagate_owned_residue(
-                node, child_checks, output_names_resolver=self._ref_output_names,
-            )
+            children = self._relation_children(node, op)
+            if children:
+                carried = propagate_owned_residue(
+                    node, [self._owned_checks_by_node.get(id(child), ()) for child in children],
+                    output_names_resolver=self._ref_output_names,
+                )
+            else:  # A DAG ref has no relation child: its adopted envelope checks stay owned by it.
+                carried = self._owned_checks_by_node.get(id(node), ())
             output_checks = (*carried, *self._local_checks_by_node.get(id(node), ()))
             self._owned_checks_by_node[id(node)] = output_checks
             self.owned_residue_checks = list(output_checks)
@@ -618,9 +621,16 @@ class UnifiedRelationVisitor:
         node_id = f"protect:{MARKER_TOKEN}:{len(self.residue_checks)}"
         trace = self._active_diagnostic_trace()
         markers, checks = [], []
-        for index, call in enumerate(calls):
+
+        def native_shape(native: Any) -> bool | None:
+            return self.backend.native_projection_is_scalar(relation, native)
+
+        for index, protected_call in enumerate(calls):
+            call = protected_call.node
             alias = self._marker_alias(node_id, index, occupied)
-            markers.append(self.compile_expression(marker_for(call, alias, reduced=reduced)))
+            markers.append(self.compile_expression(
+                marker_for(protected_call, alias, reduced=reduced, native_shape=native_shape),
+            ))
             trace.record(call, backend_family=self.backend.backend_type, dialect=dialect, conform_node_id=node_id)
             checks.append(MaterializationResidueCheck(
                 call.function_key, call.diagnostic_context.get("field_name", ""), alias,

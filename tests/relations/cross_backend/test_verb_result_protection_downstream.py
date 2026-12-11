@@ -89,3 +89,42 @@ def test_dag_collect_is_protected(backend_name, backend_factory, verb):
     assert "x" in build({"v": ["P1D", "P2D", None], "k": [1, 2, 3]}).collect("a").columns
     with pytest.raises(BackendCapabilityError):
         build(BAD).collect("a")
+
+
+def _ref_dag(backend_factory, backend_name, data, verb):
+    dag = RelationDAG()
+    dag.add("p", getattr(ma.relation(backend_factory.create(data, backend_name)), verb)(P().alias("x"), "k"))
+    return dag
+
+
+GOOD = {"v": ["P1D", "P2D", None], "k": [1, 2, 3]}
+REF_USES = [
+    pytest.param(lambda dag: dag.ref("p"), id="bare-ref"),
+    pytest.param(lambda dag: dag.ref("p").select("x"), id="ref-select-discharges"),
+    pytest.param(lambda dag: dag.ref("p").filter(ma.col("k") >= 2), id="ref-filter-keeps-bad"),
+]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", PROTECTED)
+@pytest.mark.parametrize("verb", ["with_columns", "select"])
+@pytest.mark.parametrize("use", REF_USES)
+def test_adopted_checks_survive_a_dag_ref(backend_name, backend_factory, verb, use):
+    # visit_ref adopts the referenced envelope; its checks must stay owned by the ref node so the
+    # terminal checks and strips them and a marker-dropping projection discharges them.
+    with pytest.raises(BackendCapabilityError):
+        use(_ref_dag(backend_factory, backend_name, BAD, verb)).to_dicts()
+    rows = use(_ref_dag(backend_factory, backend_name, GOOD, verb)).to_dicts()
+    assert not [name for name in rows[0] if name.startswith("__ma_residue")]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", PROTECTED)
+def test_registered_downstream_ref_keeps_the_check(backend_name, backend_factory):
+    def build(data):
+        dag = _ref_dag(backend_factory, backend_name, data, "with_columns")
+        dag.add("q", dag.ref("p").select("x"))
+        return dag
+    assert [row["x"] for row in ma.relation(build(GOOD).collect("q")).to_dicts()] == ["P1D", "P2D", None]
+    with pytest.raises(BackendCapabilityError):
+        build(BAD).collect("q")
