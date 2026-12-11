@@ -982,26 +982,18 @@ def test_mixed_native_and_transported_consumers_reject_only_the_transported_fiel
         propagate_structured_plans(node(RS.DISTINCT), [plans], MappingProxyType({}))
 
 
-@pytest.mark.parametrize("action", ["discard_value", "discard_row"])
-def test_native_field_with_a_pending_discard_is_still_rejected(action):
-    """Decoding can still null a native value or drop its row under a discard
-    action, so reading it first would give a different answer."""
+@pytest.mark.parametrize("action", ["coerce", "discard_value", "discard_row"])
+def test_native_field_is_resolved_under_every_action(action):
+    """Nothing after native conform changes a native value, so reading it is safe."""
     plans = MappingProxyType({"payload": native_plan(configured_action=action)})
     for operation, attrs in (
         (RS.FILTER, {"predicate": ma.col("payload").is_null()}),
         (RM.TOP_K, {"options": {"by": "payload"}}),
         (RS.DISTINCT, {}),
     ):
-        with pytest.raises(UnsupportedStructuredTransportUse, match="payload"):
-            propagate_structured_plans(node(operation, **attrs), [plans], MappingProxyType({}))
-
-    # A declared action that is not applied changes nothing later.
-    structural = MappingProxyType({
-        "payload": native_plan(configured_action=action, apply_value_transforms=False),
-    })
-    propagate_structured_plans(
-        node(RS.FILTER, predicate=ma.col("payload").is_null()), [structural], MappingProxyType({}),
-    )
+        assert propagate_structured_plans(
+            node(operation, **attrs), [plans], MappingProxyType({}),
+        ) == plans
 
 
 @pytest.mark.cross_backend
@@ -1009,14 +1001,12 @@ def test_native_field_with_a_pending_discard_is_still_rejected(action):
     "backend_name",
     [name for name in NATIVE_STRUCTURED_BACKENDS if name not in OPAQUE_STRUCTURED_BACKENDS],
 )
-def test_native_discard_value_filter_is_rejected_end_to_end(backend_name, backend_factory):
-    """`discard_value` nulls a native list holding a non-finite number at
-    decoding, so a null test before decoding would miss that row."""
+def test_native_discard_value_filter_runs_end_to_end(backend_name, backend_factory):
     from mountainash.typespec.spec import FieldDefinition, TableSchema
     from mountainash.typespec.universal_types import UniversalType as U
 
     data = backend_factory.create(
-        {"id": [1, 2], "payload": [[float("inf")], [1.0]]}, backend_name,
+        {"id": [1, 2, 3], "payload": [[float("inf")], None, [1.0]]}, backend_name,
     )
     relation = ma.relation(data).conform(
         TableSchema(fields={
@@ -1024,8 +1014,8 @@ def test_native_discard_value_filter_is_rejected_end_to_end(backend_name, backen
         }),
         contract={"data_type": "discard_value"},
     )
-    with pytest.raises(UnsupportedStructuredTransportUse, match="payload"):
-        relation.filter(ma.col("payload").is_null()).to_dicts()
+    kept = relation.filter(ma.col("payload").is_not_null()).sort("id").to_dicts()
+    assert [row["id"] for row in kept] == [1, 3]
 
 
 def test_union_all_compares_declared_values_type_sensitively():

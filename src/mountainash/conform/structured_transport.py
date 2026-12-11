@@ -116,11 +116,11 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _normalize_native(value: Any) -> Any:
-    if value is None or isinstance(value, (str, bool, int, Decimal, date, datetime, time, timedelta)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("non-finite native number")
+    """Normalise an untyped Python container. It must be list- or struct-shaped
+    with string keys and scalar leaves; JSON's leaf rules do not apply to it."""
+    if value is None or isinstance(
+        value, (str, bool, int, float, bytes, Decimal, date, datetime, time, timedelta)
+    ):
         return value
     if isinstance(value, (list, tuple)):
         return [_normalize_native(item) for item in value]
@@ -163,7 +163,7 @@ def _all_numbers_are_finite(value: Any) -> None:
 def decode_structured_value(
     value: Any, *, expected_root: StructuredRoot
 ) -> list[Any] | dict[str, Any] | None | InvalidStructuredValue:
-    """Decode one physical carrier without accepting ambiguous JSON or Python values."""
+    """Parse JSON text under RFC 8259, or normalise an untyped Python container."""
     try:
         decoded = (
             json.loads(value, object_pairs_hook=_unique_object, parse_constant=_reject_constant)

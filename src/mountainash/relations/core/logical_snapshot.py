@@ -9,6 +9,7 @@ from mountainash.conform.errors import ConformTransformError
 from mountainash.conform.structured_transport import (
     INVALID_STRUCTURED_VALUE,
     StructuredActionConsumer,
+    StructuredCarrier,
     StructuredFieldPlanMap,
     resolve_structured_cell,
     transport_arrow_dtype,
@@ -305,7 +306,9 @@ def resolve_logical_snapshot(
     *,
     consumer: StructuredActionConsumer = StructuredActionConsumer.LOGICAL_EGRESS,
 ) -> ResolvedLogicalSnapshot:
-    """Decode every transported cell once and combine discard-row masks."""
+    """Decode every transported cell once and combine discard-row masks.
+
+    Native fields are left as they are."""
     row_count = len(snapshot.row_ordinals)
     if any(len(column) != row_count for column in snapshot.columns.values()):
         raise ValueError("logical snapshot columns must share the ordinal length")
@@ -319,6 +322,13 @@ def resolve_logical_snapshot(
     for field_name, plan in plans.items():
         physical = snapshot.columns.get(field_name)
         if physical is None:
+            continue
+        if plan.carrier is StructuredCarrier.NATIVE:
+            # A native value is already its logical value: it is not decoded,
+            # filled, discarded or judged. Egress keeps the column untouched;
+            # validation only needs the cells as Python objects.
+            if consumer is not StructuredActionConsumer.LOGICAL_EGRESS:
+                resolved_transport[field_name] = tuple(_python_value(value) for value in physical)
             continue
         typed = (
             consumer is StructuredActionConsumer.LOGICAL_EGRESS

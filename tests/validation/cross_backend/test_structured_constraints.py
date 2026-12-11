@@ -1,5 +1,7 @@
 """Structured Frictionless constraints execute against logical containers cross-backend."""
 
+import math
+
 import pytest
 
 import mountainash as ma
@@ -500,3 +502,19 @@ class TestCoerceFalseStructuredValidation:
         assert summary["status"] == "failed", backend_name
         failure = result.failure_cases.row(0, named=True)
         assert failure["instance_path"] == "/id", backend_name
+
+
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+def test_validation_accepts_native_non_finite_and_rejects_json_text(backend_name, backend_factory):
+    """SQLite cannot hold the native list; its JSON-text case is covered by ALL_BACKENDS tests above."""
+    spec = TableSchema(fields={"p": FieldDefinition(type=UniversalType.ARRAY)}, missing_values=[])
+    native = ma.datacontract(spec).validate_datacontract(
+        backend_factory.create({"p": [[math.inf], [1.0]]}, backend_name)
+    )
+    assert native.passes
+    text = ma.datacontract(spec).validate_datacontract(
+        backend_factory.create({"p": ["[Infinity]", "[1.0]"]}, backend_name)
+    )
+    assert {
+        row["check_id"]: row["fail_count"] for row in text.check_summaries.to_dicts()
+    } == {"p_type_format": 1}

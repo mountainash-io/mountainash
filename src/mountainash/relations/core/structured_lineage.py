@@ -109,13 +109,9 @@ def _raise(field_name: str, plan: StructuredFieldPlan, node: Any, consumer: str)
 def _unresolved(plan: StructuredFieldPlan) -> bool:
     """Whether logical decoding can still change the field's values or rows.
 
-    True for a JSON-text or opaque carrier, and for a native carrier whose
-    applied action discards invalid values or rows. Any other native list or
-    struct already is its logical value, so ordinary operations may read it."""
-    return plan.carrier is not StructuredCarrier.NATIVE or (
-        plan.apply_value_transforms
-        and plan.configured_action in {"discard_value", "discard_row"}
-    )
+    True for a JSON-text or opaque carrier. A native list or struct already
+    is its logical value, so ordinary operations may read it."""
+    return plan.carrier is not StructuredCarrier.NATIVE
 
 
 def _same_declared_semantics(left: StructuredFieldPlan, right: StructuredFieldPlan) -> bool:
