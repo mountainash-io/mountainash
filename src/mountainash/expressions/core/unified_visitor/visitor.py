@@ -1058,18 +1058,25 @@ class UnifiedExpressionVisitor:
     def _frame_leaf_arguments(self, function_key: Any, window_spec: Any = None) -> Iterator[None]:
         """Mark the arguments of a frame-sensitive call under a row frame as nested.
 
-        A frame-sensitive call compiled inside them binds ``__window__.nested_framed``.
+        A frame-sensitive call compiled inside them binds ``__window__.nested_framed``, and sees the window
+        as its context when the call carries its own window spec.
         """
         spec = window_spec or self._over_window_spec
         framed = spec is not None and (spec.lower_bound is not None or spec.upper_bound is not None)
         if not (framed and is_frame_sensitive_operation(function_key)):
             yield
             return
+        # A call with its own window spec (first_value().over(...)) has no enclosing OverNode, so its arguments
+        # would fail the missing-context check before the nested-call refusal could see them.
+        previous = self._over_window_spec
+        if previous is None:
+            self._over_window_spec = spec
         self._frame_leaf_depth += 1
         try:
             yield
         finally:
             self._frame_leaf_depth -= 1
+            self._over_window_spec = previous
 
     def _frame_leaf(self, function_key: Any, expression: Any, window_spec: Any = None) -> Any:
         """Let a backend that frames each call (Polars) apply the row frame to one frame-sensitive call.

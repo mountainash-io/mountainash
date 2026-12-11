@@ -25,6 +25,7 @@
 
 ### Fixed
 - Polars `nth_value` returns NULL beyond the partition or frame instead of raising `OutOfBoundsError`, and `nth_value(...).over("g")` no longer raises `ShapeError`.
+- A window function nested inside a framed `first_value`/`last_value`/`nth_value` (`col("v").lag().first_value().over(..., rows_between=...)`) now meets the declared nested-call refusal on Polars instead of a `ValueError` ("requires .over()") from the missing-context check.
 
 ### Known divergences recorded
 - Polars evaluates a frame with rolling windows: the cost grows with the frame length, so a frame with an unbounded side on a very large partition is slow (300,000 rows in 100 partitions: `(-1, 0)` 0.03 s, `(None, 0)` 1.6 s). Use `cum_*` for running totals.
@@ -35,6 +36,7 @@
 
 ### Fixed
 - Null sort keys now order the same way on Polars and Ibis in every window (`cum_sum`, `cum_max` and the other cumulative functions, `lag`, `lead`, `diff`, `first_value`, `last_value`, `nth_value`, and frames): they sort **after** the other values in ascending and descending order, as the window sort field's `nulls_last=True` default says. Polars sorted them first, so `col("v").cum_sum().over("g", order_by="o")` on `o=[2, null, 1, null, 3, null]` gave `[160, 20, 150, 60, 210, 120]` on Polars and `[40, 110, 30, 150, 90, 210]` on Ibis; both now give the Ibis result. An explicit `nulls_last=False` on a window sort field (built on the AST, `.over(order_by=...)` cannot set it) is honoured per key, in either direction, on Polars and Ibis. Rank functions are unchanged (they skip null keys).
+- A window that holds a rank-family function (`percent_rank() + lag(v)` over several order keys) orders every call in it by the rank ordering on Polars and Ibis alike: rows whose keys are all null last, a partially-null row's null key first, in either direction. Polars applied nulls-last to the `lag`/`lead` beside the rank while Ibis used the rank ordering. Composites without a rank keep nulls last.
 
 ### Known divergences recorded
 - Narwhals `.over(order_by=)` has no null-placement option, so Narwhals windows sort null keys where the underlying engine does (first on the Polars- and PyArrow-backed routes in the probes), unlike Polars and Ibis. Pinned with strict expectations in `test_window_null_order.py`.

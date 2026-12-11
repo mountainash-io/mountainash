@@ -377,6 +377,14 @@ INNER_WINDOW_CALLS = {
     "first_value": lambda: ma.col("v").first_value(),
     "nth_value": lambda: ma.col("v").nth_value(2),
 }
+INNER_VALUE_ACCESS_CALLS = {
+    **{name: INNER_WINDOW_CALLS[name] for name in ("lag", "first_value", "nth_value")},
+    "lead": lambda: ma.col("v").lead(1),
+    "last_value": lambda: ma.col("v").last_value(),
+    "percent_rank": lambda: ma.col("v").percent_rank(),
+    "cume_dist": lambda: ma.col("v").cume_dist(),
+    "ntile": lambda: ma.col("v").ntile(2),
+}
 IBIS_REJECTIONS = (duckdb.BinderException, sqlite3.OperationalError, BackendCapabilityError, AttributeError)
 
 
@@ -385,12 +393,12 @@ IBIS_REJECTIONS = (duckdb.BinderException, sqlite3.OperationalError, BackendCapa
 class TestNestedFrameCalls:
     """SQL rejects a window call nested inside another (DuckDB BinderException, SQLite OperationalError)."""
 
-    def _run_nested(self, backend_name, backend_factory, expr):
+    def _run_nested(self, backend_name, backend_factory, expr, narwhals_error="rows_between"):
         if backend_name in POLARS:
             with pytest.raises(BackendCapabilityError, match="nested"):
                 _run(backend_name, backend_factory, expr)
         elif backend_name in NARWHALS:
-            with pytest.raises(BackendCapabilityError, match="rows_between"):
+            with pytest.raises(BackendCapabilityError, match=narwhals_error):
                 _run(backend_name, backend_factory, expr)
         else:
             with pytest.raises(IBIS_REJECTIONS):
@@ -408,6 +416,18 @@ class TestNestedFrameCalls:
     def test_window_function_nested_in_a_framed_aggregate_is_refused(self, backend_name, backend_factory, name):
         expr = INNER_WINDOW_CALLS[name]().sum().over("g", order_by="o", rows_between=(-1, 0))
         self._run_nested(backend_name, backend_factory, expr)
+
+    @pytest.mark.parametrize("outer", ["first_value", "last_value", "nth_value"])
+    @pytest.mark.parametrize("name", sorted(INNER_VALUE_ACCESS_CALLS))
+    def test_window_function_nested_in_framed_value_access_is_refused(self, backend_name, backend_factory, name, outer):
+        """``first_value`` and friends carry their own window spec (no enclosing OverNode): the nested-call
+        refusal, not the missing-``.over()`` check, must see the call beneath them."""
+        call = INNER_VALUE_ACCESS_CALLS[name]()
+        build = {"first_value": lambda e: e.first_value(), "last_value": lambda e: e.last_value(), "nth_value": lambda e: e.nth_value(2)}
+        expr = build[outer](call).over("g", order_by="o", rows_between=(-1, 0))
+        # Narwhals has no percent_rank, cume_dist or ntile: its own declared refusal comes first.
+        narwhals_error = None if name in ("percent_rank", "cume_dist", "ntile") else "rows_between"
+        self._run_nested(backend_name, backend_factory, expr, narwhals_error)
 
     def test_window_function_beside_a_framed_aggregate_is_not_nested(self, backend_name, backend_factory):
         v, frame = DATA["v"], (-1, 0)
