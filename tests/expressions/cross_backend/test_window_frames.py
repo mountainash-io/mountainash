@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 import statistics
 
+import duckdb
 import pytest
 
 import mountainash as ma
@@ -361,6 +362,77 @@ class TestUnloweredAggregates:
         else:
             with pytest.raises(ibis_errors[backend_name]):
                 _run(backend_name, backend_factory, expr)
+
+
+# Window functions the compiler reaches through ``.sum()`` below. Ibis rejects each natively, in different ways
+# (engine error, its rank-plus-frame refusal, or an AttributeError for ``first_value().sum()``).
+INNER_WINDOW_CALLS = {
+    "lag": lambda: ma.col("v").lag(1),
+    "lead": lambda: ma.col("v").lead(1),
+    "cum_sum": lambda: ma.col("v").cum_sum(),
+    "diff": lambda: ma.col("v").diff(),
+    "row_number": lambda: ma.col("v").row_number(),
+    "dense_rank": lambda: ma.col("v").dense_rank(),
+    "forward_fill": lambda: ma.col("v").forward_fill(),
+    "first_value": lambda: ma.col("v").first_value(),
+    "nth_value": lambda: ma.col("v").nth_value(2),
+}
+IBIS_REJECTIONS = (duckdb.BinderException, sqlite3.OperationalError, BackendCapabilityError, AttributeError)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+class TestNestedFrameCalls:
+    """SQL rejects a window call nested inside another (DuckDB BinderException, SQLite OperationalError)."""
+
+    def _run_nested(self, backend_name, backend_factory, expr):
+        if backend_name in POLARS:
+            with pytest.raises(BackendCapabilityError, match="nested"):
+                _run(backend_name, backend_factory, expr)
+        elif backend_name in NARWHALS:
+            with pytest.raises(BackendCapabilityError, match="rows_between"):
+                _run(backend_name, backend_factory, expr)
+        else:
+            with pytest.raises(IBIS_REJECTIONS):
+                _run(backend_name, backend_factory, expr)
+
+    def test_aggregate_nested_in_an_aggregate_is_refused(self, backend_name, backend_factory):
+        expr = (ma.col("v") - ma.col("v").mean()).sum().over("g", order_by="o", rows_between=(-1, 0))
+        self._run_nested(backend_name, backend_factory, expr)
+
+    def test_aggregate_nested_in_first_value_is_refused(self, backend_name, backend_factory):
+        expr = (ma.col("v") - ma.col("v").mean()).first_value().over("g", order_by="o", rows_between=(-1, 0))
+        self._run_nested(backend_name, backend_factory, expr)
+
+    @pytest.mark.parametrize("name", sorted(INNER_WINDOW_CALLS))
+    def test_window_function_nested_in_a_framed_aggregate_is_refused(self, backend_name, backend_factory, name):
+        expr = INNER_WINDOW_CALLS[name]().sum().over("g", order_by="o", rows_between=(-1, 0))
+        self._run_nested(backend_name, backend_factory, expr)
+
+    def test_window_function_beside_a_framed_aggregate_is_not_nested(self, backend_name, backend_factory):
+        v, frame = DATA["v"], (-1, 0)
+        total = _oracle(DATA, _by_o(DATA), v, sum, frame)
+        lagged = _oracle(DATA, _by_o(DATA), v, lambda w: w[0], (-1, -1))  # the previous row's value, NULL at the start
+        expr = (ma.col("v").lag(1) + ma.col("v").sum()).over("g", order_by="o", rows_between=frame)
+        # Narwhals refuses the frame, and narwhals-pyarrow first refuses a partitioned lag (NW-WIN-06).
+        _check(
+            backend_name, backend_factory, expr,
+            [None if p is None else p + t for p, t in zip(lagged, total)], narwhals_error=None,
+        )
+
+    def test_sibling_aggregates_are_not_nested(self, backend_name, backend_factory):
+        expr = (ma.col("v") - ma.col("v").mean() + ma.col("v").max()).over("g", order_by="o", rows_between=(-1, 0))
+        mean = _oracle(DATA, _by_o(DATA), DATA["v"], _mean, (-1, 0))
+        top = _oracle(DATA, _by_o(DATA), DATA["v"], max, (-1, 0))
+        _check(backend_name, backend_factory, expr, [x - m + t for x, m, t in zip(DATA["v"], mean, top)])
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", POLARS)
+def test_unframed_nested_aggregate_still_works_on_polars(backend_name, backend_factory):
+    """The nested-call refusal applies only under a frame."""
+    expr = (ma.col("v") - ma.col("v").mean()).sum().over("g")
+    assert _run(backend_name, backend_factory, expr) == _approx([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
 
 @pytest.mark.cross_backend

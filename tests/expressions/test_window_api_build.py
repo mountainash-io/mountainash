@@ -272,6 +272,19 @@ class TestOverMethodWindowFunctionNode:
         assert node.window_spec.upper_bound.bound_type == WindowBoundType.FOLLOWING
         assert node.window_spec.upper_bound.offset == 5
 
+    @pytest.mark.parametrize("frame", [(1, 0), (0, -1), (2, 1), (-1, -2)], ids=str)
+    def test_over_rows_between_lower_above_upper_is_rejected(self, frame):
+        with pytest.raises(ValueError, match="rows_between"):
+            _col("x").first_value().over("dept", rows_between=frame)
+
+    @pytest.mark.parametrize(
+        "frame", [(0, 0), (1, 1), (-1, -1), (-3, None), (None, -2), (2, None), (None, None)], ids=str,
+    )
+    def test_over_rows_between_valid_shapes_build(self, frame):
+        node = _col("x").first_value().over("dept", rows_between=frame)._node
+        assert node.window_spec.lower_bound is not None
+        assert node.window_spec.upper_bound is not None
+
 
 class TestOverMethodNonWindowNode:
     """.over() on non-WindowFunctionNode wraps in OverNode."""

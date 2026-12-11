@@ -220,6 +220,7 @@ class UnifiedExpressionVisitor:
         self._over_window_spec = None
         self._rank_family_seen = False
         self._rank_frame_mix = False
+        self._frame_leaf_depth = 0
         self.reusable_lowering = True
         self.repeatable_result = True
         # Discovery is the execution context factory's job (T06): every
@@ -489,6 +490,7 @@ class UnifiedExpressionVisitor:
                     effective_window.lower_bound is not None or effective_window.upper_bound is not None
                 ),
                 "rank_framed_mix": bool(self._rank_frame_mix),
+                "nested_framed": self._frame_leaf_depth > 0,
             }})
         from mountainash.core.capabilities import CapabilityRegistry
 
@@ -645,9 +647,10 @@ class UnifiedExpressionVisitor:
         operand_types = self._required_operand_types(
             func_def, protocol_method, node.arguments, gate_enabled=gate_enabled,
         )
-        args = self._gate_and_resolve_args(
-            node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
-        )
+        with self._frame_leaf_arguments(node.function_key):
+            args = self._gate_and_resolve_args(
+                node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
+            )
         from ..expression_system.function_keys.enums import (
             FKEY_SUBSTRAIT_SCALAR_COMPARISON,
         )
@@ -977,9 +980,10 @@ class UnifiedExpressionVisitor:
         operand_types = self._required_operand_types(
             func_def, protocol_method, node.arguments, options, gate_enabled=gate_enabled,
         )
-        compiled_args = self._gate_and_resolve_args(
-            node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
-        )
+        with self._frame_leaf_arguments(node.function_key, window_spec):
+            compiled_args = self._gate_and_resolve_args(
+                node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
+            )
         self._gate_predicate_violations(bound, phase="complete", operand_types=operand_types)
         self._gate_options(node.function_key, options, gate_enabled=gate_enabled)
 
@@ -1049,6 +1053,23 @@ class UnifiedExpressionVisitor:
             return False
         keys = self._descendant_function_keys(expression)
         return any(map(is_rank_family_operation, keys)) and any(map(is_frame_sensitive_operation, keys))
+
+    @contextmanager
+    def _frame_leaf_arguments(self, function_key: Any, window_spec: Any = None) -> Iterator[None]:
+        """Mark the arguments of a frame-sensitive call under a row frame as nested.
+
+        A frame-sensitive call compiled inside them binds ``__window__.nested_framed``.
+        """
+        spec = window_spec or self._over_window_spec
+        framed = spec is not None and (spec.lower_bound is not None or spec.upper_bound is not None)
+        if not (framed and is_frame_sensitive_operation(function_key)):
+            yield
+            return
+        self._frame_leaf_depth += 1
+        try:
+            yield
+        finally:
+            self._frame_leaf_depth -= 1
 
     def _frame_leaf(self, function_key: Any, expression: Any, window_spec: Any = None) -> Any:
         """Let a backend that frames each call (Polars) apply the row frame to one frame-sensitive call.
