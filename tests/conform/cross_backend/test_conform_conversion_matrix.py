@@ -1056,20 +1056,51 @@ def test_decimal_children_on_narwhals_follow_the_policy_or_refuse(backend_name, 
 # ---------------------------------------------------------------------------
 
 SWEEP_ROUTES = ["polars", "polars-lazy", "ibis-duckdb", "pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow"]
-SWEEP_SOURCES = [5, 10, 18, 20, 37, 38]
-SWEEP_TARGETS = [(5, 2), (5, 3), (10, 2), (10, 4), (18, 2), (18, 3), (38, 2), (38, 4)]
+SWEEP_SOURCES = [(5, 3), (10, 3), (20, 4), (37, 3), (38, 3), (38, 38)]
+SWEEP_TARGETS = [(5, 0), (5, 2), (10, 0), (10, 3), (18, 2), (18, 4), (38, 0), (38, 2), (38, 4)]
+PYTHON_ROUNDING = {"half_to_even": "ROUND_HALF_EVEN", "half_away_from_zero": "ROUND_HALF_UP", "to_zero": "ROUND_DOWN"}
+
+
+def _sweep_values(source, target_scale):
+    """Ties (the kept digit even and odd) and neighbours at the target scale, both signs, that fit the source type."""
+    precision, scale = source
+    texts = []
+    for integer in (("12", "13") if precision - scale >= 2 else ("0",)):
+        for last in ("2", "3"):
+            digits = ("345678901" * 4)[: max(target_scale - 1, 0)] + (last if target_scale else "")
+            for tail in ("5", "51", "49", "50"):
+                fraction = (digits + tail).ljust(scale, "0")[:scale]
+                texts.append(f"{integer}.{fraction}")
+    return [D(sign + text) for text in dict.fromkeys(texts) for sign in ("", "-")]
 
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", SWEEP_ROUTES)
-@pytest.mark.parametrize("source_precision", SWEEP_SOURCES)
+@pytest.mark.parametrize("source", SWEEP_SOURCES)
 @pytest.mark.parametrize("target", SWEEP_TARGETS)
-def test_decimal_rescale_sweep(backend_name, source_precision, target):
-    from decimal import ROUND_HALF_EVEN
+@pytest.mark.parametrize("mode", list(PYTHON_ROUNDING))
+def test_decimal_rescale_sweep(backend_name, source, target, mode):
+    """Every precision/scale/mode (ties included) against Python Decimal's matching rounding constant."""
+    import decimal
 
-    values = [D("12.346"), D("-12.346"), D("0.001")]
-    expected = [v.quantize(D(1).scaleb(-target[1]), rounding=ROUND_HALF_EVEN) for v in values]
-    out = conformed(backend_name, values, _decimal_field(*target), typed=pa.decimal128(source_precision, 3))
+    if target[1] >= source[1] and source[1] != 38 and target[1] > source[1]:
+        pass  # widening scale: no digit is dropped, still must convert
+    values = _sweep_values(source, min(target[1], source[1] - 1) if source[1] > 0 else 0)
+    constant = getattr(decimal, PYTHON_ROUNDING[mode])
+    # A (38, 38) source to a whole-number target is decided by comparison alone (no engine round), so every
+    # route is exact in every mode there; elsewhere Narwhals routes follow NW-MATH-11.
+    comparison_only = source == (38, 38) and target[1] == 0
+    if backend_name == "narwhals-pyarrow" and mode == "half_to_even" and not comparison_only:
+        constant = decimal.ROUND_HALF_UP  # NW-MATH-11: PyArrow rounds ties away from zero
+    quantum = D(1).scaleb(-target[1])
+    with decimal.localcontext() as context:
+        context.prec = 60
+        expected = [v.quantize(quantum, rounding=constant) for v in values]
+    if mode != "half_to_even" and backend_name in NARWHALS_NO_MODE and target[1] < source[1] and not comparison_only:
+        with pytest.raises(BackendCapabilityError):
+            conformed(backend_name, values, _decimal_field(*target), typed=pa.decimal128(*source), schema_rounding=mode)
+        return
+    out = conformed(backend_name, values, _decimal_field(*target), typed=pa.decimal128(*source), schema_rounding=mode)
     assert out == expected
 
 

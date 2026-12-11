@@ -1028,6 +1028,11 @@ def _rescale_decimal(expr: Any, source: Any, target: Any, rounding: str, failure
         return value.create(CastNode(input=value._node, target_type=dtype, failure_behavior=failure.value))
 
     source_type = DecimalDtype(source.precision, source.scale)
+
+    def literal_text(text: str, dtype: Any) -> Any:
+        # Through text: a large Decimal literal can compile as a float on some engines.
+        return cast(ma.lit(text), dtype)
+
     if target.scale >= source.scale:
         return cast(expr, target)
     if source.precision < 38:
@@ -1041,6 +1046,24 @@ def _rescale_decimal(expr: Any, source: Any, target: Any, rounding: str, failure
     carries = rounding != "to_zero"
     if digits + (1 if carries else 0) > capacity:
         return cast(expr.round(scale, mode=rounding), target)
+    if digits == 0 and scale == 0:
+        # |x| < 1 and a whole-number target: the result is 0 or +-1 by comparison alone (PyArrow cannot round a
+        # (38, 38) decimal to 0 digits). The tie at 0.5 stays 0 under half_to_even, where 0 is the even neighbour.
+        half = literal_text("0.5", source_type)
+        one, zero = literal_text("1", target), literal_text("0", target)
+        if rounding == "to_zero":
+            carried_up = carried_down = None
+        else:
+            carried_up = expr.gt(half) if rounding == "half_to_even" else expr.ge(half)
+            carried_down = expr.lt(literal_text("-0.5", source_type)) if rounding == "half_to_even" else expr.le(
+                literal_text("-0.5", source_type)
+            )
+        ordinary = ma.when(expr.is_null()).then(ma.lit(None)).otherwise(zero)
+        if carried_up is None:
+            return ordinary
+        return ma.when(carried_up).then(one).otherwise(
+            ma.when(carried_down).then(literal_text("-1", target)).otherwise(ordinary)
+        )
     fraction = "9" * scale
     threshold = f"{10 ** digits - 1}.{fraction}5"
     if carries:
@@ -1048,9 +1071,7 @@ def _rescale_decimal(expr: Any, source: Any, target: Any, rounding: str, failure
     else:
         carried = f"{10 ** digits - 1}.{fraction}" if scale else str(10 ** digits - 1)
 
-    def literal(text: str, dtype: Any) -> Any:
-        # Through text: a large Decimal literal can compile as a float on some engines.
-        return cast(ma.lit(text), dtype)
+    literal = literal_text
 
     upper = expr.ge(literal(threshold, source_type))
     lower = expr.le(literal(f"-{threshold}", source_type))
