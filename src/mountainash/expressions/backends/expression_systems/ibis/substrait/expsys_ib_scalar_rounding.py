@@ -68,95 +68,78 @@ class SubstraitIbisScalarRoundingExpressionSystem(IbisBaseExpressionSystem, Subs
 _EXACT = 2**52
 
 
-def _int_digits(dtype):
-    return {1: 3, 2: 5, 4: 10, 8: 19}[dtype.nbytes] + (dtype.is_unsigned() and dtype.nbytes == 8)
+def _declared_decimal(node):
+    """``(precision, scale)`` when the type of the Decimal expression ``node`` is the engine's own, else None.
 
-
-def _decimal_bounds(node):
-    """``(precision, scale)`` that every value of the Decimal expression ``node`` fits, or None without metadata.
-
-    Ibis types ``a * b`` and ``a + b`` of decimals as the wider operand type, while the engines widen:
-    DuckDB gives ``Decimal(5, 2) * Decimal(5, 2)`` the type ``Decimal(10, 4)`` (``15239.9025``). The
-    declared type of a computed operand is therefore not a bound; this rebuilds the engine's rule
-    through the arithmetic nodes and trusts the declared type of every other node (a column, a
-    literal or a cast states its own type).
+    A column of a source table (also through filters, sorts and limits, or a projection of such a
+    column or of a cast), a typed literal and an explicit cast carry the type the engine holds.
+    Arithmetic, ``when``, ``fill_null``, ``coalesce`` and a projection of any of them carry what
+    Ibis inferred, which can understate the engine's type.
     """
-    if isinstance(node, (ops.Negate, ops.Abs)):
-        return _decimal_bounds(node.arg)
-    if isinstance(node, (ops.Add, ops.Subtract, ops.Multiply)):
-        left, right = (_operand_bounds(child) for child in (node.left, node.right))
-        if left is not None and right is not None:
-            (p1, s1), (p2, s2) = left, right
-            if isinstance(node, ops.Multiply):
-                return min(38, p1 + p2), min(38, s1 + s2)
-            scale = max(s1, s2)
-            return min(38, max(p1 - s1, p2 - s2) + 1 + scale), scale
     dtype = node.dtype
-    if dtype.is_decimal() and dtype.precision is not None and dtype.scale is not None:
+    if dtype.precision is None or dtype.scale is None:
+        return None
+    if isinstance(node, (ops.Cast, ops.Literal)):
         return dtype.precision, dtype.scale
+    if isinstance(node, ops.Alias):
+        return _declared_decimal(node.arg)
+    if isinstance(node, ops.Field):
+        relation = node.rel
+        while isinstance(relation, (ops.Filter, ops.Sort, ops.Limit)):
+            relation = relation.parent
+        if isinstance(relation, ops.PhysicalTable):
+            return dtype.precision, dtype.scale
+        if isinstance(relation, ops.Project):
+            return _declared_decimal(relation.values[node.name])
     return None
 
 
-def _operand_bounds(node):
-    dtype = node.dtype
-    if dtype.is_integer():
-        return _int_digits(dtype), 0
-    return _decimal_bounds(node) if dtype.is_decimal() else None
-
-
 def _round_decimal_operand(dialect, x, s, mode):
-    """Round a Decimal expression after making its type a true bound of its values."""
-    bounds = _decimal_bounds(x.op())
-    if bounds is None:  # no metadata: only the native positive-digit half-away round is expressible
-        if s >= 0 and mode == "half_away_from_zero":
-            return x.round(s)
-        raise TypeError("round() of a Decimal needs a declared precision and scale")
-    precision, scale = bounds
-    x = x.cast(dt.Decimal(precision, scale))               # the type now states what the values need
-    if s >= scale:
-        return x                                           # no digit to drop: identity in every mode
+    declared = _declared_decimal(x.op())
     if dialect == "ibis-sqlite":
-        # SQLite has no fixed-precision DECIMAL: a decimal column is REAL, rounded with integer
-        # arithmetic on the value at its scale (no text rendering: SQLite prints 5 as "5.0"). The
-        # result type is the one Decimal.round gives elsewhere: scale s, or scale 0 and a digit more.
-        result = dt.Decimal(precision, s) if s >= 0 else dt.Decimal(min(38, precision + 1), 0)
-        return _round_real_decimal(x.cast("float64"), scale, s, mode).cast(result)
+        # SQLite has no fixed-precision DECIMAL: a decimal column is REAL, rounded with the float
+        # arithmetic (no text rendering: SQLite prints 5 as "5.0"), judged on the value itself and
+        # not on the declared type, which may not be the REAL's: the result is the one Decimal.round
+        # gives elsewhere, scale s (or 0 and a digit more); an untrusted operand gets 38 digits.
+        if declared is None:
+            result = dt.Decimal(38, min(s, 38) if s >= 0 else 0)
+        else:
+            precision, scale = declared
+            if s >= scale:
+                return x                                   # no digit to drop: identity in every mode
+            result = dt.Decimal(precision, s) if s >= 0 else dt.Decimal(min(38, precision + 1), 0)
+        return _round_float(x.cast("float64"), s, mode, snap=True).cast(result)
+    if declared is not None and s >= declared[1]:
+        return x                                           # no digit to drop: identity in every mode
+    if s >= 0 and mode == "half_away_from_zero":
+        return x.round(s)                                  # native and exact; needs no metadata
+    if declared is None:
+        return _round_decimal_inferred(x, s, mode)
     return _round_decimal(x, s, mode)
 
 
-def _round_real_decimal(x, scale, s, mode):
-    """A decimal held as REAL: snap to its scale, then round the integer exactly.
-
-    ``x * 10**scale`` is an integer up to binary noise (0.29 * 100 is 28.999999999999996), so
-    truncating the float product loses a unit. A value within noise of its scale grid is
-    rounded to that grid point, and the digits beyond ``s`` are dropped in exact int64 arithmetic;
-    any other value (more digits than the scale, or beyond 2**52 units) keeps the float rounding.
-    """
-    p = 10**scale if scale < 19 else float(10**scale)
-    y = x * p
-    in_range = y.abs() < _EXACT                       # False for nan / inf / huge
-    yy = ibis.ifelse(in_range, y, 0.0)
-    grid = yy.round(0)                                # int64
-    noise = ibis.greatest(yy.abs() * 2.0**-49, 1e-9)
-    snapped = in_range & ((yy - grid).abs() <= noise)
-    units = _round_int_negative(ibis.ifelse(snapped, grid, 0), scale - s, mode)
-    return ibis.ifelse(snapped, units / p, _round_float(x, s, mode))
+def _round_float(x, s, mode, snap=False):
+    return _round_float_negative(x, -s, mode) if s < 0 else _round_float_positive(x, s, mode, snap)
 
 
-def _round_float(x, s, mode):
-    return _round_float_negative(x, -s, mode) if s < 0 else _round_float_positive(x, s, mode)
-
-
-def _round_float_positive(x, s, mode):
+def _round_float_positive(x, s, mode, snap=False):
     """Ties judged on the IEEE product y = x*10**s, on its magnitude: ``|y| - floor(|y|)`` is
     exact, so a fraction can never be rounded up to a tie (``y - floor(y)`` for negative ``y``
     turns -0.49999999999999994 into exactly 0.5). The floor operand is guarded: Ibis-Polars
     lowers floor() to a cast to Int64 that fails on 1e307, inf and nan even when the outer
-    result is guarded."""
+    result is guarded.
+
+    ``snap`` is for a decimal held as REAL: ``0.29 * 100`` is 28.999999999999996, which truncates a
+    unit, and ``0.285 * 100`` is 28.499999999999996, which is no tie. The product of a decimal is
+    an integer or a half up to binary noise, so a product within 2**-50 of its value of a multiple
+    of 0.5 is that multiple. A float is not a decimal: its product is judged as it is."""
     p = 10**s if s < 19 else float(10**s)      # a Python int beyond int64 is not a SQL literal
     y = x * p
     ok = y.abs() < _EXACT                       # False for nan / inf / huge
     ya = ibis.ifelse(ok, y.abs(), 0.0)
+    if snap:
+        halves = (ya * 2).round(0) / 2
+        ya = ibis.ifelse((ya - halves).abs() <= ya * 2.0**-50, halves, ya)
     f = ya.floor()                              # int64
     diff = ya - f
     if mode == "to_zero":
@@ -301,3 +284,58 @@ def _round_decimal_negative(x, k, mode):
     unit = ibis.literal(str(10**k), type="string").cast(whole)
     m = (t - remainder) + ibis.ifelse(up, unit, ibis.literal(0, type=whole))
     return ibis.ifelse(x < 0, -m, m).cast(result)
+
+
+def _round_decimal_inferred(x, s, mode):
+    """The Decimal algorithm for an operand whose declared type is only Ibis's inference.
+
+    Ibis types ``a * b`` and ``a + b`` of decimals as the wider operand type while the engine widens
+    (DuckDB makes ``Decimal(5, 2) * Decimal(5, 2)`` a ``DECIMAL(10, 4)``), and a projection, alias,
+    ``when``, ``fill_null`` or ``coalesce`` keeps that inference. Nothing may be narrowed to such a
+    type, so this is the algorithm that works at ordinary precision; it keeps its limit near the
+    precision of the type (a quantum or a carry that does not fit the inferred type raises).
+    :func:`_round_decimal` is used when the declared type is the source's own.
+
+    Exact decimal arithmetic with no scaling and no float division.
+
+    DuckDB ``round_even`` returns DOUBLE, ``x * 10**s`` overflows near the precision limit and
+    ``r / 10**s`` is float64, so ties are decided from the native (exact, half-away) ``round``
+    and the exact difference to the input; parity comes from the last digit of the decimal text
+    because DuckDB decimal ``%`` goes through double. Ibis cannot type ``Decimal.round(-k)``,
+    so ``s < 0`` splits |x| into its integer part and fraction.
+    """
+    if s >= 0:
+        if x.type().scale is not None and s >= x.type().scale:
+            return x                                       # no digit to drop: identity in every mode
+        ra = x.round(s)                                    # decimal(p, s), half away
+        if mode == "half_away_from_zero":
+            return ra
+        target = ra.type()
+        u = D(1).scaleb(-s)
+        step = ibis.ifelse(x > 0, ibis.literal(u, type=target), ibis.literal(-u, type=target))
+        if mode == "to_zero":
+            return _pin(ibis.ifelse(ra.abs() > x.abs(), ra - step, ra), target)
+        # The half unit is exact decimal text (u / 2 would round in the context and an untyped Python Decimal
+        # literal can compile as DOUBLE, which makes the tie test inexact).
+        gap = ra.abs() - x.abs()
+        half = ibis.literal(format(D(5).scaleb(-(s + 1)), "f"), type="string").cast(gap.type())
+        tie = gap == half
+        odd = ra.cast("string").substr(-1, 1).isin(["1", "3", "5", "7", "9"])
+        return _pin(ibis.ifelse(tie & odd, ra - step, ra), target)
+    k = -s
+    p = 10**k
+    a = x.abs()
+    ra = a.round(0)
+    t = ibis.ifelse(ra > a, ra - 1, ra)                    # trunc(|x|), scale 0
+    ts = t.cast("string")
+    r0 = ts.right(k).cast("int64").cast(t.type())          # the last k digits of the integer part
+    r = r0 + (a - t)                                       # exact remainder incl. the fraction
+    base = t - r0
+    twice = r * 2
+    if mode == "to_zero":
+        up = ibis.literal(False)
+    else:
+        odd = ts.substr(-(k + 1), 1).isin(["1", "3", "5", "7", "9"]) & (ts.length() > k)
+        up = _up(mode, twice, p, odd, ibis.literal(True))
+    m = base + ibis.ifelse(up, p, 0)
+    return ibis.ifelse(x < 0, -m, m).cast(x.type().copy(scale=0))
