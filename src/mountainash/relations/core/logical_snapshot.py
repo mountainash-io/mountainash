@@ -9,7 +9,6 @@ from mountainash.conform.errors import ConformTransformError
 from mountainash.conform.structured_transport import (
     INVALID_STRUCTURED_VALUE,
     StructuredActionConsumer,
-    StructuredCarrier,
     StructuredFieldPlanMap,
     resolve_structured_cell,
     transport_arrow_dtype,
@@ -323,7 +322,7 @@ def resolve_logical_snapshot(
         physical = snapshot.columns.get(field_name)
         if physical is None:
             continue
-        if plan.carrier is StructuredCarrier.NATIVE:
+        if plan.holds_native_value:
             # A native value is already its logical value: it is not decoded,
             # filled, discarded or judged. Egress keeps the column untouched;
             # validation only needs the cells as Python objects.

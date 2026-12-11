@@ -982,8 +982,8 @@ def test_mixed_native_and_transported_consumers_reject_only_the_transported_fiel
         propagate_structured_plans(node(RS.DISTINCT), [plans], MappingProxyType({}))
 
 
-@pytest.mark.parametrize("action", ["coerce", "discard_value", "discard_row"])
-def test_native_field_is_resolved_under_every_action(action):
+@pytest.mark.parametrize("action", ["discard_value", "discard_row"])
+def test_native_field_is_resolved_under_discard_actions(action):
     """Nothing after native conform changes a native value, so reading it is safe."""
     plans = MappingProxyType({"payload": native_plan(configured_action=action)})
     for operation, attrs in (

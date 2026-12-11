@@ -30,6 +30,22 @@ class StructuredCarrier(str, Enum):
 StructuredAction = Literal["coerce", "discard_value", "discard_row", "evolve", "freeze"]
 
 
+def emits_native_container(dtype: Any) -> bool:
+    """Whether a conformed column of this type is a native list or struct.
+
+    A declared `backend_type` can ask for text instead (a String or JSON
+    column holding the value); that still needs decoding."""
+    from mountainash.core.dtypes import MountainashDtype, NativeDtype, SchemaTypeStatus, dtype_family, registry
+
+    if dtype is None or isinstance(dtype, SchemaTypeStatus):
+        return True
+    if isinstance(dtype, NativeDtype):
+        dtype = registry.from_native(dtype.value, dtype.target)
+        if isinstance(dtype, NativeDtype):
+            return False  # a backend type with no canonical form, such as a JSON column
+    return dtype_family(dtype) in {MountainashDtype.LIST, MountainashDtype.STRUCT}
+
+
 @dataclass(frozen=True)
 class StructuredFieldPlan:
     """Immutable structured-field execution facts for one conform application."""
@@ -54,6 +70,12 @@ class StructuredFieldPlan:
             and self.configured_action in {"coerce", "discard_value", "discard_row"}
             and self.carrier in {StructuredCarrier.JSON_TEXT, StructuredCarrier.OPAQUE}
         )
+
+    @property
+    def holds_native_value(self) -> bool:
+        """Whether the conformed column is a native list or struct: already
+        its logical value, with nothing left to decode."""
+        return self.carrier is StructuredCarrier.NATIVE and emits_native_container(self.target_dtype)
 
 
 StructuredFieldPlanMap = Mapping[str, StructuredFieldPlan]

@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from mountainash.conform.errors import UnsupportedStructuredTransportUse
 from mountainash.conform.structured_transport import (
-    StructuredCarrier,
     StructuredFieldPlan,
     StructuredFieldPlanMap,
     freeze_structured_field_plans,
@@ -109,9 +108,10 @@ def _raise(field_name: str, plan: StructuredFieldPlan, node: Any, consumer: str)
 def _unresolved(plan: StructuredFieldPlan) -> bool:
     """Whether logical decoding can still change the field's values or rows.
 
-    True for a JSON-text or opaque carrier. A native list or struct already
-    is its logical value, so ordinary operations may read it."""
-    return plan.carrier is not StructuredCarrier.NATIVE
+    True for a JSON-text or opaque carrier, and for a native source whose
+    declared output is text. A native list or struct already is its logical
+    value, so ordinary operations may read it."""
+    return not plan.holds_native_value
 
 
 def _same_declared_semantics(left: StructuredFieldPlan, right: StructuredFieldPlan) -> bool:

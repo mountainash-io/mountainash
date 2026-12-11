@@ -693,7 +693,7 @@ def test_all_null_native_column_keeps_rows_under_discard_row():
     assert relation.to_dicts() == [{"p": None, "j": []}, {"p": None, "j": []}]
 
 
-def test_native_struct_null_is_filled_once_with_json_sibling():
+def test_native_struct_null_fill_is_unchanged_by_a_json_sibling():
     import polars as pl
 
     frame = pl.DataFrame({"p": [{"k": 1}, None], "j": ["[]", "[]"]})
@@ -723,29 +723,20 @@ def test_frame_terminals_keep_the_native_column_with_json_sibling():
 # SQLite cannot hold the native list.
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
-@pytest.mark.parametrize("fill", ["[1]", [1]])
-def test_json_text_fill_on_a_native_list_is_decoded(backend_name, backend_factory, fill):
+@pytest.mark.parametrize(
+    ("fill", "filled"),
+    [("[1]", [1]), ([1], [1]), ("[NaN]", None), ("{}", None), ("[", None)],
+)
+def test_json_text_fill_on_a_native_list(backend_name, backend_factory, fill, filled):
+    """A string fill is JSON text: a valid one is decoded and applied, and an
+    invalid one (non-finite, wrong root, malformed) fills nothing."""
     relation = ma.relation(
         backend_factory.create({"id": [1, 2], "p": [None, [2]]}, backend_name)
     ).conform(TableSchema(fields={
         "id": FieldDefinition(type=UniversalType.INTEGER),
         "p": FieldDefinition(type=UniversalType.ARRAY, null_fill=fill),
     }))
-    assert [row["p"] for row in relation.sort("id").to_dicts()] == [[1], [2]]
-
-
-@pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
-@pytest.mark.parametrize("fill", ["[NaN]", "{}", "["])
-def test_invalid_json_text_fill_on_a_native_list_fills_nothing(backend_name, backend_factory, fill):
-    """The fill is text, so the text rules apply to it; an invalid fill fills nothing."""
-    relation = ma.relation(
-        backend_factory.create({"id": [1, 2], "p": [None, [2]]}, backend_name)
-    ).conform(TableSchema(fields={
-        "id": FieldDefinition(type=UniversalType.INTEGER),
-        "p": FieldDefinition(type=UniversalType.ARRAY, null_fill=fill),
-    }))
-    assert [row["p"] for row in relation.sort("id").to_dicts()] == [None, [2]]
+    assert [row["p"] for row in relation.sort("id").to_dicts()] == [filled, [2]]
 
 
 def test_json_text_fill_on_an_all_null_native_list_keeps_the_list_type():
@@ -757,3 +748,88 @@ def test_json_text_fill_on_an_all_null_native_list_keeps_the_list_type():
     )
     assert relation.to_dicts() == [{"p": [1]}]
     assert relation.to_polars().schema["p"] == pl.List(pl.Int64)
+
+
+@pytest.mark.parametrize("action", _ACTIONS)
+@pytest.mark.parametrize("json_sibling", [False, True])
+def test_arrow_list_of_maps_keeps_its_shape(action, json_sibling):
+    """PyArrow only: it is the backend whose map cells read back as key/value
+    tuples, which the decoding step used to turn into nested arrays."""
+    import pyarrow as pa
+
+    columns = {"p": pa.array([[[(1, "x")]]], type=pa.list_(pa.map_(pa.int64(), pa.string())))}
+    fields = {"p": FieldDefinition(type=UniversalType.ARRAY)}
+    if json_sibling:
+        columns["j"] = pa.array(["[]"])
+        fields["j"] = FieldDefinition(type=UniversalType.ARRAY)
+    table = pa.table(columns)
+    held = [row["p"] for row in ma.relation(table).to_dicts()]
+
+    rows = ma.relation(table).conform(
+        TableSchema(fields=fields), contract={"data_type": action},
+    ).to_dicts()
+
+    assert [row["p"] for row in rows] == held
+
+
+@pytest.mark.parametrize("backend_name", ["pandas", "narwhals-pandas"])
+@pytest.mark.parametrize("action", _ACTIONS)
+def test_pandas_object_containers_keep_infinity_and_bytes(backend_name, backend_factory, action):
+    """Pandas family only: an object column is the untyped carrier. The same
+    values in a typed column are covered by the native matrix above."""
+    values = [{"k": math.inf, "b": b"x"}, {"k": 1.0, "b": b"y"}]
+    source = backend_factory.create({"id": [1, 2], "p": values, "j": ["[]", "[]"]}, backend_name)
+    rows = ma.relation(source).conform(
+        TableSchema(fields={
+            "id": FieldDefinition(type=UniversalType.INTEGER),
+            "p": FieldDefinition(type=UniversalType.OBJECT),
+            "j": FieldDefinition(type=UniversalType.ARRAY),
+        }),
+        contract={"data_type": action},
+    ).sort("id").to_dicts()
+    assert [row["p"] for row in rows] == values
+
+
+def test_json_text_fill_on_a_native_struct_is_decoded():
+    import polars as pl
+
+    relation = ma.relation(pl.DataFrame({"p": [{"k": 1}, None]})).conform(
+        TableSchema(fields={"p": FieldDefinition(type=UniversalType.OBJECT, null_fill='{"k": 0}')})
+    )
+    assert relation.to_dicts() == [{"p": {"k": 1}}, {"p": {"k": 0}}]
+
+
+def test_native_source_declared_as_json_text_is_still_decoded():
+    """DuckDB only: `backend_type="json"` is its dialect type. The source is a
+    native struct but the conformed column is JSON text, so it is decoded and
+    stays protected from operations that would read the text."""
+    import ibis
+    import pyarrow as pa
+
+    from mountainash.conform.errors import UnsupportedStructuredTransportUse
+
+    source = ibis.duckdb.connect().create_table(
+        "native_as_json", pa.table({"p": [{"k": 1}], "j": ["[]"]}),
+    )
+    relation = ma.relation(source).conform(
+        TableSchema(fields={
+            "p": FieldDefinition(type=UniversalType.OBJECT, backend_type="json"),
+            "j": FieldDefinition(type=UniversalType.ARRAY),
+        }),
+        contract={"data_type": "discard_value"},
+    )
+    assert relation.to_dicts() == [{"p": {"k": 1}, "j": []}]
+    with pytest.raises(UnsupportedStructuredTransportUse, match="p"):
+        relation.filter(ma.col("p").is_not_null()).to_dicts()
+
+
+def test_string_fill_stays_text_when_the_declared_output_is_text():
+    """A column declared with a String backend type holds the fill text as written."""
+    import polars as pl
+
+    relation = ma.relation(pl.DataFrame({"p": [None]})).conform(
+        TableSchema(fields={"p": FieldDefinition(
+            type=UniversalType.OBJECT, backend_type=pl.String, null_fill='{"k":1}',
+        )})
+    )
+    assert relation.to_dicts() == [{"p": '{"k":1}'}]

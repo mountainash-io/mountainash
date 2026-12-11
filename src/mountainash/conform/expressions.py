@@ -25,6 +25,7 @@ from mountainash.conform.structured_transport import (
     StructuredFieldPlan,
     StructuredFieldPlanMap,
     StructuredRoot,
+    emits_native_container,
     freeze_structured_field_plans,
     freeze_structured_value,
 )
@@ -859,12 +860,15 @@ def _build_field_expr(
         if values:
             missing = missing | source_expr.is_in(*values)
     fill = definition.null_fill
-    if isinstance(fill, str) and definition.type in {UniversalType.ARRAY, UniversalType.OBJECT}:
-        # A string fill for a structured field is JSON text. Decode it once
-        # here; an invalid fill fills nothing.
+    if (
+        isinstance(fill, str)
+        and definition.type in {UniversalType.ARRAY, UniversalType.OBJECT}
+        and emits_native_container(effective_type)
+    ):
+        # A string fill for a native structured column is JSON text. Decode
+        # it once here; an invalid fill fills nothing.
         from mountainash.conform.structured_transport import (
             INVALID_STRUCTURED_VALUE,
-            StructuredRoot,
             decode_structured_value,
         )
 

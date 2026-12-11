@@ -127,10 +127,10 @@ def test_non_finite_number_is_a_failure_not_a_crash() -> None:
     """A non-finite number is not a JSON value, so it cannot satisfy a JSON Schema."""
     compiled = compile_json_schema({"items": {"multipleOf": 0.5}})
 
-    diagnostics = compiled.validate([math.nan, 1.0, {"deep": [math.inf]}])
+    diagnostics = compiled.validate_value([math.nan, 1.0, {"deep": [math.inf]}])
 
     assert [(item.instance_path, item.validator, item.message) for item in diagnostics] == [
         ("/0", "type", "non-finite number is not a JSON value"),
         ("/2/deep/0", "type", "non-finite number is not a JSON value"),
     ]
-    assert compiled.validate([0.5, 1.0]) == ()
+    assert compiled.validate_value([0.5, 1.0]) == ()

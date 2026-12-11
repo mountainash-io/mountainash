@@ -58,8 +58,11 @@ class CompiledJSONSchema:
     declaration: Mapping[str, Any]
     validator: Any
 
-    def validate(self, instance: Any) -> tuple[JSONSchemaDiagnostic, ...]:
-        """Return every instance error in stable pointer order."""
+    def validate_value(self, instance: Any) -> tuple[JSONSchemaDiagnostic, ...]:
+        """Validate a logical value against a constraint the caller declared.
+
+        A non-finite number is not a JSON value, so it fails without
+        consulting the schema."""
         non_finite = sorted(_json_pointer(path) for path in _non_finite_paths(instance))
         if non_finite:
             return tuple(
@@ -71,6 +74,10 @@ class CompiledJSONSchema:
                 )
                 for pointer in non_finite
             )
+        return self.validate(instance)
+
+    def validate(self, instance: Any) -> tuple[JSONSchemaDiagnostic, ...]:
+        """Return every instance error in stable pointer order."""
         diagnostics = [
             JSONSchemaDiagnostic(
                 instance_path=_json_pointer(error.absolute_path),

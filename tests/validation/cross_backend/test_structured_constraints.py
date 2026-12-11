@@ -538,3 +538,21 @@ def test_json_schema_over_a_native_infinity_fails_the_row(backend_name, backend_
         row["check_id"]: (row["status"], row["fail_count"])
         for row in result.check_summaries.to_dicts()
     } == {"p_type_format": ("passed", 0), "p_json_schema": ("failed", 1)}
+
+
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "narwhals-polars", "narwhals-pyarrow"])
+@pytest.mark.parametrize(
+    ("declared", "values"),
+    [(UniversalType.ARRAY, [[math.nan], [1.0]]), (UniversalType.OBJECT, [{"k": math.nan}, {"k": 1.0}])],
+)
+def test_validation_accepts_a_native_nan(backend_name, backend_factory, declared, values):
+    """Backends that keep NaN inside a list or struct when the test table is
+    built; DuckDB and pandas object columns store it as null."""
+    spec = TableSchema(fields={"p": FieldDefinition(type=declared)}, missing_values=[])
+    report = ma.datacontract(spec).validate_datacontract(
+        backend_factory.create({"p": values}, backend_name)
+    )
+    assert report.passes
+    assert {
+        row["check_id"]: row["fail_count"] for row in report.check_summaries.to_dicts()
+    } == {"p_type_format": 0}
