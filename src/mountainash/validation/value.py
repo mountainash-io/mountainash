@@ -434,7 +434,7 @@ def _json_schema_execute(value: Any, options: Mapping[str, Any]) -> bool | None:
         return True
     from mountainash.validation.jsonschema import compile_json_schema
 
-    return not compile_json_schema(options["schema"]).validate(value)
+    return not compile_json_schema(options["schema"]).validate_value(value)
 
 
 @dataclass(frozen=True)
@@ -540,7 +540,7 @@ def _nested_structured_violations(value: Any, definition: Any, pointer: str, sev
     if schema is not None:
         from mountainash.validation.jsonschema import compile_json_schema
 
-        for item in compile_json_schema(schema).validate(value):
+        for item in compile_json_schema(schema).validate_value(value):
             yield NestedViolation(
                 pointer + item.instance_path, item.schema_path, item.validator, item.message,
                 severity,
@@ -786,7 +786,7 @@ def structured_value_diagnostics(
                 validator=item.validator,
                 message=item.message,
             )
-            for item in compile_json_schema(options["schema"]).validate(value)
+            for item in compile_json_schema(options["schema"]).validate_value(value)
         )
     if validator is ValueValidatorKey.GEOJSON:
         from mountainash.validation.geospatial import validate_geojson

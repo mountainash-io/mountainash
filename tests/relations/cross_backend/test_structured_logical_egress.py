@@ -18,6 +18,8 @@ exist there. Neither scoping is a narrowed test
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 import mountainash as ma
@@ -557,3 +559,277 @@ def test_logical_json_transport_does_not_wrap_sibling_native_struct_scalars():
 
     assert result["native"].to_list() == [{"id": 7}]
     assert result["payload"].to_list() == [{"items": [1, 2]}]
+
+
+# SQLite has no list or struct type; pandas object columns are opaque, not native.
+_TYPED_NATIVE_BACKENDS = [
+    b for b in ALL_BACKENDS if b not in ("ibis-sqlite", "pandas", "narwhals-pandas")
+]
+_ACTIONS = ["coerce", "discard_value", "discard_row", "evolve"]
+
+
+def _plain(value):
+    """NaN never equals itself; make results comparable."""
+    if isinstance(value, float) and math.isnan(value):
+        return "NaN"
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
+_NATIVE_CASES = {
+    "list-nan": (UniversalType.ARRAY, [[math.nan], [1.0]]),
+    "list-inf": (UniversalType.ARRAY, [[math.inf], [1.0]]),
+    "struct-inf": (UniversalType.OBJECT, [{"k": -math.inf}, {"k": 1.0}]),
+    "struct-binary": (UniversalType.OBJECT, [{"b": b"x"}, {"b": b"y"}]),
+}
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", _TYPED_NATIVE_BACKENDS)
+@pytest.mark.parametrize("action", _ACTIONS)
+@pytest.mark.parametrize("case", sorted(_NATIVE_CASES))
+@pytest.mark.parametrize("json_sibling", [False, True])
+def test_native_structured_value_is_kept_whatever_else_the_table_holds(
+    backend_name, backend_factory, action, case, json_sibling,
+):
+    """A native list or struct is its logical value: no JSON rule rejects,
+    nulls or drops it, with or without a JSON-text field beside it."""
+    declared, values = _NATIVE_CASES[case]
+    data = {"id": [1, 2], "p": values}
+    fields = {
+        "id": FieldDefinition(type=UniversalType.INTEGER),
+        "p": FieldDefinition(type=declared),
+    }
+    if json_sibling:
+        data["j"] = ["[]", "[]"]
+        fields["j"] = FieldDefinition(type=UniversalType.ARRAY)
+    source = backend_factory.create(data, backend_name)
+    # What the backend holds before conform (some backends store NaN as null).
+    held = [_plain(row["p"]) for row in ma.relation(source).sort("id").to_dicts()]
+
+    rows = ma.relation(source).conform(
+        TableSchema(fields=fields), contract={"data_type": action},
+    ).sort("id").to_dicts()
+
+    assert [_plain(row["p"]) for row in rows] == held
+
+
+# Narwhals and Ibis refuse a nested discard cast by declared capability policy.
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy"])
+@pytest.mark.parametrize("json_sibling", [False, True])
+def test_native_fill_is_applied_once(backend_name, backend_factory, json_sibling):
+    """A value nulled by a declared element conversion stays null: the fill
+    belongs to originally missing cells, not to a later decoding step."""
+    data = {"id": [1], "p": [["bad"]]}
+    fields = {
+        "id": FieldDefinition(type=UniversalType.INTEGER),
+        "p": FieldDefinition(
+            type=UniversalType.ARRAY,
+            element=FieldDefinition(type=UniversalType.INTEGER),
+            null_fill=[9],
+        ),
+    }
+    if json_sibling:
+        data["j"] = ["[]"]
+        fields["j"] = FieldDefinition(type=UniversalType.ARRAY)
+    relation = ma.relation(backend_factory.create(data, backend_name)).conform(
+        TableSchema(fields=fields), contract={"data_type": "discard_value"},
+    )
+
+    assert [row["p"] for row in relation.to_dicts()] == [None]
+    assert [row["p"] for row in relation.filter(ma.col("p").is_null()).to_dicts()] == [None]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize(
+    ("action", "expected"),
+    [("discard_value", [None, [1]]), ("discard_row", [[1]])],
+)
+def test_json_text_non_finite_number_is_still_invalid(
+    backend_name, backend_factory, action, expected,
+):
+    """RFC 8259 has no NaN: the text rule still applies to text."""
+    relation = ma.relation(
+        backend_factory.create({"id": [1, 2], "p": ["[NaN]", "[1]"]}, backend_name)
+    ).conform(
+        TableSchema(fields={
+            "id": FieldDefinition(type=UniversalType.INTEGER),
+            "p": FieldDefinition(type=UniversalType.ARRAY),
+        }),
+        contract={"data_type": action},
+    )
+    assert [row["p"] for row in relation.sort("id").to_dicts()] == expected
+
+
+def _with_json_sibling(native_field):
+    return TableSchema(fields={"p": native_field, "j": FieldDefinition(type=UniversalType.ARRAY)})
+
+
+def test_empty_native_column_with_json_sibling_keeps_its_type():
+    import polars as pl
+
+    frame = pl.DataFrame({
+        "p": pl.Series([], dtype=pl.List(pl.Float64)), "j": pl.Series([], dtype=pl.String),
+    })
+    relation = ma.relation(frame).conform(_with_json_sibling(FieldDefinition(type=UniversalType.ARRAY)))
+    assert relation.to_dicts() == []
+    assert relation.to_polars().schema["p"] == pl.List(pl.Float64)
+
+
+def test_all_null_native_column_keeps_rows_under_discard_row():
+    import polars as pl
+
+    frame = pl.DataFrame({
+        "p": pl.Series([None, None], dtype=pl.List(pl.Float64)), "j": ["[]", "[]"],
+    })
+    relation = ma.relation(frame).conform(
+        _with_json_sibling(FieldDefinition(type=UniversalType.ARRAY)),
+        contract={"data_type": "discard_row"},
+    )
+    assert relation.to_dicts() == [{"p": None, "j": []}, {"p": None, "j": []}]
+
+
+def test_native_struct_null_fill_is_unchanged_by_a_json_sibling():
+    import polars as pl
+
+    frame = pl.DataFrame({"p": [{"k": 1}, None], "j": ["[]", "[]"]})
+    relation = ma.relation(frame).conform(
+        _with_json_sibling(FieldDefinition(type=UniversalType.OBJECT, null_fill={"k": 0}))
+    )
+    assert relation.to_dicts() == [{"p": {"k": 1}, "j": []}, {"p": {"k": 0}, "j": []}]
+
+
+def test_pandas_object_list_with_infinity_is_kept():
+    import pandas as pd
+
+    frame = pd.DataFrame({"p": [[math.inf], [1.0]], "j": ["[]", "[]"]})
+    relation = ma.relation(frame).conform(_with_json_sibling(FieldDefinition(type=UniversalType.ARRAY)))
+    assert relation.to_dicts() == [{"p": [math.inf], "j": []}, {"p": [1.0], "j": []}]
+
+
+def test_frame_terminals_keep_the_native_column_with_json_sibling():
+    import polars as pl
+
+    frame = pl.DataFrame({"p": [[math.inf], [1.0]], "j": ["[]", "[]"]})
+    relation = ma.relation(frame).conform(_with_json_sibling(FieldDefinition(type=UniversalType.ARRAY)))
+    assert relation.to_polars().schema["p"] == pl.List(pl.Float64)
+    assert [list(cell) for cell in relation.to_pandas()["p"]] == [[math.inf], [1.0]]
+
+
+# SQLite cannot hold the native list.
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+@pytest.mark.parametrize(
+    ("fill", "filled"),
+    [("[1]", [1]), ([1], [1]), ("[NaN]", None), ("{}", None), ("[", None)],
+)
+def test_json_text_fill_on_a_native_list(backend_name, backend_factory, fill, filled):
+    """A string fill is JSON text: a valid one is decoded and applied, and an
+    invalid one (non-finite, wrong root, malformed) fills nothing."""
+    relation = ma.relation(
+        backend_factory.create({"id": [1, 2], "p": [None, [2]]}, backend_name)
+    ).conform(TableSchema(fields={
+        "id": FieldDefinition(type=UniversalType.INTEGER),
+        "p": FieldDefinition(type=UniversalType.ARRAY, null_fill=fill),
+    }))
+    assert [row["p"] for row in relation.sort("id").to_dicts()] == [filled, [2]]
+
+
+def test_json_text_fill_on_an_all_null_native_list_keeps_the_list_type():
+    import polars as pl
+
+    frame = pl.DataFrame({"p": pl.Series([None], dtype=pl.List(pl.Int64))})
+    relation = ma.relation(frame).conform(
+        TableSchema(fields={"p": FieldDefinition(type=UniversalType.ARRAY, null_fill="[1]")})
+    )
+    assert relation.to_dicts() == [{"p": [1]}]
+    assert relation.to_polars().schema["p"] == pl.List(pl.Int64)
+
+
+@pytest.mark.parametrize("action", _ACTIONS)
+@pytest.mark.parametrize("json_sibling", [False, True])
+def test_arrow_list_of_maps_keeps_its_shape(action, json_sibling):
+    """PyArrow only: it is the backend whose map cells read back as key/value
+    tuples, which the decoding step used to turn into nested arrays."""
+    import pyarrow as pa
+
+    columns = {"p": pa.array([[[(1, "x")]]], type=pa.list_(pa.map_(pa.int64(), pa.string())))}
+    fields = {"p": FieldDefinition(type=UniversalType.ARRAY)}
+    if json_sibling:
+        columns["j"] = pa.array(["[]"])
+        fields["j"] = FieldDefinition(type=UniversalType.ARRAY)
+    table = pa.table(columns)
+    held = [row["p"] for row in ma.relation(table).to_dicts()]
+
+    rows = ma.relation(table).conform(
+        TableSchema(fields=fields), contract={"data_type": action},
+    ).to_dicts()
+
+    assert [row["p"] for row in rows] == held
+
+
+@pytest.mark.parametrize("backend_name", ["pandas", "narwhals-pandas"])
+@pytest.mark.parametrize("action", _ACTIONS)
+def test_pandas_object_containers_keep_infinity_and_bytes(backend_name, backend_factory, action):
+    """Pandas family only: an object column is the untyped carrier. The same
+    values in a typed column are covered by the native matrix above."""
+    values = [{"k": math.inf, "b": b"x"}, {"k": 1.0, "b": b"y"}]
+    source = backend_factory.create({"id": [1, 2], "p": values, "j": ["[]", "[]"]}, backend_name)
+    rows = ma.relation(source).conform(
+        TableSchema(fields={
+            "id": FieldDefinition(type=UniversalType.INTEGER),
+            "p": FieldDefinition(type=UniversalType.OBJECT),
+            "j": FieldDefinition(type=UniversalType.ARRAY),
+        }),
+        contract={"data_type": action},
+    ).sort("id").to_dicts()
+    assert [row["p"] for row in rows] == values
+
+
+def test_json_text_fill_on_a_native_struct_is_decoded():
+    import polars as pl
+
+    relation = ma.relation(pl.DataFrame({"p": [{"k": 1}, None]})).conform(
+        TableSchema(fields={"p": FieldDefinition(type=UniversalType.OBJECT, null_fill='{"k": 0}')})
+    )
+    assert relation.to_dicts() == [{"p": {"k": 1}}, {"p": {"k": 0}}]
+
+
+def test_native_source_declared_as_json_text_is_still_decoded():
+    """DuckDB only: `backend_type="json"` is its dialect type. The source is a
+    native struct but the conformed column is JSON text, so it is decoded and
+    stays protected from operations that would read the text."""
+    import ibis
+    import pyarrow as pa
+
+    from mountainash.conform.errors import UnsupportedStructuredTransportUse
+
+    source = ibis.duckdb.connect().create_table(
+        "native_as_json", pa.table({"p": [{"k": 1}], "j": ["[]"]}),
+    )
+    relation = ma.relation(source).conform(
+        TableSchema(fields={
+            "p": FieldDefinition(type=UniversalType.OBJECT, backend_type="json"),
+            "j": FieldDefinition(type=UniversalType.ARRAY),
+        }),
+        contract={"data_type": "discard_value"},
+    )
+    assert relation.to_dicts() == [{"p": {"k": 1}, "j": []}]
+    with pytest.raises(UnsupportedStructuredTransportUse, match="p"):
+        relation.filter(ma.col("p").is_not_null()).to_dicts()
+
+
+def test_string_fill_stays_text_when_the_declared_output_is_text():
+    """A column declared with a String backend type holds the fill text as written."""
+    import polars as pl
+
+    relation = ma.relation(pl.DataFrame({"p": [None]})).conform(
+        TableSchema(fields={"p": FieldDefinition(
+            type=UniversalType.OBJECT, backend_type=pl.String, null_fill='{"k":1}',
+        )})
+    )
+    assert relation.to_dicts() == [{"p": '{"k":1}'}]

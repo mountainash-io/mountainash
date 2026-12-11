@@ -30,6 +30,22 @@ class StructuredCarrier(str, Enum):
 StructuredAction = Literal["coerce", "discard_value", "discard_row", "evolve", "freeze"]
 
 
+def emits_native_container(dtype: Any) -> bool:
+    """Whether a conformed column of this type is a native list or struct.
+
+    A declared `backend_type` can ask for text instead (a String or JSON
+    column holding the value); that still needs decoding."""
+    from mountainash.core.dtypes import MountainashDtype, NativeDtype, SchemaTypeStatus, dtype_family, registry
+
+    if dtype is None or isinstance(dtype, SchemaTypeStatus):
+        return True
+    if isinstance(dtype, NativeDtype):
+        dtype = registry.from_native(dtype.value, dtype.target)
+        if isinstance(dtype, NativeDtype):
+            return False  # a backend type with no canonical form, such as a JSON column
+    return dtype_family(dtype) in {MountainashDtype.LIST, MountainashDtype.STRUCT}
+
+
 @dataclass(frozen=True)
 class StructuredFieldPlan:
     """Immutable structured-field execution facts for one conform application."""
@@ -54,6 +70,12 @@ class StructuredFieldPlan:
             and self.configured_action in {"coerce", "discard_value", "discard_row"}
             and self.carrier in {StructuredCarrier.JSON_TEXT, StructuredCarrier.OPAQUE}
         )
+
+    @property
+    def holds_native_value(self) -> bool:
+        """Whether the conformed column is a native list or struct: already
+        its logical value, with nothing left to decode."""
+        return self.carrier is StructuredCarrier.NATIVE and emits_native_container(self.target_dtype)
 
 
 StructuredFieldPlanMap = Mapping[str, StructuredFieldPlan]
@@ -116,11 +138,11 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _normalize_native(value: Any) -> Any:
-    if value is None or isinstance(value, (str, bool, int, Decimal, date, datetime, time, timedelta)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("non-finite native number")
+    """Normalise an untyped Python container. It must be list- or struct-shaped
+    with string keys and scalar leaves; JSON's leaf rules do not apply to it."""
+    if value is None or isinstance(
+        value, (str, bool, int, float, bytes, Decimal, date, datetime, time, timedelta)
+    ):
         return value
     if isinstance(value, (list, tuple)):
         return [_normalize_native(item) for item in value]
@@ -163,7 +185,7 @@ def _all_numbers_are_finite(value: Any) -> None:
 def decode_structured_value(
     value: Any, *, expected_root: StructuredRoot
 ) -> list[Any] | dict[str, Any] | None | InvalidStructuredValue:
-    """Decode one physical carrier without accepting ambiguous JSON or Python values."""
+    """Parse JSON text under RFC 8259, or normalise an untyped Python container."""
     try:
         decoded = (
             json.loads(value, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
