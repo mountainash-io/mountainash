@@ -139,6 +139,12 @@ def declared(route, p, sc, s, mode, values):
             return (WRONG_VALUE, pa.lib.ArrowInvalid)
     if route == "ibis-duckdb" and s < 0 and overflows_capacity(values, min(38, p + 1), s, mode):
         return (duckdb.OutOfRangeException, duckdb.ConversionException)
+    if route in {"narwhals-polars", "narwhals-lazy"} and s <= -19 and any(
+        o is not None and D(float(o)) != o for o in (oracle(v, s, mode) for v in values if v is not None)
+    ):
+        # Narwhals cannot see the operand dtype: a quantum beyond int64 is a float literal, so the Decimal goes
+        # through a double and a result such as 10**37 is no longer exact
+        return (WRONG_VALUE,)
     if route in POLARS_ROUTES and overflows_capacity(values, 38 - sc, s, mode):
         return (
             pl.exceptions.ComputeError, pl.exceptions.InvalidOperationError,
