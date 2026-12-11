@@ -11,8 +11,8 @@ oracle's value or raises a declared, typed refusal; a declared deviation that st
 
 SQLite has no fixed-precision DECIMAL (Ibis lowers it to REAL), so its source is a physical
 ``DECIMAL(p, s)`` column filled by SQL literals and compared as floats. REAL holds about 15 significant
-digits: values whose unscaled integer has 16 or more digits are not stored (the column rounds the literal
-itself); every other value must match the oracle.
+significant digits: a value with more (after stripping trailing zeros, so 0.29 in DECIMAL(38, 18) has two)
+is not stored, the column rounds the literal itself; every other value must match the oracle.
 """
 from __future__ import annotations
 
@@ -99,11 +99,35 @@ def build_frame(route, columns, p, sc):
     return conn.table("t")
 
 
-def _run(route, frame, items, operand=lambda column: column):
-    """items: [(alias, column, s, mode)] -> {alias: list | Exception}; falls back per cell on failure."""
+def _operand(shape, column):
+    """The operand ``round`` is applied to, for each shape of a computed Decimal (``x * x`` in every shape)."""
+    square = column * column
+    if shape == "direct":
+        return square
+    if shape == "alias":
+        return square.alias("a")
+    if shape == "when":
+        return ma.when(column.is_not_null()).then(square).otherwise(square)
+    if shape == "fill_null":
+        return square.fill_null(0)
+    if shape == "coalesce":
+        return ma.coalesce(square, ma.lit(0))
+    return column
+
+
+def _run(route, frame, items, shape=None):
+    """items: [(alias, column, s, mode)] -> {alias: list | Exception}; falls back per cell on failure.
+
+    ``projected`` computes the square in an earlier select and rounds the projected column.
+    """
     def select(subset):
-        exprs = [operand(ma.col(col)).round(s, mode=mode).alias(alias) for alias, col, s, mode in subset]
-        return ma.relation(frame).select(*exprs).to_polars()
+        relation = ma.relation(frame)
+        if shape == "projected":
+            relation = relation.select(*[(ma.col(col) * ma.col(col)).alias(f"sq_{alias}") for alias, col, _, _ in subset])
+            exprs = [ma.col(f"sq_{alias}").round(s, mode=mode).alias(alias) for alias, _, s, mode in subset]
+        else:
+            exprs = [_operand(shape, ma.col(col)).round(s, mode=mode).alias(alias) for alias, col, s, mode in subset]
+        return relation.select(*exprs).to_polars()
 
     try:
         out = select(items)
@@ -172,34 +196,59 @@ def _matches(route, actual, expected):
     return True
 
 
-REAL_DIGITS = 10**15  # a SQLite REAL holds ~15 significant digits: larger unscaled values are not stored
+REAL_SIGNIFICANT_DIGITS = 15  # a SQLite REAL holds ~15 significant digits; a longer value is not stored exactly
 
 
-def check_cells(route, p, sc, mode, cells, *, computed=False):
+def beyond_inferred_type(p, sc, s, inputs, mode):
+    """True when a computed operand reaches past the type Ibis inferred for it: ``s`` at or beyond the inferred
+    scale, or an operand or result with more integer digits than the inferred precision. DuckDB rounds such an
+    operand with the pre-existing algorithm (nothing is narrowed to an inferred type), which keeps its limit there:
+    a cell in that region is not asserted; every cell outside it must be exact."""
+    return s >= sc or overflows_capacity(inputs, p - sc, s, mode) or any(
+        v is not None and abs(v) >= D(10) ** (p - sc) for v in inputs
+    )
+
+
+FILLING_SHAPES = {"fill_null", "coalesce"}  # a null becomes 0 (an exact zero of any scale)
+
+
+def significant_digits(value):
+    with decimal.localcontext() as ctx:
+        ctx.prec = 200
+        return len(value.normalize().as_tuple().digits) if value else 0
+
+
+def check_cells(route, p, sc, mode, cells, *, shape=None, strict=False):
     """Run ``round(s, mode)`` for each ``{s: values}`` against the oracle; return (undeclared, stale).
 
-    ``computed`` rounds ``x * x`` instead of ``x``: Ibis infers Decimal(p, sc) for the product while
-    the engines produce Decimal(2p, 2sc) (capped at 38), so the metadata of the operand is untrue.
+    ``shape`` rounds ``x * x`` (``_operand``) instead of ``x``: Ibis infers Decimal(p, sc) for the product while
+    the engines produce Decimal(2p, 2sc) (capped at 38), so the metadata of a computed operand is untrue.
     """
+    computed = shape is not None
     out_p, out_sc = (min(38, 2 * p), min(38, 2 * sc)) if computed else (p, sc)
-    if route == "ibis-sqlite":  # the REAL limit: a value of 16 or more digits is rounded by the column itself
+
+    def squared(v):
+        with decimal.localcontext() as ctx:
+            ctx.prec = 200
+            return v * v if computed else v
+
+    if route == "ibis-sqlite":
         cells = {
-            s: [v for v in values if v is None or abs(v * v if computed else v) * D(10) ** out_sc < REAL_DIGITS]
+            s: [v for v in values if v is None or significant_digits(squared(v)) <= REAL_SIGNIFICANT_DIGITS]
             for s, values in cells.items()
         }
     names = {s: f"v{i}" for i, s in enumerate(cells)}
     frame = build_frame(route, {names[s]: values for s, values in cells.items()}, p, sc)
-    operand = (lambda column: column * column) if computed else (lambda column: column)
-    results = _run(route, frame, [(f"r{names[s]}", names[s], s, mode) for s in cells], operand)
+    results = _run(route, frame, [(f"r{names[s]}", names[s], s, mode) for s in cells], shape)
     undeclared, stale = [], []
     for s, values in cells.items():
-        with decimal.localcontext() as ctx:
-            ctx.prec = 200
-            inputs = [None if v is None else (v * v if computed else v) for v in values]
+        inputs = [D(0) if v is None and shape in FILLING_SHAPES else None if v is None else squared(v) for v in values]
         actual = results[f"r{names[s]}"]
         if not isinstance(actual, Exception):
             actual = actual[: len(values)]
         expected = [oracle(v, s, mode) for v in inputs]
+        if computed and not strict and route == "ibis-duckdb" and beyond_inferred_type(p, sc, s, inputs, mode):
+            continue
         allowed = declared(route, out_p, out_sc, s, mode, inputs)
         if isinstance(actual, Exception):
             outcome = type(actual)
@@ -247,6 +296,8 @@ REPORTED = [
     pytest.param(10, 1, _dec("0.5", "-0.5", None), 0, "half_to_even", id="sqlite-1.0-is-not-even"),
     pytest.param(10, 3, _dec("0.290", "1.150", "-0.290", "4.350", None), 2, "to_zero", id="sqlite-float-product-truncates-a-unit"),
     pytest.param(10, 3, _dec("0.290", "1.150", "-0.290", "4.350", None), 2, "half_to_even", id="sqlite-float-product-half-even"),
+    pytest.param(38, 18, _dec("0.29", "1.15", "-0.29", None), 2, "to_zero", id="sqlite-high-declared-scale-truncates-a-unit"),
+    pytest.param(38, 18, _dec("0.285", "0.295", "-0.285", None), 2, "half_to_even", id="sqlite-high-declared-scale-tie"),
 ]
 
 
@@ -258,25 +309,41 @@ def test_reported_decimal_round_defects(backend_name, p, sc, values, s, mode):
 
 
 COMPUTED = [(5, 2), (10, 3), (18, 9), (19, 0), (20, 10)]
-
-
+SHAPES = ["direct", "alias", "projected", "when", "fill_null", "coalesce"]
 IBIS_ROUTES = [route for route in ALL_BACKENDS if route.startswith("ibis")]
 
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", IBIS_ROUTES)  # only Ibis infers a product type; the others carry the engine's
+@pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("p,sc", COMPUTED, ids=[f"dec{p}_{sc}" for p, sc in COMPUTED])
 @pytest.mark.parametrize("mode", MODES)
-def test_computed_decimal_round(backend_name, p, sc, mode):
-    """``(x * x).round``: the engines produce Decimal(2p, 2sc) while Ibis infers Decimal(p, sc) for the
-    product, so no bound, shortcut or narrowing may trust the inferred type of a computed operand."""
-    # Small values only: the engines multiply in int64 (DuckDB) or a double (SQLite), so squares near the
+def test_computed_decimal_round(backend_name, shape, p, sc, mode):
+    """``x * x`` rounded directly, under an alias, after a projection, inside when, fill_null and coalesce: the
+    engines produce Decimal(2p, 2sc) while Ibis infers Decimal(p, sc), so only a column of a source table or an
+    explicit cast may be trusted for its precision and scale."""
+    # Cells beyond the inferred type are not asserted on DuckDB (see beyond_inferred_type); the strict cases are
+    # test_computed_decimal_reviewed_repros. Small values only: the engines multiply in int64 (DuckDB) or a double (SQLite), so squares near the
     # capacity of the source type overflow the *multiplication*, which is not what this test is about.
     cells = {
         s: [v for v in sweep_values(p, sc, s) if v is None or abs(v) * D(10) ** sc < 2 * 10**9]
         for s in range(-4, 2 * sc + 2)
     }
-    assert_cells(backend_name, p, sc, mode, cells, computed=True)
+    assert_cells(backend_name, p, sc, mode, cells, shape=shape)
+
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", IBIS_ROUTES)
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("mode", MODES)
+def test_computed_decimal_reviewed_repros(backend_name, shape, mode):
+    """Decimal(5, 2) 123.45 squared is DECIMAL(10, 4) 15239.9025 in the engine (Ibis says Decimal(5, 2)): every shape
+    of that operand rounds exactly at every digit count up to the scale (past it the result type Ibis infers is too narrow)."""
+    values = _dec("123.45", "-123.45", "99.99", "0.05", None)
+    cells = {s: values for s in (-4, -3, -2, -1, 0)}
+    undeclared, stale = check_cells(backend_name, 5, 2, mode, cells, shape=shape, strict=True)
+    assert not undeclared and not stale, (undeclared, stale)
 
 
 def test_native_half_away_needs_no_decimal_metadata():
