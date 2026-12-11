@@ -1,0 +1,128 @@
+"""Result protection for relation verbs that materialise expression outputs (backlog 408)."""
+from __future__ import annotations
+
+import uuid
+from typing import TYPE_CHECKING, Any
+
+from mountainash.expressions.core.expression_api.api_base import BaseExpressionAPI
+from mountainash.expressions.core.expression_nodes import (
+    ExpressionNode, FieldReferenceNode, LiteralNode, OverNode, ScalarFunctionNode, WindowFunctionNode,
+)
+from mountainash.expressions.core.expression_system.function_keys.enums import (
+    FKEY_MOUNTAINASH_NAME,
+    FKEY_MOUNTAINASH_SCALAR_AGGREGATE,
+    FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
+    FKEY_SUBSTRAIT_SCALAR_BOOLEAN,
+    FKEY_SUBSTRAIT_SCALAR_COMPARISON,
+)
+from mountainash.expressions.core.output_names import resolve_output_names
+from mountainash.relations.core.relation_system.relation_keys.enums import RKEY_SUBSTRAIT_REL
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
+PROJECTION_VERBS = frozenset({RKEY_SUBSTRAIT_REL.PROJECT_SELECT, RKEY_SUBSTRAIT_REL.PROJECT_WITH_COLUMNS})
+# Marker column names carry this per-process token: no user column, alias, expansion or native
+# expression (whose output names the AST cannot see) can collide with one by accident.
+MARKER_TOKEN = uuid.uuid4().hex[:8]
+
+
+_AGGREGATES = (FKEY_SUBSTRAIT_SCALAR_AGGREGATE, FKEY_MOUNTAINASH_SCALAR_AGGREGATE)
+_UNKNOWN = object()
+
+
+def _as_node(value: Any) -> Any:
+    return value._node if isinstance(value, BaseExpressionAPI) else value
+
+
+def _is_throw(node: ScalarFunctionNode) -> bool:
+    behaviour = node.options.get("failure_behavior")
+    return getattr(behaviour, "value", behaviour) == "throw"
+
+
+def find_protected_calls(expressions: Iterable[Any], is_protected: Callable[[Any], bool]) -> list[ScalarFunctionNode]:
+    from mountainash.relations.core.unified_visitor.relation_visitor import _expression_children
+
+    found: list[ScalarFunctionNode] = []
+    seen: set[int] = set()
+
+    def walk(value: Any) -> None:
+        node = _as_node(value)
+        if not isinstance(node, ExpressionNode) or id(node) in seen:
+            return
+        seen.add(id(node))
+        if isinstance(node, ScalarFunctionNode) and _is_throw(node) and is_protected(node.function_key):
+            found.append(node)
+        for child in _expression_children(node):
+            walk(child)
+
+    for expression in expressions:
+        walk(expression)
+    return found
+
+
+def declared_output_names(expressions: Iterable[Any]) -> set[str]:
+    """Output names the AST declares: scalar names and root aliases, also over native expressions."""
+    names: set[str] = set()
+    for expression in expressions:
+        node = _as_node(expression)
+        if isinstance(node, ScalarFunctionNode) and node.function_key == FKEY_MOUNTAINASH_NAME.ALIAS:
+            names.add(node.options["name"])
+        scalar_name = resolve_output_names(expression).scalar_name
+        if scalar_name is not None:
+            names.add(scalar_name)
+    return names
+
+
+def _reduction(value: Any) -> Any:
+    """True: one value per input relation (aggregate); False: one per row; None: constant; _UNKNOWN: native."""
+    from mountainash.relations.core.unified_visitor.relation_visitor import _expression_children
+
+    node = _as_node(value)
+    if isinstance(node, str):
+        return False
+    if not isinstance(node, ExpressionNode):
+        return _UNKNOWN
+    if isinstance(node, LiteralNode):
+        return _UNKNOWN if node.is_native else None
+    if isinstance(node, (WindowFunctionNode, OverNode, FieldReferenceNode)):
+        return False
+    if isinstance(node.function_key, _AGGREGATES):
+        return True
+    shapes = [_reduction(child) for child in _expression_children(node)]
+    if any(shape is False for shape in shapes):
+        return False
+    if any(shape is _UNKNOWN for shape in shapes):
+        return _UNKNOWN
+    return True if any(shape is True for shape in shapes) else None
+
+
+def projection_is_reduced(
+    expressions: Iterable[Any], native_is_scalar: Callable[[int], bool | None] | None = None,
+) -> bool:
+    """True when every output is one value per relation (an aggregate-shaped projection).
+
+    A native expression's shape is not in the AST: ``native_is_scalar(index)`` asks the compiled
+    native (None = unknown, treated as per-row).
+    """
+    shapes = []
+    for index, expression in enumerate(expressions):
+        shape = _reduction(expression)
+        if shape is _UNKNOWN:
+            shape = bool(native_is_scalar(index)) if native_is_scalar is not None else False
+        shapes.append(shape)
+    return bool(shapes) and all(shape is not False for shape in shapes) and any(shape is True for shape in shapes)
+
+
+def marker_for(call: ScalarFunctionNode, alias: str, *, reduced: bool) -> ScalarFunctionNode:
+    condition = ScalarFunctionNode(
+        function_key=FKEY_SUBSTRAIT_SCALAR_BOOLEAN.AND,
+        arguments=[
+            ScalarFunctionNode(function_key=FKEY_SUBSTRAIT_SCALAR_COMPARISON.IS_NOT_NULL, arguments=[call.arguments[0]]),
+            ScalarFunctionNode(function_key=FKEY_SUBSTRAIT_SCALAR_COMPARISON.IS_NULL, arguments=[call]),
+        ],
+    )
+    # Reduce only a per-row condition: one already built on an aggregate (or constant) is scalar.
+    if reduced and _reduction(condition) not in (True, None):
+        condition = ScalarFunctionNode(function_key=FKEY_SUBSTRAIT_SCALAR_AGGREGATE.BOOL_OR, arguments=[condition])
+    return ScalarFunctionNode(function_key=FKEY_MOUNTAINASH_NAME.ALIAS, arguments=[condition], options={"name": alias})

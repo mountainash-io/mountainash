@@ -107,6 +107,11 @@ def _present_operation_keys(node: RelationNode, op: Any) -> frozenset:
     return frozenset(keys)
 
 
+def _native_column_names(native: Any) -> set[str]:
+    collect_schema = getattr(native, "collect_schema", None)
+    return set(collect_schema().names()) if callable(collect_schema) else set(native.columns)
+
+
 _UNRESOLVED = object()
 
 
@@ -564,6 +569,69 @@ class UnifiedRelationVisitor:
             ) if child is not None]
         return children
 
+    def _protect_projection(self, node: RelationNode, op: Any, args: list[Any]) -> list[Any]:
+        """Append result-protection markers to a ``select``/``with_columns`` call (backlog 408).
+
+        For every throw-mode call in the node's expressions whose operation has a
+        ``NON_NULL_TO_NULL`` residue fact on this backend, compile one marker column
+        (``input.is_not_null() & call.is_null()``) beside the user's expressions and register it
+        exactly as ``apply_conform`` does: the terminal (``enrich_materialization``) raises
+        ``BackendCapabilityError`` and removes the markers. Unprotected phases return ``args``.
+        """
+        from mountainash.relations.core.execution.preparation import ExecutionPhase
+        from mountainash.relations.core.relation_system.relation_keys.enums import RKEY_SUBSTRAIT_REL
+        from mountainash.relations.core.result_protection import (
+            MARKER_TOKEN, PROJECTION_VERBS, declared_output_names, find_protected_calls, marker_for,
+            projection_is_reduced,
+        )
+
+        if op.operation_key not in PROJECTION_VERBS:
+            return args
+        if self.execution_phase not in (None, ExecutionPhase.EXECUTE):
+            return args
+        if not self.execution_context.policy.has_demand(PolicyConsumer.RESULT_PROTECTION):
+            return args
+        from mountainash.conform.expressions import MaterializationResidueCheck
+        from mountainash.core.capabilities import CapabilityRegistry, ResidueSignal
+        from mountainash.relations.core.execution.metadata import _LocalResidue
+
+        dialect = getattr(self.backend, "dialect", None)
+
+        def is_protected(function_key: Any) -> bool:
+            return any(
+                fact.residue_signal is ResidueSignal.NON_NULL_TO_NULL
+                for fact in CapabilityRegistry.residue_candidates(
+                    self.backend.backend_type, dialect, operation_key=function_key,
+                    execution_context=self.execution_context,
+                )
+            )
+
+        calls = find_protected_calls(node.expressions, is_protected)
+        if not calls:
+            return args
+        expressions_at = next(i for i, binding in enumerate(op.args) if binding.field == "expressions")
+        relation, compiled = args[0], args[expressions_at]
+        occupied = _native_column_names(relation) | declared_output_names(node.expressions)
+        reduced = op.operation_key is RKEY_SUBSTRAIT_REL.PROJECT_SELECT and projection_is_reduced(
+            node.expressions, lambda index: self.backend.native_projection_is_scalar(relation, compiled[index]),
+        )
+        node_id = f"protect:{MARKER_TOKEN}:{len(self.residue_checks)}"
+        trace = self._active_diagnostic_trace()
+        markers, checks = [], []
+        for index, call in enumerate(calls):
+            alias = self._marker_alias(node_id, index, occupied)
+            markers.append(self.compile_expression(marker_for(call, alias, reduced=reduced)))
+            trace.record(call, backend_family=self.backend.backend_type, dialect=dialect, conform_node_id=node_id)
+            checks.append(MaterializationResidueCheck(
+                call.function_key, call.diagnostic_context.get("field_name", ""), alias,
+            ))
+            self.residue_check_nodes[alias] = node_id
+        self.residue_checks.extend(checks)
+        self._local_checks_by_node[id(node)] = tuple(_LocalResidue(check) for check in checks)
+        protected = list(args)
+        protected[expressions_at] = [*args[expressions_at], *markers]
+        return protected
+
     def _dispatch(self, node: RelationNode, op: Any) -> Any:
         if self.execution_context.policy.has_demand(PolicyConsumer.GATE):
             self._gate_capabilities(node, op)
@@ -653,6 +721,7 @@ class UnifiedRelationVisitor:
                     value = self._bind(node, binding)
                 args.append(value)
             kwargs = self._bind_options(node, op)
+            args = self._protect_projection(node, op, args)
         prefer = _present_operation_keys(node, op)
         d = self._authoritative_dialect(node, op)
         dialect = getattr(self.backend, "dialect", None) if d is _UNRESOLVED else d

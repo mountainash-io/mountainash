@@ -31,6 +31,15 @@ class NarwhalsBaseRelationSystem(BaseRelationSystem):
     def backend_type(self) -> CONST_BACKEND:
         return CONST_BACKEND.NARWHALS
 
+    def native_projection_is_scalar(self, relation: Any, expression: Any) -> bool | None:
+        import narwhals as nw
+
+        if not isinstance(expression, nw.Expr):
+            return None
+        # The metadata Narwhals' own select dispatch uses (see ``project_select``).
+        (extracted,) = relation._flatten_and_extract([expression])
+        return bool(extracted._metadata.is_scalar_like)
+
     def infer_row_index_names(
         self, input_names: tuple[str, ...], *, name: str,
         location: ExecutionLocation,
