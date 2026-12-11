@@ -17,6 +17,15 @@
 - Text to integer: surrounding whitespace is accepted on pandas, DuckDB and SQLite and rejected elsewhere; `"1.5"` becomes `2` on DuckDB and `1` on SQLite instead of failing. Text to date: SQLite rolls `2026-02-30` over to `2026-03-02`. Number to text spelling (`1` vs `1.0`, `1e-07` vs `1e-7`, SQLite `1.0e-07`) is incidental.
 - Float to integer with `rounding="half_to_even"` on Narwhals-on-PyArrow rounds ties away from zero (NW-MATH-11); `half_away_from_zero`/`to_zero` are refused on Narwhals routes (narwhals#3698).
 
+## Unreleased — 2026-12-11 (native structured values, backlog 249)
+
+### Fixed
+- Native `ARRAY`/`OBJECT` columns keep non-finite numbers, binary members and map values when another column holds JSON text. They were unexpectedly rejected with `ConformTransformError`, nulled or dropped under `discard_value`/`discard_row`, filled a second time, or reshaped. JSON text such as `"[NaN]"` and `"[Infinity]"` is still invalid.
+- Validation no longer fails `type_format` for a native list or struct holding a non-finite number.
+- A `jsonSchema` constraint over a value containing a non-finite number fails that row; it used to stop the check with an error.
+- A JSON-text `null_fill` (for example `"[1]"`) on a native list or struct column is decoded and applied. It used to raise a cast error, or return the fill text as a string column. An invalid fill fills nothing.
+- Native columns conformed with `discard_value` or `discard_row` can be filtered, sorted and used as keys.
+- Python lists and dicts in a pandas object column may hold infinities and `bytes`.
 
 ## Unreleased — 2026-12-10 (structured lineage, backlog 249 F4)
 
