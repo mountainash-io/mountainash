@@ -12,6 +12,13 @@
 ### Known limits recorded
 - A bare `expr.compile(df)`, `Relation.compile()`, `explain()`, `columns` and `schema` do not carry or evaluate the check (no result frame).
 - A row-dropping operation after the verb (`filter`, `remove`, `drop_nulls`, `sort` then `head`, an inner `join`) removes the bad row before the check runs and hides it (backlog 446, strict-xfail pinned). A projection that drops the check column (`with_columns(...).select("x")`) evaluates the intermediate before the projection.
+## Unreleased — 2026-12-11 (window null ordering, backlog 398)
+
+### Fixed
+- Null sort keys now order the same way on Polars and Ibis in every window (`cum_sum`, `cum_max` and the other cumulative functions, `lag`, `lead`, `diff`, `first_value`, `last_value`, `nth_value`, and frames): they sort **after** the other values in ascending and descending order, as the window sort field's `nulls_last=True` default says. Polars sorted them first, so `col("v").cum_sum().over("g", order_by="o")` on `o=[2, null, 1, null, 3, null]` gave `[160, 20, 150, 60, 210, 120]` on Polars and `[40, 110, 30, 150, 90, 210]` on Ibis; both now give the Ibis result. An explicit `nulls_last=False` on a window sort field (built on the AST, `.over(order_by=...)` cannot set it) is honoured per key, in either direction, on Polars and Ibis. Rank functions are unchanged (they skip null keys).
+
+### Known divergences recorded
+- Narwhals `.over(order_by=)` has no null-placement option, so Narwhals windows sort null keys where the underlying engine does (first on the Polars- and PyArrow-backed routes in the probes), unlike Polars and Ibis. Pinned with strict expectations in `test_window_null_order.py`.
 
 ## Unreleased — 2026-12-11 (Decimal round at high scale, #484 follow-up)
 

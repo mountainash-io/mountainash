@@ -1093,4 +1093,5 @@ class UnifiedExpressionVisitor:
             lower_bound=window_spec.lower_bound,
             upper_bound=window_spec.upper_bound,
             nulls_last=nulls_last,
+            order_nulls_last=tuple(sf.nulls_last for sf in window_spec.order_by),
         )

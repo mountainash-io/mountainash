@@ -264,6 +264,7 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
         lower_bound: Optional[WindowBound] = None,
         upper_bound: Optional[WindowBound] = None,
         nulls_last: bool = False,
+        order_nulls_last: Sequence[bool] = (),
     ) -> PolarsExpr:
         """Apply window context to a Polars expression.
 
@@ -274,6 +275,8 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
             lower_bound: Optional frame lower bound.
             upper_bound: Optional frame upper bound.
             nulls_last: Accepted for signature parity with Ibis; the Polars rank skips null keys natively.
+            order_nulls_last: Per sort key, whether null keys sort after the others (``SortField.nulls_last``,
+                default ``True``); empty means every key sorts nulls last.
 
         Returns:
             Expression with window context applied via .over().
@@ -282,16 +285,23 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
             return expr
         over_kwargs: dict[str, Any] = {}
         if order_by:
+            null_flags = tuple(order_nulls_last) or (True,) * len(order_by)
             desc_flags = {desc for _, desc in order_by}
-            if len(desc_flags) == 1:
-                # Polars .over() takes a single descending flag.
+            if len(desc_flags) == 1 and len(set(null_flags)) == 1:
+                # Polars .over() takes one descending flag and one nulls_last flag for every key.
                 cols = [col for col, _ in order_by]
                 if desc_flags.pop():
                     over_kwargs["descending"] = True
+                over_kwargs["nulls_last"] = null_flags[0]
             else:
-                # Mixed directions: a descending key sorts ascending by its
-                # descending dense rank (backlog 364).
-                cols = [col.rank("dense", descending=True) if desc else col for col, desc in order_by]
+                # Mixed directions or null placements: every key becomes an ascending "is null" flag (null keys
+                # last, or first when negated) followed by the key itself, or by its descending dense rank for a
+                # descending key (backlog 364). Null keys of a descending key rank null, so the flag decides them.
+                cols = []
+                for (col, desc), nulls_after in zip(order_by, null_flags):
+                    is_null = col.is_null().cast(pl.Int8)
+                    cols.append(is_null if nulls_after else -is_null)
+                    cols.append(col.rank("dense", descending=True) if desc else col)
             over_kwargs["order_by"] = cols if len(cols) > 1 else cols[0]
         if partition_by:
             return expr.over(*partition_by, **over_kwargs)

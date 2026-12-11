@@ -297,6 +297,7 @@ class SubstraitNarwhalsWindowArithmeticExpressionSystem(NarwhalsBaseExpressionSy
         lower_bound: Optional[WindowBound] = None,
         upper_bound: Optional[WindowBound] = None,
         nulls_last: bool = False,
+        order_nulls_last: Sequence[bool] = (),
     ) -> NarwhalsExpr:
         """Apply window context to a Narwhals expression.
 
@@ -310,6 +311,8 @@ class SubstraitNarwhalsWindowArithmeticExpressionSystem(NarwhalsBaseExpressionSy
             lower_bound: Optional frame lower bound.
             upper_bound: Optional frame upper bound.
             nulls_last: Accepted for signature parity with Ibis; the engine's rank skips null keys natively.
+            order_nulls_last: Accepted for signature parity; Narwhals ``.over(order_by=)`` has no null placement
+                option, so null keys sort where the underlying engine puts them.
 
         Returns:
             Expression with window context applied via .over().

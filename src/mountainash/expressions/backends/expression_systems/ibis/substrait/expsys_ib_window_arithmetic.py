@@ -280,6 +280,7 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
         lower_bound: Optional[WindowBound] = None,
         upper_bound: Optional[WindowBound] = None,
         nulls_last: bool = False,
+        order_nulls_last: Sequence[bool] = (),
     ) -> IbisNumericExpr:
         """Apply window context to an Ibis expression.
 
@@ -291,6 +292,8 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
             upper_bound: Optional frame upper bound.
             nulls_last: The expression holds a rank-family function: order explicitly so rows whose
                 sort keys are all null rank last (masked to NULL), and drop any row frame.
+            order_nulls_last: Per sort key, whether null keys sort after the others (``SortField.nulls_last``,
+                default ``True``); empty means every key sorts nulls last. Ignored for rank-family windows.
 
         Returns:
             Expression with window context applied via .over().
@@ -308,8 +311,10 @@ class SubstraitIbisWindowArithmeticExpressionSystem(IbisBaseExpressionSystem, Su
                     ibis.desc(col_expr, nulls_first=first) if descending else ibis.asc(col_expr, nulls_first=first)
                 )
         else:
-            for col_expr, descending in order_by:
-                ibis_order.append(ibis.desc(col_expr) if descending else col_expr)
+            null_flags = tuple(order_nulls_last) or (True,) * len(order_by)
+            for (col_expr, descending), nulls_after in zip(order_by, null_flags):
+                sort = ibis.desc if descending else ibis.asc
+                ibis_order.append(sort(col_expr, nulls_first=not nulls_after))
 
         window_kwargs: dict[str, Any] = {}
         if partition_by:
