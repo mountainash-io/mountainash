@@ -10,7 +10,7 @@ import pytest
 import mountainash as ma
 from fixtures.backend_registry import ALL_BACKENDS
 from fixtures.call_expectations import expect_call_failure
-from fixtures.window_oracle import window_order
+from fixtures.window_oracle import rank_composite_order, window_order
 from mountainash.core.constants import SortField
 from mountainash.core.types import BackendCapabilityError
 
@@ -144,3 +144,51 @@ class TestExplicitNullPlacement:
         assert _run(backend_name, backend_factory, cumulative, BOTH) == _cumulative(BOTH, keys)
         lagged = _with_sort(ma.col("v").lag(1).over("g", order_by="a"), *fields)
         assert _run(backend_name, backend_factory, lagged, BOTH) == _shifted(BOTH, keys, 1)
+
+
+# a and b both hold nulls; row 4 is null on every key, rows 2 and 6 only on ``a``, row 1 only on ``b``
+PARTIAL = {
+    "id": [1, 2, 3, 4, 5, 6],
+    "g": [1, 1, 1, 1, 1, 1],
+    "a": [1, None, 1, None, 2, None],
+    "b": [None, 2, 3, None, 4, 5],
+    "v": [10, 20, 30, 40, 50, 60],
+}
+RANK_COMPOSITE_ORDERS = {
+    "a": ("a", [("a", False)]),
+    "-a": ("-a", [("a", True)]),
+    "a,b": (["a", "b"], [("a", False), ("b", False)]),
+    "-a,b": (["-a", "b"], [("a", True), ("b", False)]),
+    "a,-b": (["a", "-b"], [("a", False), ("b", True)]),
+    "-a,-b": (["-a", "-b"], [("a", True), ("b", True)]),
+}
+
+
+def _shifted_in(rows, data, n):
+    """``lag(n)`` for n > 0, ``lead(-n)`` for n < 0, over rows already in window order."""
+    out = [None] * len(rows)
+    for position, i in enumerate(rows):
+        source = position - n
+        out[i] = data["v"][rows[source]] if 0 <= source < len(rows) else None
+    return out
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", POLARS + IBIS)
+class TestRankCompositeOrder:
+    """A window holding a rank-family function orders every call in it by the rank ordering (backlog 376): rows
+    whose keys are all null last, partially-null rows with their null key first. Narwhals has no percent_rank."""
+
+    @pytest.mark.parametrize("order", sorted(RANK_COMPOSITE_ORDERS))
+    def test_lag_and_lead_beside_a_rank_follow_the_rank_ordering(self, backend_name, backend_factory, order):
+        order_by, keys = RANK_COMPOSITE_ORDERS[order]
+        rows = rank_composite_order(PARTIAL, keys)
+        zero = ma.coalesce(ma.col("a").percent_rank() * 0, 0)  # a rank in the composite; its value is 0
+        for build, n in ((lambda: ma.col("v").lag(1), 1), (lambda: ma.col("v").lead(1), -1)):
+            expr = (zero + build()).over("g", order_by=order_by)
+            assert _run(backend_name, backend_factory, expr, PARTIAL) == _shifted_in(rows, PARTIAL, n)
+
+    def test_composite_without_a_rank_keeps_the_nulls_last_ordering(self, backend_name, backend_factory):
+        keys = [("a", False, True), ("b", False, True)]
+        expr = (ma.col("v").lag(1) + 0).over("g", order_by=["a", "b"])
+        assert _run(backend_name, backend_factory, expr, PARTIAL) == _shifted(PARTIAL, keys, 1)

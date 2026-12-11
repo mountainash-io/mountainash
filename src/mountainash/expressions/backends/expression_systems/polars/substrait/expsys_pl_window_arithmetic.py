@@ -324,7 +324,9 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
             order_by: List of (expression, descending) tuples.
             lower_bound: Ignored here: a row frame is applied to each frame-sensitive call by ``apply_row_frame``.
             upper_bound: Ignored here (see ``lower_bound``).
-            nulls_last: Accepted for signature parity with Ibis; the Polars rank skips null keys natively.
+            nulls_last: The window holds a rank-family function: with several sort keys the rows are ordered by the
+                rank ordering (all-null keys last, a partially-null row's null key first, either direction) and
+                ``order_nulls_last`` is ignored, as on Ibis.
             order_nulls_last: Per sort key, whether null keys sort after the others (``SortField.nulls_last``,
                 default ``True``); empty means every key sorts nulls last.
 
@@ -334,7 +336,17 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
         if not partition_by and not order_by:
             return expr
         over_kwargs: dict[str, Any] = {}
-        if order_by:
+        if order_by and nulls_last and len(order_by) > 1:
+            # The window holds a rank-family function (backlog 376): rows whose keys are all null sort after every
+            # other row, and a partially-null row puts its null key before the present values in either direction,
+            # as the Ibis rank ordering does, so every call in the composite sees one row order.
+            all_null = pl.all_horizontal([col.is_null() for col, _ in order_by]).cast(pl.Int8)
+            cols = [all_null]
+            for col, desc in order_by:
+                cols.append(-col.is_null().cast(pl.Int8))
+                cols.append(col.rank("dense", descending=True) if desc else col)
+            over_kwargs["order_by"] = cols
+        elif order_by:
             null_flags = tuple(order_nulls_last) or (True,) * len(order_by)
             desc_flags = {desc for _, desc in order_by}
             if len(desc_flags) == 1 and len(set(null_flags)) == 1:
