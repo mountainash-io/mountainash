@@ -276,6 +276,16 @@ class BaseExpressionSystem(ABC):
         """Return a backend-normalized conditional result when required."""
         return expression
 
+    lowers_row_frames_at_leaf: bool = False
+    """Whether the system applies a row frame to each frame-sensitive call (``apply_row_frame``)
+    instead of to the finished expression (``apply_window``)."""
+
+    def apply_row_frame(
+        self, expression: Any, *, lower_bound: Any, upper_bound: Any, empty_frame_null: bool,
+    ) -> Any:
+        """Restrict one frame-sensitive call to its row frame. Implemented only where ``lowers_row_frames_at_leaf``."""
+        raise NotImplementedError(f"{type(self).__name__} applies row frames in apply_window")
+
     def _unresolvable_literal(self, value: Any) -> Exception:
         from mountainash.core.types import BackendCapabilityError
 

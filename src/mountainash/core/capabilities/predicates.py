@@ -77,6 +77,20 @@ def is_frame_sensitive_operation(operation_key: Any) -> bool:
     )
 
 
+def frame_empty_is_null(operation_key: Any) -> bool:
+    """Whether the operation over an empty row frame is NULL (SQL); the counting aggregates give 0."""
+    from mountainash.expressions.core.expression_system.function_keys.enums import (
+        FKEY_MOUNTAINASH_SCALAR_AGGREGATE,
+        FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
+    )
+
+    return operation_key not in {
+        FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT,
+        FKEY_SUBSTRAIT_SCALAR_AGGREGATE.COUNT_RECORDS,
+        FKEY_MOUNTAINASH_SCALAR_AGGREGATE.COUNT_DISTINCT,
+    }
+
+
 @dataclass(frozen=True)
 class BoundCall:
     """A bound operation call (§5). Not hashable (bindings is a Mapping)."""

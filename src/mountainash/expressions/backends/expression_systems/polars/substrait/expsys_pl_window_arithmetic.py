@@ -14,6 +14,7 @@ import polars as pl
 
 from ..base import PolarsBaseExpressionSystem
 from mountainash.expressions.core.expression_protocols.expression_systems.substrait import SubstraitWindowArithmeticExpressionSystemProtocol
+from mountainash.core.constants import WindowBoundType
 from mountainash.expressions.core.expression_nodes.substrait.exn_window_spec import WindowBound
 
 if TYPE_CHECKING:
@@ -206,7 +207,7 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
         Returns:
             Value at specified position, or null if out of range.
         """
-        return x.gather(window_offset - 1)
+        return x.get(window_offset - 1, null_on_oob=True)
 
     def lead(
         self,
@@ -256,6 +257,55 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
     # Window Application
     # =========================================================================
 
+    lowers_row_frames_at_leaf = True
+
+    # Frame bounds are clamped to this many rows. Polars rolling offsets are i64 and no partition approaches it.
+    _FRAME_LIMIT = 2**40
+
+    @staticmethod
+    def _frame_offset(bound: Optional[WindowBound]) -> Optional[int]:
+        """Signed row offset of a frame bound: ``None`` unbounded, 0 current row, negative preceding, positive following."""
+        if bound is None or bound.bound_type in (
+            WindowBoundType.UNBOUNDED_PRECEDING,
+            WindowBoundType.UNBOUNDED_FOLLOWING,
+        ):
+            return None
+        if bound.bound_type == WindowBoundType.CURRENT_ROW:
+            return 0
+        return bound.offset if bound.bound_type == WindowBoundType.FOLLOWING else -bound.offset
+
+    def apply_row_frame(
+        self,
+        expression: PolarsExpr,
+        *,
+        lower_bound: Optional[WindowBound],
+        upper_bound: Optional[WindowBound],
+        empty_frame_null: bool,
+    ) -> PolarsExpr:
+        """Evaluate one aggregate (or first/last/nth value) over each row's frame of the partition.
+
+        The frame ``[i + lower, i + upper]`` around row position ``i`` is the Polars rolling window
+        ``(i + lower - 1, i + upper]`` over the row positions ``pl.int_range(pl.len())``; the finished
+        expression's ``.over(partition, order_by)`` supplies the partition and its order, so the positions
+        are per-partition. ``closed="right"`` keeps the period at least 1 (a one-row frame has period 1; a
+        ``closed="both"`` period of 0 is rejected outside ``.over``). An unbounded side is clamped to
+        ``_FRAME_LIMIT`` rows; both sides unbounded is the whole partition, which needs no rolling.
+
+        An empty frame (a window running off the partition) is NULL, as in SQL: the call is masked with
+        the rolling row count. ``empty_frame_null`` is False for the counting aggregates, which give 0.
+        """
+        lower, upper = self._frame_offset(lower_bound), self._frame_offset(upper_bound)
+        if lower is None and upper is None:
+            return expression
+        limit = self._FRAME_LIMIT
+        lower = -limit if lower is None else max(-limit, min(limit, lower))
+        upper = limit if upper is None else max(-limit, min(limit, upper))
+        if empty_frame_null:
+            expression = pl.when(pl.len() > 0).then(expression)
+        return expression.rolling(
+            pl.int_range(pl.len()), period=f"{upper - lower + 1}i", offset=f"{lower - 1}i", closed="right",
+        )
+
     def apply_window(
         self,
         expr: PolarsExpr,
@@ -272,8 +322,8 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
             expr: The native Polars expression to apply windowing to.
             partition_by: List of native partition expressions.
             order_by: List of (expression, descending) tuples.
-            lower_bound: Optional frame lower bound.
-            upper_bound: Optional frame upper bound.
+            lower_bound: Ignored here: a row frame is applied to each frame-sensitive call by ``apply_row_frame``.
+            upper_bound: Ignored here (see ``lower_bound``).
             nulls_last: Accepted for signature parity with Ibis; the Polars rank skips null keys natively.
             order_nulls_last: Per sort key, whether null keys sort after the others (``SortField.nulls_last``,
                 default ``True``); empty means every key sorts nulls last.

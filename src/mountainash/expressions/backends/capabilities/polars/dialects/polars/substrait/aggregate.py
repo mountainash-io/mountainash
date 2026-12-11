@@ -1,11 +1,11 @@
-"""Polars framed-window refusal (backlog 398 part 1)."""
+"""Polars framed-window refusal for aggregates with no lowering (backlog 398)."""
 
 from __future__ import annotations
 
 from mountainash.core.capabilities.declarations import CapabilitySegment, Domain
 from mountainash.expressions.backends.capabilities._framed_window import (
-    FRAMED_SUBSTRAIT_AGGREGATE_KEYS,
-    FRAMED_MESSAGE_POLARS,
+    FRAMED_MESSAGE_POLARS_UNSUPPORTED,
+    FRAMED_POLARS_UNSUPPORTED_KEYS,
     with_refusals,
 )
 from mountainash.expressions.backends.capabilities.polars.dialects.polars._scope import SCOPE
@@ -13,6 +13,6 @@ from mountainash.expressions.backends.capabilities.polars.dialects.polars._scope
 SEGMENT = with_refusals(
     CapabilitySegment(domain=Domain.AGGREGATE),
     SCOPE,
-    FRAMED_SUBSTRAIT_AGGREGATE_KEYS,
-    FRAMED_MESSAGE_POLARS,
+    FRAMED_POLARS_UNSUPPORTED_KEYS,
+    FRAMED_MESSAGE_POLARS_UNSUPPORTED,
 )

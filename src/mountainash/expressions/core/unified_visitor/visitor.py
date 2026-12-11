@@ -32,6 +32,7 @@ from ..expression_nodes import (
 from ..expression_system.function_mapping.registry import ExpressionFunctionRegistry as FunctionRegistry
 from mountainash.core.capabilities.predicates import (
     WINDOW_ROOT,
+    frame_empty_is_null,
     is_frame_sensitive_operation,
     is_rank_family_operation,
     is_window_operation,
@@ -682,9 +683,8 @@ class UnifiedExpressionVisitor:
             )
         try:
             with self.backend.operand_types(operand_types):
-                if options:
-                    return method(*args, **options)
-                return method(*args)
+                result = method(*args, **options) if options else method(*args)
+            return self._frame_leaf(node.function_key, result)
         except Exception:
             self.raising_diagnostic = diagnostic
             raise
@@ -998,6 +998,7 @@ class UnifiedExpressionVisitor:
         with self.backend.operand_types(operand_types):
             result = method(*compiled_args, **call_kwargs) if call_kwargs else method(*compiled_args)
         fold_lowering(self, selected_lowering(method, func_def.lowering))
+        result = self._frame_leaf(node.function_key, result, window_spec)
         # An enclosing OverNode applies its window to the composed expression.
         # Applying it here too would create a nested native window.
         if node.window_spec is None:
@@ -1048,6 +1049,28 @@ class UnifiedExpressionVisitor:
             return False
         keys = self._descendant_function_keys(expression)
         return any(map(is_rank_family_operation, keys)) and any(map(is_frame_sensitive_operation, keys))
+
+    def _frame_leaf(self, function_key: Any, expression: Any, window_spec: Any = None) -> Any:
+        """Let a backend that frames each call (Polars) apply the row frame to one frame-sensitive call.
+
+        The window's partitioning and ordering are still applied to the finished expression by ``apply_window``.
+        """
+        spec = window_spec or self._over_window_spec
+        if not (
+            self.backend.lowers_row_frames_at_leaf
+            and spec is not None
+            and (spec.lower_bound is not None or spec.upper_bound is not None)
+            and is_frame_sensitive_operation(function_key)
+        ):
+            return expression
+        method = self.backend.apply_row_frame
+        fold_lowering(self, selected_lowering(method))
+        return method(
+            expression,
+            lower_bound=spec.lower_bound,
+            upper_bound=spec.upper_bound,
+            empty_frame_null=frame_empty_is_null(function_key),
+        )
 
     def _resolve_partition_by(self, window_spec: Any) -> list[Any]:
         partition_by: list[Any] = []

@@ -30,13 +30,13 @@ from mountainash.expressions.core.expression_system.function_keys.enums import (
     SUBSTRAIT_ARITHMETIC_WINDOW,
 )
 
-FRAMED_MESSAGE_POLARS = (
-    "Polars cannot yet apply a row frame: .over(rows_between=...) would be ignored and return whole-partition "
-    "results. Use an Ibis backend, or omit rows_between (row-frame lowering for Polars is tracked in backlog 398)."
+FRAMED_MESSAGE_POLARS_UNSUPPORTED = (
+    "Polars cannot apply .over(rows_between=...) to a correlation, median or quantile aggregate: the Polars "
+    "backend has no executable lowering for them, framed or not. Omit rows_between, or use another aggregate."
 )
 FRAMED_MESSAGE_NARWHALS = (
     "Narwhals has no row-frame window: .over(rows_between=...) is unsupported. "
-    "Use an Ibis backend, or omit rows_between."
+    "Use a Polars or Ibis backend, or omit rows_between."
 )
 
 
@@ -70,6 +70,16 @@ FRAMED_SUBSTRAIT_WINDOW_KEYS = framed_keys((
     SUBSTRAIT_ARITHMETIC_WINDOW.LAST_VALUE,
     SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE,
 ))
+
+
+# Aggregates Polars cannot lower: no reachable implementation (corr needs struct context in Polars; the
+# median and quantile entry points do not dispatch), so a frame on them stays a declared refusal.
+POLARS_UNSUPPORTED_FRAME_AGGREGATES = (
+    FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR,
+    FKEY_SUBSTRAIT_SCALAR_AGGREGATE.MEDIAN,
+    FKEY_SUBSTRAIT_SCALAR_AGGREGATE.QUANTILE,
+)
+FRAMED_POLARS_UNSUPPORTED_KEYS = framed_keys(POLARS_UNSUPPORTED_FRAME_AGGREGATES)
 
 
 def with_refusals(
