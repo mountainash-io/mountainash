@@ -308,6 +308,9 @@ REPORTED = [
     pytest.param(10, 3, _dec("0.290", "1.150", "-0.290", "4.350", None), 2, "half_to_even", id="sqlite-float-product-half-even"),
     pytest.param(38, 18, _dec("0.29", "1.15", "-0.29", None), 2, "to_zero", id="sqlite-high-declared-scale-truncates-a-unit"),
     pytest.param(38, 18, _dec("0.285", "0.295", "-0.285", None), 2, "half_to_even", id="sqlite-high-declared-scale-tie"),
+    pytest.param(15, 14, _dec("9.84999999999999", "-9.84999999999999", None), 1, "half_away_from_zero", id="sqlite-product-just-under-a-tie"),
+    pytest.param(15, 14, _dec("9.99985000000001", "-9.99985000000001", "9.99985000000000", None), 4, "half_to_even", id="sqlite-product-just-over-a-tie"),
+    pytest.param(15, 14, _dec("9.84999999999999", "-9.84999999999999", "9.85000000000000", None), 1, "to_zero", id="sqlite-product-just-under-an-integer-and-a-half"),
 ]
 
 
@@ -354,6 +357,20 @@ def test_computed_decimal_reviewed_repros(backend_name, shape, mode):
     cells = {s: values for s in (-4, -3, -2, -1, 0)}
     undeclared, stale = check_cells(backend_name, 5, 2, mode, cells, shape=shape, strict=True)
     assert not undeclared and not stale, (undeclared, stale)
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", IBIS_ROUTES)
+@pytest.mark.parametrize("operand", ["abs", "negate", "plus_zero", "times_one"])
+@pytest.mark.parametrize("s", [2, 3, 5])
+def test_computed_operand_with_no_digit_to_drop_is_unchanged(backend_name, operand, s):
+    """Rounding a computed Decimal(5, 2) to its scale or beyond (half away from zero) returns it: the native
+    round of an inferred type is only for a digit that exists."""
+    column = ma.col("x")
+    shape = {"abs": column.abs(), "negate": -(-column), "plus_zero": column + 0, "times_one": column * 1}[operand]
+    table = build_frame(backend_name, {"x": _dec("123.45", "-9.99", None)}, 5, 2)
+    out = ma.relation(table).select(shape.round(s, mode="half_away_from_zero").alias("r")).to_polars()["r"].to_list()
+    assert out == [D("123.45"), D("9.99") if operand == "abs" else D("-9.99"), None]
 
 
 def test_native_half_away_needs_no_decimal_metadata():
