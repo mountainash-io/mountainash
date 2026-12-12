@@ -127,7 +127,8 @@ class TestNullKeyDistribution:
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestMixedRankAndFrame:
-    """A framed window cannot carry a rank function and a framed aggregate together (Ibis refuses; others already do)."""
+    """Ibis cannot carry a rank function and a framed aggregate in one framed window (declared refusal);
+    Polars applies both; Narwhals refuses the frame."""
 
     V = {"id": [1, 2, 3, 4], "v": [1, 2, 3, 4]}
     FRAME = (-1, 0)
@@ -141,18 +142,13 @@ class TestMixedRankAndFrame:
             with pytest.raises(BackendCapabilityError):
                 _col(backend_name, backend_factory, self.V, expr)
             return
-        with expect_call_failure(
-            when=True,
-            reason="398 part 2: Polars row-frame lowering is not implemented; framed windows are refused",
-            errors=(BackendCapabilityError,),
-        ):
-            assert _col(backend_name, backend_factory, self.V, expr) == _approx([1.0, 10 / 3, 17 / 3, 8.0])
+        assert _col(backend_name, backend_factory, self.V, expr) == _approx([1.0, 10 / 3, 17 / 3, 8.0])
 
-    def test_rank_plus_framed_sum_is_refused(self, backend_name, backend_factory):
+    def test_rank_plus_framed_sum(self, backend_name, backend_factory):
         expr = (ma.col("v").percent_rank() + ma.col("v").sum()).over(order_by="v", rows_between=self.FRAME)
         self._mixed(backend_name, backend_factory, expr)
 
-    def test_framed_sum_plus_rank_is_refused(self, backend_name, backend_factory):
+    def test_framed_sum_plus_rank(self, backend_name, backend_factory):
         expr = (ma.col("v").sum() + ma.col("v").percent_rank()).over(order_by="v", rows_between=self.FRAME)
         self._mixed(backend_name, backend_factory, expr)
 
@@ -170,12 +166,7 @@ class TestMixedRankAndFrame:
             with pytest.raises(BackendCapabilityError, match="rows_between"):
                 _col(backend_name, backend_factory, self.V, expr)
             return
-        with expect_call_failure(
-            when=backend_name in ("polars", "polars-lazy"),
-            reason="398 part 2: Polars row-frame lowering is not implemented; framed windows are refused",
-            errors=(BackendCapabilityError,),
-        ):
-            assert _col(backend_name, backend_factory, self.V, expr) == [2, 4, 6, 8]
+        assert _col(backend_name, backend_factory, self.V, expr) == [2, 4, 6, 8]
 
 
 @pytest.mark.cross_backend

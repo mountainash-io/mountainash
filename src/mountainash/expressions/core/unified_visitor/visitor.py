@@ -32,6 +32,7 @@ from ..expression_nodes import (
 from ..expression_system.function_mapping.registry import ExpressionFunctionRegistry as FunctionRegistry
 from mountainash.core.capabilities.predicates import (
     WINDOW_ROOT,
+    frame_empty_is_null,
     is_frame_sensitive_operation,
     is_rank_family_operation,
     is_window_operation,
@@ -219,6 +220,7 @@ class UnifiedExpressionVisitor:
         self._over_window_spec = None
         self._rank_family_seen = False
         self._rank_frame_mix = False
+        self._frame_leaf_depth = 0
         self.reusable_lowering = True
         self.repeatable_result = True
         # Discovery is the execution context factory's job (T06): every
@@ -488,6 +490,7 @@ class UnifiedExpressionVisitor:
                     effective_window.lower_bound is not None or effective_window.upper_bound is not None
                 ),
                 "rank_framed_mix": bool(self._rank_frame_mix),
+                "nested_framed": self._frame_leaf_depth > 0,
             }})
         from mountainash.core.capabilities import CapabilityRegistry
 
@@ -644,9 +647,10 @@ class UnifiedExpressionVisitor:
         operand_types = self._required_operand_types(
             func_def, protocol_method, node.arguments, gate_enabled=gate_enabled,
         )
-        args = self._gate_and_resolve_args(
-            node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
-        )
+        with self._frame_leaf_arguments(node.function_key):
+            args = self._gate_and_resolve_args(
+                node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
+            )
         from ..expression_system.function_keys.enums import (
             FKEY_SUBSTRAIT_SCALAR_COMPARISON,
         )
@@ -682,9 +686,8 @@ class UnifiedExpressionVisitor:
             )
         try:
             with self.backend.operand_types(operand_types):
-                if options:
-                    return method(*args, **options)
-                return method(*args)
+                result = method(*args, **options) if options else method(*args)
+            return self._frame_leaf(node.function_key, result)
         except Exception:
             self.raising_diagnostic = diagnostic
             raise
@@ -977,9 +980,10 @@ class UnifiedExpressionVisitor:
         operand_types = self._required_operand_types(
             func_def, protocol_method, node.arguments, options, gate_enabled=gate_enabled,
         )
-        compiled_args = self._gate_and_resolve_args(
-            node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
-        )
+        with self._frame_leaf_arguments(node.function_key, window_spec):
+            compiled_args = self._gate_and_resolve_args(
+                node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
+            )
         self._gate_predicate_violations(bound, phase="complete", operand_types=operand_types)
         self._gate_options(node.function_key, options, gate_enabled=gate_enabled)
 
@@ -998,6 +1002,7 @@ class UnifiedExpressionVisitor:
         with self.backend.operand_types(operand_types):
             result = method(*compiled_args, **call_kwargs) if call_kwargs else method(*compiled_args)
         fold_lowering(self, selected_lowering(method, func_def.lowering))
+        result = self._frame_leaf(node.function_key, result, window_spec)
         # An enclosing OverNode applies its window to the composed expression.
         # Applying it here too would create a nested native window.
         if node.window_spec is None:
@@ -1049,6 +1054,52 @@ class UnifiedExpressionVisitor:
         keys = self._descendant_function_keys(expression)
         return any(map(is_rank_family_operation, keys)) and any(map(is_frame_sensitive_operation, keys))
 
+    @contextmanager
+    def _frame_leaf_arguments(self, function_key: Any, window_spec: Any = None) -> Iterator[None]:
+        """Mark the arguments of a frame-sensitive call under a row frame as nested.
+
+        A frame-sensitive call compiled inside them binds ``__window__.nested_framed``, and sees the window
+        as its context when the call carries its own window spec.
+        """
+        spec = window_spec or self._over_window_spec
+        framed = spec is not None and (spec.lower_bound is not None or spec.upper_bound is not None)
+        if not (framed and is_frame_sensitive_operation(function_key)):
+            yield
+            return
+        # A call with its own window spec (first_value().over(...)) has no enclosing OverNode, so its arguments
+        # would fail the missing-context check before the nested-call refusal could see them.
+        previous = self._over_window_spec
+        if previous is None:
+            self._over_window_spec = spec
+        self._frame_leaf_depth += 1
+        try:
+            yield
+        finally:
+            self._frame_leaf_depth -= 1
+            self._over_window_spec = previous
+
+    def _frame_leaf(self, function_key: Any, expression: Any, window_spec: Any = None) -> Any:
+        """Let a backend that frames each call (Polars) apply the row frame to one frame-sensitive call.
+
+        The window's partitioning and ordering are still applied to the finished expression by ``apply_window``.
+        """
+        spec = window_spec or self._over_window_spec
+        if not (
+            self.backend.lowers_row_frames_at_leaf
+            and spec is not None
+            and (spec.lower_bound is not None or spec.upper_bound is not None)
+            and is_frame_sensitive_operation(function_key)
+        ):
+            return expression
+        method = self.backend.apply_row_frame
+        fold_lowering(self, selected_lowering(method))
+        return method(
+            expression,
+            lower_bound=spec.lower_bound,
+            upper_bound=spec.upper_bound,
+            empty_frame_null=frame_empty_is_null(function_key),
+        )
+
     def _resolve_partition_by(self, window_spec: Any) -> list[Any]:
         partition_by: list[Any] = []
         for p in window_spec.partition_by:
@@ -1093,4 +1144,5 @@ class UnifiedExpressionVisitor:
             lower_bound=window_spec.lower_bound,
             upper_bound=window_spec.upper_bound,
             nulls_last=nulls_last,
+            order_nulls_last=tuple(sf.nulls_last for sf in window_spec.order_by),
         )

@@ -1,11 +1,11 @@
-"""Polars framed-window refusal (backlog 398 part 1)."""
+"""Polars refusal of a frame-sensitive call nested in another under a row frame (backlog 398)."""
 
 from __future__ import annotations
 
 from mountainash.core.capabilities.declarations import CapabilitySegment, Domain
 from mountainash.expressions.backends.capabilities._framed_window import (
-    FRAMED_MOUNTAINASH_AGGREGATE_KEYS,
-    FRAMED_MESSAGE_POLARS,
+    NESTED_MESSAGE_POLARS,
+    NESTED_MOUNTAINASH_AGGREGATE_KEYS,
     with_refusals,
 )
 from mountainash.expressions.backends.capabilities.polars.dialects.polars._scope import SCOPE
@@ -13,6 +13,6 @@ from mountainash.expressions.backends.capabilities.polars.dialects.polars._scope
 SEGMENT = with_refusals(
     CapabilitySegment(domain=Domain.AGGREGATE),
     SCOPE,
-    FRAMED_MOUNTAINASH_AGGREGATE_KEYS,
-    FRAMED_MESSAGE_POLARS,
+    NESTED_MOUNTAINASH_AGGREGATE_KEYS,
+    NESTED_MESSAGE_POLARS,
 )

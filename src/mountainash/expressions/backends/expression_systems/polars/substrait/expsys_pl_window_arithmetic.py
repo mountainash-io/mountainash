@@ -14,6 +14,7 @@ import polars as pl
 
 from ..base import PolarsBaseExpressionSystem
 from mountainash.expressions.core.expression_protocols.expression_systems.substrait import SubstraitWindowArithmeticExpressionSystemProtocol
+from mountainash.core.constants import WindowBoundType
 from mountainash.expressions.core.expression_nodes.substrait.exn_window_spec import WindowBound
 
 if TYPE_CHECKING:
@@ -206,7 +207,7 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
         Returns:
             Value at specified position, or null if out of range.
         """
-        return x.gather(window_offset - 1)
+        return x.get(window_offset - 1, null_on_oob=True)
 
     def lead(
         self,
@@ -256,6 +257,55 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
     # Window Application
     # =========================================================================
 
+    lowers_row_frames_at_leaf = True
+
+    # Frame bounds are clamped to this many rows. Polars rolling offsets are i64 and no partition approaches it.
+    _FRAME_LIMIT = 2**40
+
+    @staticmethod
+    def _frame_offset(bound: Optional[WindowBound]) -> Optional[int]:
+        """Signed row offset of a frame bound: ``None`` unbounded, 0 current row, negative preceding, positive following."""
+        if bound is None or bound.bound_type in (
+            WindowBoundType.UNBOUNDED_PRECEDING,
+            WindowBoundType.UNBOUNDED_FOLLOWING,
+        ):
+            return None
+        if bound.bound_type == WindowBoundType.CURRENT_ROW:
+            return 0
+        return bound.offset if bound.bound_type == WindowBoundType.FOLLOWING else -bound.offset
+
+    def apply_row_frame(
+        self,
+        expression: PolarsExpr,
+        *,
+        lower_bound: Optional[WindowBound],
+        upper_bound: Optional[WindowBound],
+        empty_frame_null: bool,
+    ) -> PolarsExpr:
+        """Evaluate one aggregate (or first/last/nth value) over each row's frame of the partition.
+
+        The frame ``[i + lower, i + upper]`` around row position ``i`` is the Polars rolling window
+        ``(i + lower - 1, i + upper]`` over the row positions ``pl.int_range(pl.len())``; the finished
+        expression's ``.over(partition, order_by)`` supplies the partition and its order, so the positions
+        are per-partition. ``closed="right"`` keeps the period at least 1 (a one-row frame has period 1; a
+        ``closed="both"`` period of 0 is rejected outside ``.over``). An unbounded side is clamped to
+        ``_FRAME_LIMIT`` rows; both sides unbounded is the whole partition, which needs no rolling.
+
+        An empty frame (a window running off the partition) is NULL, as in SQL: the call is masked with
+        the rolling row count. ``empty_frame_null`` is False for the counting aggregates, which give 0.
+        """
+        lower, upper = self._frame_offset(lower_bound), self._frame_offset(upper_bound)
+        if lower is None and upper is None:
+            return expression
+        limit = self._FRAME_LIMIT
+        lower = -limit if lower is None else max(-limit, min(limit, lower))
+        upper = limit if upper is None else max(-limit, min(limit, upper))
+        if empty_frame_null:
+            expression = pl.when(pl.len() > 0).then(expression)
+        return expression.rolling(
+            pl.int_range(pl.len()), period=f"{upper - lower + 1}i", offset=f"{lower - 1}i", closed="right",
+        )
+
     def apply_window(
         self,
         expr: PolarsExpr,
@@ -264,6 +314,7 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
         lower_bound: Optional[WindowBound] = None,
         upper_bound: Optional[WindowBound] = None,
         nulls_last: bool = False,
+        order_nulls_last: Sequence[bool] = (),
     ) -> PolarsExpr:
         """Apply window context to a Polars expression.
 
@@ -271,9 +322,13 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
             expr: The native Polars expression to apply windowing to.
             partition_by: List of native partition expressions.
             order_by: List of (expression, descending) tuples.
-            lower_bound: Optional frame lower bound.
-            upper_bound: Optional frame upper bound.
-            nulls_last: Accepted for signature parity with Ibis; the Polars rank skips null keys natively.
+            lower_bound: Ignored here: a row frame is applied to each frame-sensitive call by ``apply_row_frame``.
+            upper_bound: Ignored here (see ``lower_bound``).
+            nulls_last: The window holds a rank-family function: with several sort keys the rows are ordered by the
+                rank ordering (all-null keys last, a partially-null row's null key first, either direction) and
+                ``order_nulls_last`` is ignored, as on Ibis.
+            order_nulls_last: Per sort key, whether null keys sort after the others (``SortField.nulls_last``,
+                default ``True``); empty means every key sorts nulls last.
 
         Returns:
             Expression with window context applied via .over().
@@ -281,17 +336,34 @@ class SubstraitPolarsWindowArithmeticExpressionSystem(PolarsBaseExpressionSystem
         if not partition_by and not order_by:
             return expr
         over_kwargs: dict[str, Any] = {}
-        if order_by:
+        if order_by and nulls_last and len(order_by) > 1:
+            # The window holds a rank-family function (backlog 376): rows whose keys are all null sort after every
+            # other row, and a partially-null row puts its null key before the present values in either direction,
+            # as the Ibis rank ordering does, so every call in the composite sees one row order.
+            all_null = pl.all_horizontal([col.is_null() for col, _ in order_by]).cast(pl.Int8)
+            cols = [all_null]
+            for col, desc in order_by:
+                cols.append(-col.is_null().cast(pl.Int8))
+                cols.append(col.rank("dense", descending=True) if desc else col)
+            over_kwargs["order_by"] = cols
+        elif order_by:
+            null_flags = tuple(order_nulls_last) or (True,) * len(order_by)
             desc_flags = {desc for _, desc in order_by}
-            if len(desc_flags) == 1:
-                # Polars .over() takes a single descending flag.
+            if len(desc_flags) == 1 and len(set(null_flags)) == 1:
+                # Polars .over() takes one descending flag and one nulls_last flag for every key.
                 cols = [col for col, _ in order_by]
                 if desc_flags.pop():
                     over_kwargs["descending"] = True
+                over_kwargs["nulls_last"] = null_flags[0]
             else:
-                # Mixed directions: a descending key sorts ascending by its
-                # descending dense rank (backlog 364).
-                cols = [col.rank("dense", descending=True) if desc else col for col, desc in order_by]
+                # Mixed directions or null placements: every key becomes an ascending "is null" flag (null keys
+                # last, or first when negated) followed by the key itself, or by its descending dense rank for a
+                # descending key (backlog 364). Null keys of a descending key rank null, so the flag decides them.
+                cols = []
+                for (col, desc), nulls_after in zip(order_by, null_flags):
+                    is_null = col.is_null().cast(pl.Int8)
+                    cols.append(is_null if nulls_after else -is_null)
+                    cols.append(col.rank("dense", descending=True) if desc else col)
             over_kwargs["order_by"] = cols if len(cols) > 1 else cols[0]
         if partition_by:
             return expr.over(*partition_by, **over_kwargs)

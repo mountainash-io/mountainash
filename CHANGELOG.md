@@ -13,6 +13,34 @@
 - A bare `expr.compile(df)`, `Relation.compile()`, `explain()`, `columns` and `schema` do not carry or evaluate the check (no result frame).
 - A row-dropping operation after the verb (`filter`, `remove`, `drop_nulls`, `sort` then `head`, an inner `join`) removes the bad row before the check runs and hides it (backlog 446, strict-xfail pinned). A projection that drops the check column (`with_columns(...).select("x")`) evaluates the intermediate before the projection.
 
+## Unreleased — 2026-12-11 (Polars row frames, backlog 398 part 2)
+
+### Added
+- `.over(rows_between=(lower, upper))` now runs on Polars (eager and lazy), for `sum`, `mean`, `min`, `max`, `count`, `len`, `n_unique`, `std_dev`, `variance`, `product`, `mode`, `all`, `any`, `any_value`, `first_value`, `last_value` and `nth_value`, with every bound shape (preceding, current row, following, unbounded). It is a native `Expr.rolling` over each partition's row positions, so unsorted input, descending and multi-key ordering, no `order_by` (physical order) and no partition all follow the same row order as Ibis. Every aggregate in an expression is framed separately (`col("v") - col("v").mean()` is the deviation from the frame mean). An empty frame is NULL, as in SQL (the counting aggregates give 0); offsets larger than 2**40 rows mean unbounded.
+- A frame whose lower bound is above its upper bound raises `ValueError` when the expression is built (Ibis raised `IbisInputError`).
+
+### Changed
+- The Polars refusal of `.over(rows_between=...)` that part 1 declared is narrowed to what Polars cannot lower: `corr`, `median` and `quantile`, and an aggregate or window function (`lag`, `lead`, ranks, `cum_*`, `diff`, fills, `first_value`/`nth_value`) nested inside the arguments of a frame-sensitive call (SQL rejects it too; the inner call would be evaluated inside each rolling window, silently, or panic). Both stay `BackendCapabilityError` from a declared policy. Narwhals still refuses every frame; its message now says "Use a Polars or Ibis backend".
+- A framed window that mixes a ranking function with an aggregate is applied on Polars (Ibis still refuses it).
+
+### Fixed
+- Polars `nth_value` returns NULL beyond the partition or frame instead of raising `OutOfBoundsError`, and `nth_value(...).over("g")` no longer raises `ShapeError`.
+- A window function nested inside a framed `first_value`/`last_value`/`nth_value` (`col("v").lag().first_value().over(..., rows_between=...)`) now meets the declared nested-call refusal on Polars instead of a `ValueError` ("requires .over()") from the missing-context check.
+
+### Known divergences recorded
+- Polars evaluates a frame with rolling windows: the cost grows with the frame length, so a frame with an unbounded side on a very large partition is slow (300,000 rows in 100 partitions: `(-1, 0)` 0.03 s, `(None, 0)` 1.6 s). Use `cum_*` for running totals.
+- Ibis applies an outer `rows_between` to a `cum_*` sibling in the same expression (`cum_sum(v) + sum(v)` framed `(-1, 0)` counts the frame sum twice), unlike Polars; pre-existing, unchanged.
+- Aggregates over a frame that holds rows but only nulls follow Polars' own rule on Polars (`sum` 0, `product` 1, `all` true, `n_unique` counts the null), exactly as the unframed aggregate does; Ibis gives NULL (and counts no null). `mode` over tied counts follows each engine's own tie rule.
+
+## Unreleased — 2026-12-11 (window null ordering, backlog 398)
+
+### Fixed
+- Null sort keys now order the same way on Polars and Ibis in every window (`cum_sum`, `cum_max` and the other cumulative functions, `lag`, `lead`, `diff`, `first_value`, `last_value`, `nth_value`, and frames): they sort **after** the other values in ascending and descending order, as the window sort field's `nulls_last=True` default says. Polars sorted them first, so `col("v").cum_sum().over("g", order_by="o")` on `o=[2, null, 1, null, 3, null]` gave `[160, 20, 150, 60, 210, 120]` on Polars and `[40, 110, 30, 150, 90, 210]` on Ibis; both now give the Ibis result. An explicit `nulls_last=False` on a window sort field (built on the AST, `.over(order_by=...)` cannot set it) is honoured per key, in either direction, on Polars and Ibis. Rank functions are unchanged (they skip null keys).
+- A window that holds a rank-family function (`percent_rank() + lag(v)` over several order keys) orders every call in it by the rank ordering on Polars and Ibis alike: rows whose keys are all null last, a partially-null row's null key first, in either direction. Polars applied nulls-last to the `lag`/`lead` beside the rank while Ibis used the rank ordering. Composites without a rank keep nulls last.
+
+### Known divergences recorded
+- Narwhals `.over(order_by=)` has no null-placement option, so Narwhals windows sort null keys where the underlying engine does (first on the Polars- and PyArrow-backed routes in the probes), unlike Polars and Ibis. Pinned with strict expectations in `test_window_null_order.py`.
+
 ## Unreleased — 2026-12-11 (Decimal round at high scale, #484 follow-up)
 
 ### Fixed

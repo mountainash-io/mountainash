@@ -472,6 +472,29 @@ Every ranking function (`row_number`, `rank`, `dense_rank`, `percent_rank`, `cum
 
 ### Row frames
 
-`.over(..., order_by=..., rows_between=(lower, upper))` restricts an aggregate, `first_value`, `last_value` or `nth_value` to a frame of rows around the current row. Bounds are signed offsets: `None` is unbounded, `0` is the current row, a negative number counts rows preceding and a positive number counts rows following, so `(-1, 0)` is the previous and the current row. A frame that is empty for a row gives null.
+`.over(..., order_by=..., rows_between=(lower, upper))` restricts an aggregate, `first_value`, `last_value` or `nth_value` to a frame of rows around the current row. Bounds are signed offsets: `None` is unbounded, `0` is the current row, a negative number counts rows preceding and a positive number counts rows following, so `(-1, 0)` is the previous and the current row. A frame that is empty for a row gives null (`count`, `len` and `n_unique` give 0), and a lower bound above the upper bound raises `ValueError`. Every aggregate in the expression is framed separately, so `col("units") - col("units").mean()` is the deviation from the frame's mean. Rows are ordered by `order_by` with null keys **last**, in both directions, on Polars and Ibis (the window sort field's default); Narwhals windows have no null placement and sort nulls where their engine does.
 
-Ibis (DuckDB, SQLite) applies the frame. Polars and every Narwhals dialect refuse it with `BackendCapabilityError` naming `rows_between`, instead of returning whole-partition results; Polars row frames are tracked in backlog item 398 (part 2). A frame on a ranking function is ignored on every backend, as SQL does, and the cumulative functions (`cum_sum`, `cum_max` and others) keep their own frame. Ibis refuses one `.over(rows_between=...)` expression that mixes a ranking function with an aggregate, because the ranking function would drop the aggregate's frame; compute them in two expressions.
+```python
+framed = ma.relation(monthly).with_columns(
+    ma.col("units").sum().over("region", order_by="month", rows_between=(-1, 0)).alias("last_two"),
+    ma.col("units").sum().over("region", order_by="month", rows_between=(1, 2)).alias("next_two"),
+).sort("region", "month")
+print(framed.to_polars())
+```
+
+```text
+shape: (5, 5)
+┌────────┬───────┬───────┬──────────┬──────────┐
+│ region ┆ month ┆ units ┆ last_two ┆ next_two │
+│ ---    ┆ ---   ┆ ---   ┆ ---      ┆ ---      │
+│ str    ┆ i64   ┆ i64   ┆ i64      ┆ i64      │
+╞════════╪═══════╪═══════╪══════════╪══════════╡
+│ north  ┆ 1     ┆ 10    ┆ 10       ┆ 4        │
+│ north  ┆ 2     ┆ 4     ┆ 14       ┆ null     │
+│ south  ┆ 1     ┆ 7     ┆ 7        ┆ 15       │
+│ south  ┆ 2     ┆ 3     ┆ 10       ┆ 12       │
+│ south  ┆ 3     ┆ 12    ┆ 15       ┆ null     │
+└────────┴───────┴───────┴──────────┴──────────┘
+```
+
+Polars and Ibis (DuckDB, SQLite) apply the frame and give the same values. Polars evaluates it with a native rolling window over each partition's row positions, so the cost grows with the frame's length: a frame with an unbounded side on a very large partition is slow, and `cum_sum`, `cum_max` and the other cumulative functions are the better tool for running totals. Every Narwhals dialect refuses a frame with `BackendCapabilityError` naming `rows_between`, because Narwhals has no row-frame window. Polars refuses a frame on a correlation, median or quantile, and an aggregate or window function (`lag`, `lead`, a rank, `cum_sum`, `first_value`, ...) inside the arguments of a frame-sensitive call (`(col("v") - col("v").mean()).sum().over(..., rows_between=...)`, `col("v").lag(1).sum().over(..., rows_between=...)`), which SQL rejects as a nested window call; compute the inner call in its own expression. A window function beside a framed aggregate (`lag(v) + sum(v)`) is fine. On Polars an aggregate over a frame whose rows are all null follows Polars' own rule, as it does without a frame (`sum` is `0`, `all` is true, `n_unique` counts the null). A frame on a ranking function is ignored on every backend, as SQL does, and the cumulative functions (`cum_sum`, `cum_max` and others) keep their own frame. Ibis refuses one `.over(rows_between=...)` expression that mixes a ranking function with an aggregate, because its ranking function would drop the aggregate's frame; Polars applies both, and on Ibis you compute them in two expressions.
