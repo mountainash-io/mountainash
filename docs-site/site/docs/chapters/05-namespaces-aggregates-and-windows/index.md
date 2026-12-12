@@ -110,6 +110,7 @@ shape: (3, 2)
     - Every Ibis dialect refuses `str.title()`, `str.initcap()` and `str.swapcase()`; every Narwhals backend refuses `str.capitalize()` and `str.swapcase()`.
     - `str.to_time()`, `dt.parse_default()` and `dt.parse_temporal_any()` run on Polars only.
     - mountainash refuses case-insensitive and flag-bearing regex options, and some `dt.truncate`/`dt.round` units (sub-day units on SQLite, week units through Narwhals), on engines that cannot honour them.
+    - `dt.parse_xsd_duration()` and `dt.parse_xsd_partial_date()` in throw mode raise on invalid lexicals in `conform`, `select` and `with_columns`: a typed `BackendCapabilityError` on the lenient backends, the engine's own error on Polars. `failure_behavior=NULL` returns NULL.
 
     The capability declarations under `src/mountainash/expressions/backends/capabilities/` (for example `ibis/family/substrait/string.py`, `narwhals/family/substrait/string.py` and the `extensions_mountainash/datetime.py` files) define these limits. See [Backend support and known limits](../16-backend-support-and-limits/index.md).
 

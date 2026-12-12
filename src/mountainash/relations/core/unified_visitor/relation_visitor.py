@@ -107,6 +107,11 @@ def _present_operation_keys(node: RelationNode, op: Any) -> frozenset:
     return frozenset(keys)
 
 
+def _native_column_names(native: Any) -> set[str]:
+    collect_schema = getattr(native, "collect_schema", None)
+    return set(collect_schema().names()) if callable(collect_schema) else set(native.columns)
+
+
 _UNRESOLVED = object()
 
 
@@ -537,11 +542,14 @@ class UnifiedRelationVisitor:
         if self._owned_checks_by_node or id(node) in self._local_checks_by_node:
             from mountainash.relations.core.structured_lineage import propagate_owned_residue
 
-            child_checks = [self._owned_checks_by_node.get(id(child), ())
-                            for child in self._relation_children(node, op)]
-            carried = propagate_owned_residue(
-                node, child_checks, output_names_resolver=self._ref_output_names,
-            )
+            children = self._relation_children(node, op)
+            if children:
+                carried = propagate_owned_residue(
+                    node, [self._owned_checks_by_node.get(id(child), ()) for child in children],
+                    output_names_resolver=self._ref_output_names,
+                )
+            else:  # A DAG ref has no relation child: its adopted envelope checks stay owned by it.
+                carried = self._owned_checks_by_node.get(id(node), ())
             output_checks = (*carried, *self._local_checks_by_node.get(id(node), ()))
             self._owned_checks_by_node[id(node)] = output_checks
             self.owned_residue_checks = list(output_checks)
@@ -563,6 +571,76 @@ class UnifiedRelationVisitor:
                 getattr(node, "input", None),
             ) if child is not None]
         return children
+
+    def _protect_projection(self, node: RelationNode, op: Any, args: list[Any]) -> list[Any]:
+        """Append result-protection markers to a ``select``/``with_columns`` call (backlog 408).
+
+        For every throw-mode call in the node's expressions whose operation has a
+        ``NON_NULL_TO_NULL`` residue fact on this backend, compile one marker column
+        (``input.is_not_null() & call.is_null()``) beside the user's expressions and register it
+        exactly as ``apply_conform`` does: the terminal (``enrich_materialization``) raises
+        ``BackendCapabilityError`` and removes the markers. Unprotected phases return ``args``.
+        """
+        from mountainash.relations.core.execution.preparation import ExecutionPhase
+        from mountainash.relations.core.relation_system.relation_keys.enums import RKEY_SUBSTRAIT_REL
+        from mountainash.relations.core.result_protection import (
+            MARKER_TOKEN, PROJECTION_VERBS, declared_output_names, find_protected_calls, marker_for,
+            projection_is_reduced,
+        )
+
+        if op.operation_key not in PROJECTION_VERBS:
+            return args
+        if self.execution_phase not in (None, ExecutionPhase.EXECUTE):
+            return args
+        if not self.execution_context.policy.has_demand(PolicyConsumer.RESULT_PROTECTION):
+            return args
+        from mountainash.conform.expressions import MaterializationResidueCheck
+        from mountainash.core.capabilities import CapabilityRegistry, ResidueSignal
+        from mountainash.relations.core.execution.metadata import _LocalResidue
+
+        dialect = getattr(self.backend, "dialect", None)
+
+        def is_protected(function_key: Any) -> bool:
+            return any(
+                fact.residue_signal is ResidueSignal.NON_NULL_TO_NULL
+                for fact in CapabilityRegistry.residue_candidates(
+                    self.backend.backend_type, dialect, operation_key=function_key,
+                    execution_context=self.execution_context,
+                )
+            )
+
+        calls = find_protected_calls(node.expressions, is_protected)
+        if not calls:
+            return args
+        expressions_at = next(i for i, binding in enumerate(op.args) if binding.field == "expressions")
+        relation, compiled = args[0], args[expressions_at]
+        occupied = _native_column_names(relation) | declared_output_names(node.expressions)
+        reduced = op.operation_key is RKEY_SUBSTRAIT_REL.PROJECT_SELECT and projection_is_reduced(
+            node.expressions, lambda index: self.backend.native_projection_is_scalar(relation, compiled[index]),
+        )
+        node_id = f"protect:{MARKER_TOKEN}:{len(self.residue_checks)}"
+        trace = self._active_diagnostic_trace()
+        markers, checks = [], []
+
+        def native_shape(native: Any) -> bool | None:
+            return self.backend.native_projection_is_scalar(relation, native)
+
+        for index, protected_call in enumerate(calls):
+            call = protected_call.node
+            alias = self._marker_alias(node_id, index, occupied)
+            markers.append(self.compile_expression(
+                marker_for(protected_call, alias, reduced=reduced, native_shape=native_shape),
+            ))
+            trace.record(call, backend_family=self.backend.backend_type, dialect=dialect, conform_node_id=node_id)
+            checks.append(MaterializationResidueCheck(
+                call.function_key, call.diagnostic_context.get("field_name", ""), alias,
+            ))
+            self.residue_check_nodes[alias] = node_id
+        self.residue_checks.extend(checks)
+        self._local_checks_by_node[id(node)] = tuple(_LocalResidue(check) for check in checks)
+        protected = list(args)
+        protected[expressions_at] = [*args[expressions_at], *markers]
+        return protected
 
     def _dispatch(self, node: RelationNode, op: Any) -> Any:
         if self.execution_context.policy.has_demand(PolicyConsumer.GATE):
@@ -653,6 +731,7 @@ class UnifiedRelationVisitor:
                     value = self._bind(node, binding)
                 args.append(value)
             kwargs = self._bind_options(node, op)
+            args = self._protect_projection(node, op, args)
         prefer = _present_operation_keys(node, op)
         d = self._authoritative_dialect(node, op)
         dialect = getattr(self.backend, "dialect", None) if d is _UNRESOLVED else d

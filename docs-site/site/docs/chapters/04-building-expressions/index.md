@@ -563,6 +563,9 @@ narwhals.expr
 
 `compile()` also takes `booleanizer=`, which decides how a ternary result becomes a boolean; see [Booleanization](../06-ternary-logic/index.md#booleanization). Relations call `compile()` for every expression they contain, so most code leaves the call to them. Direct compilation mixes mountainash logic into existing native code. The steps inside `compile()` (operation lookup, the visitor, capability gating) are described in [How expressions compile](../18-expression-compilation/index.md).
 
+!!! note "No result protection here"
+    `compile()` returns a native expression with no result frame, so declared result protection (the typed error for a throw-mode parse that the engine silently turns into NULL) is not applied. Relation verbs apply it; see [Filtering, selecting and sorting](../07-relations/index.md#filtering-selecting-and-sorting).
+
 ## Output names
 
 <!-- concept:331 -->
