@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder, _reject_expression
+from ..api_builder_base import BaseExpressionAPIBuilder, _reject_expression, refuse_bare_str
 
 from ._ma_option_domains import validate_ma_option
 
@@ -373,6 +373,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
     # Date/Time Arithmetic
     # ========================================
 
+    @refuse_bare_str("years")
     def add_years(
         self,
         years: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -395,6 +396,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("months")
     def add_months(
         self,
         months: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -417,6 +419,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("days")
     def add_days(
         self,
         days: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -439,6 +442,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("hours")
     def add_hours(
         self,
         hours: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -461,6 +465,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("minutes")
     def add_minutes(
         self,
         minutes: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -483,6 +488,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("seconds")
     def add_seconds(
         self,
         seconds: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -505,6 +511,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("milliseconds")
     def add_milliseconds(
         self,
         milliseconds: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -527,6 +534,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("microseconds")
     def add_microseconds(
         self,
         microseconds: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -553,6 +561,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
     # Date Difference
     # ========================================
 
+    @refuse_bare_str("other")
     def diff_years(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -575,6 +584,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def diff_months(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -597,6 +607,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def diff_days(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -619,6 +630,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def diff_hours(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -641,6 +653,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def diff_minutes(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -663,6 +676,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def diff_seconds(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -685,6 +699,7 @@ class MountainAshScalarDatetimeAPIBuilder(BaseExpressionAPIBuilder, MountainAshS
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def diff_milliseconds(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],

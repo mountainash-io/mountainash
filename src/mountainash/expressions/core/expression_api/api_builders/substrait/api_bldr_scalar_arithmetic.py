@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_SUBSTRAIT_SCALAR_ARITHMETIC
 from mountainash.expressions.core.expression_nodes import ScalarFunctionNode
@@ -83,6 +83,7 @@ class SubstraitScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def subtract(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -92,6 +93,8 @@ class SubstraitScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
     ) -> BaseExpressionAPI:
         """
         Subtraction: self - other.
+
+        A bare string is refused (Polars reads it as a column name); use ma.col("x") or ma.lit("x").
 
         Args:
             other: Value or expression to subtract.
@@ -111,6 +114,7 @@ class SubstraitScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def rsubtract(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -133,6 +137,7 @@ class SubstraitScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def multiply(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -161,6 +166,7 @@ class SubstraitScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def divide(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -197,6 +203,7 @@ class SubstraitScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def rdivide(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -223,6 +230,7 @@ class SubstraitScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
     # Aliases for Protocol Compatibility
     # ========================================
 
+    @refuse_bare_str("other")
     def modulus(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -256,6 +264,7 @@ class SubstraitScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def rmodulus(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -278,6 +287,7 @@ class SubstraitScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def power(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -302,6 +312,7 @@ class SubstraitScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def rpower(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -600,6 +611,7 @@ Negative inputs will raise an error.
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def atan2(
         self,
         other: Union[BaseExpressionAPI, ExpressionNode, Any],
@@ -667,6 +679,7 @@ Negative inputs will raise an error.
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def bitwise_and(self, other: Union[BaseExpressionAPI, "ExpressionNode", Any], /) -> BaseExpressionAPI:
         """Return the bitwise AND result for two integer inputs.
 
@@ -680,6 +693,7 @@ Negative inputs will raise an error.
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def bitwise_or(self, other: Union[BaseExpressionAPI, "ExpressionNode", Any], /) -> BaseExpressionAPI:
         """Return the bitwise OR result for two given integer inputs.
 
@@ -693,6 +707,7 @@ Negative inputs will raise an error.
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def bitwise_xor(self, other: Union[BaseExpressionAPI, "ExpressionNode", Any], /) -> BaseExpressionAPI:
         """Return the bitwise XOR result for two integer inputs.
 

@@ -41,7 +41,21 @@ EXPLICIT_FORMS = [
     ("sum_horizontal_columns", lambda: ma.sum_horizontal(N, K), [2, 3, 5]),
     ("min_horizontal_columns", lambda: ma.min_horizontal(N, K), [1, 1, 2]),
     ("all_horizontal_columns", lambda: ma.all_horizontal(ma.col("f"), ma.col("g")), [True, False, False]),
-    # --- TASK 2 AND 3 EXPLICIT ROWS GO HERE
+    ("subtract_column", lambda: N - K, [0, 1, 1]),
+    ("rsubtract_literal", lambda: ma.lit(10) - N, [9, 8, 7]),
+    ("multiply_column", lambda: N * K, [1, 2, 6]),
+    ("floor_divide_column", lambda: N // K, [1, 2, 1]),
+    ("modulo_column", lambda: N % K, [0, 0, 1]),
+    ("power_column", lambda: N**K, [1, 2, 9]),
+    ("and_column", lambda: ma.col("f") & ma.col("g"), [True, False, False]),
+    ("is_between_columns", lambda: N.is_between(K, N), [True, True, True]),
+    ("clip_columns", lambda: N.clip(K, N), [1, 2, 3]),
+    ("coalesce_method_column", lambda: S.coalesce(ma.col("B")), ["b1", "s2", "b3"]),
+    ("greatest_method_column", lambda: N.greatest(K), [1, 2, 3]),
+    ("rand_literal", lambda: True & ma.col("g"), [True, True, False]),
+    ("ror_literal", lambda: False | ma.col("g"), [True, True, False]),
+    ("rxor_literal", lambda: True ^ ma.col("g"), [False, False, True]),
+    # --- TASK 3 EXPLICIT ROWS GO HERE
 ]
 
 # (id, build, expected): positions that keep reading a bare string as a literal.
