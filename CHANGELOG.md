@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — 2026-12-12 (bare strings in column positions, backlog 402)
+
+### Breaking
+- A bare Python `str` is now refused with `BareStringArgumentError` in every position where Polars reads a bare string as a column name, instead of being read as a string literal. `ma.when(c).then("A").otherwise("B")` returned `['B', 'A', 'B']` while Polars reads columns `A` and `B`, and `ma.coalesce("s", "A")` returned the literal `'s'` on every row; both now raise, naming `ma.col("A")` for the column and `ma.lit("A")` for the string. The refused positions are the branches and condition of `when`/`then`/`otherwise`, `coalesce`, `greatest`/`least` and the `*_horizontal` functions (functions and methods), the other operand of the arithmetic and logical operators (`- * / // % ** & | ^`, in either order) and `between`/`clip`/`is_close`, `log`/`atan2`, window offsets, and the numeric or column arguments of string, list and datetime methods; see "Bare strings: column or literal" in chapter 4. Literal positions are unchanged (`fill_null("A")`, comparisons, `+`, `is_in`, string patterns and affixes). Numbers, booleans, `None`, dates and decimals are never refused. Several of these returned a silent wrong value before (`ma.sum_horizontal("a", "b")` gave `'ab'`, `col.str.concat("t")` concatenated the literal, `col.atan2("b")` gave NULL). Also new: `"f" & col`, `"f" | col` and `"f" ^ col` now route to the refusal, and `True & col`, `False | col`, `True ^ col` work as in Polars (the reflected logical operators did not exist).
+- Migration: wrap every string value in `ma.lit("A")` and every column name in `ma.col("A")`. `mountainash-rules` already does.
+
+### Added
+- `BareStringArgumentError` in `mountainash.exceptions` (a `MountainashError` and a `TypeError`) with `function`, `argument` and `value`.
+
+### Docs
+- The FAQ divergence list no longer names `remove()` and `sum_horizontal()` (both fixed earlier) and describes the refusal; chapter 4 gains "Bare strings: column or literal".
+
 ## Unreleased — 2026-12-11 (result protection outside conform, backlog 408)
 
 ### Fixed

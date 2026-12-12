@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_protocols.api_builders.extensions_mountainash import MountainAshScalarStringAPIBuilderProtocol
 from mountainash.expressions.core.expression_system.function_keys.enums import (
@@ -142,6 +142,7 @@ class MountainAshScalarStringAPIBuilder(BaseExpressionAPIBuilder, MountainAshSca
 
     # Convenience methods (AST-level composition)
 
+    @refuse_bare_str("length")
     def zfill(self, length: int) -> BaseExpressionAPI:
         """Left-pad with zeros. Equivalent to lpad(length, "0")."""
         length_node = LiteralNode(value=length)

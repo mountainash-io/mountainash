@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_system.function_keys.enums import (
     FKEY_MOUNTAINASH_SCALAR_ARITHMETIC,
@@ -43,6 +43,7 @@ class MountainAshScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, MountainAs
         floor_divide: Floor division (//)
     """
 
+    @refuse_bare_str("other")
     def floor_divide(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -63,6 +64,7 @@ class MountainAshScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, MountainAs
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def rfloor_divide(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -87,6 +89,7 @@ class MountainAshScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, MountainAs
 
     # Polars-compatible aliases (direct AST construction)
 
+    @refuse_bare_str("other")
     def sub(self, other) -> BaseExpressionAPI:
         """Alias for subtract() — Polars compatibility."""
         other_node = self._to_substrait_node(other)
@@ -96,6 +99,7 @@ class MountainAshScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, MountainAs
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def mul(self, other) -> BaseExpressionAPI:
         """Alias for multiply() — Polars compatibility."""
         other_node = self._to_substrait_node(other)
@@ -105,6 +109,7 @@ class MountainAshScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, MountainAs
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def truediv(self, other) -> BaseExpressionAPI:
         """Alias for divide() — Polars compatibility."""
         other_node = self._to_substrait_node(other)
@@ -116,6 +121,7 @@ class MountainAshScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, MountainAs
 
     floordiv = floor_divide
 
+    @refuse_bare_str("other")
     def mod(self, other) -> BaseExpressionAPI:
         """Alias for modulus() — Polars compatibility."""
         other_node = self._to_substrait_node(other)
@@ -125,6 +131,7 @@ class MountainAshScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, MountainAs
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def pow(self, other) -> BaseExpressionAPI:
         """Alias for power() — Polars compatibility."""
         other_node = self._to_substrait_node(other)
@@ -144,6 +151,7 @@ class MountainAshScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, MountainAs
 
     # Short aliases for Substrait arithmetic operations
 
+    @refuse_bare_str("other")
     def modulo(self, other) -> BaseExpressionAPI:
         """Alias for modulus()."""
         other_node = self._to_substrait_node(other)
@@ -153,6 +161,7 @@ class MountainAshScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, MountainAs
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def rmodulo(self, other) -> BaseExpressionAPI:
         """Alias for rmodulus(). Reverse modulo for __rmod__."""
         other_node = self._to_substrait_node(other)
@@ -186,6 +195,7 @@ class MountainAshScalarArithmeticAPIBuilder(BaseExpressionAPIBuilder, MountainAs
         )
         return self._build(node)
 
+    @refuse_bare_str("n")
     def pct_change(self, n: int = 1) -> BaseExpressionAPI:
         """Percentage change. Equivalent to diff(n) / lag(n)."""
         diff_node = ScalarFunctionNode(

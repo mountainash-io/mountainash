@@ -30,7 +30,7 @@ class IfThenNode(ExpressionNode):
         ...     conditions=[(gt_node, LiteralNode(value=1))],
         ...     else_clause=LiteralNode(value=-1)
         ... )
-        >>> # Chained: when(x > 10).then("high").when(x > 0).then("low").otherwise("zero")
+        >>> # Chained: when(x > 10).then(lit("high")).when(x > 0).then(lit("low")).otherwise(lit("zero"))
         >>> IfThenNode(
         ...     conditions=[
         ...         (gt_10_node, LiteralNode(value="high")),

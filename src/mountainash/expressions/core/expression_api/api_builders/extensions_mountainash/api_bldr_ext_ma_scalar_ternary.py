@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Union
 
 from mountainash.core.constants import CONST_TERNARY_LOGIC_VALUES
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_TERNARY
 from mountainash.expressions.core.expression_nodes import (
@@ -279,6 +279,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
     # Ternary Logical Operators
     # ========================================
 
+    @refuse_bare_str("others")
     def t_and(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -307,6 +308,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
             )
         return self._build(result)
 
+    @refuse_bare_str("others")
     def t_or(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -349,6 +351,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         )
         return self._build(node)
 
+    @refuse_bare_str("others")
     def t_xor(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -373,6 +376,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
             )
         return self._build(result)
 
+    @refuse_bare_str("others")
     def t_xor_parity(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],

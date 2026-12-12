@@ -55,6 +55,36 @@ class TernaryOperandTypeError(MountainashError, TypeError):
     """A column or native operand that is neither Boolean nor a ternary integer was used as a ternary operand."""
 
 
+class BareStringArgumentError(MountainashError, TypeError):
+    """A bare ``str`` was passed where Polars reads a column name.
+
+    In these positions (``then``, ``otherwise``, ``coalesce``, the ``*_horizontal`` functions, the
+    right operand of ``-``/``*``/``/``..., ``between`` bounds, ...) Polars parses ``"A"`` as the
+    column named ``A`` and mountainash would otherwise have read the string ``"A"``, so the same
+    spelling meant different things. It is refused at build time: write ``ma.col("A")`` for the
+    column or ``ma.lit("A")`` for the string value.
+
+    ``function`` is the called method or entrypoint, ``argument`` the parameter name and ``value``
+    the offending text (a ``str`` subclass is reduced to its text).
+    """
+
+    def __init__(self, function: str, argument: str, value: str) -> None:
+        text = str.__str__(value)
+        shown = repr(text if len(text) <= 40 else text[:37] + "...")
+        super().__init__(
+            f"{function}({argument}=...) received the bare string {shown}. "
+            "Polars reads a bare string in this position as a column name, and mountainash will "
+            f"not guess which you meant. Write ma.col({shown}) for the column or "
+            f"ma.lit({shown}) for the string value."
+        )
+        self.function = function
+        self.argument = argument
+        self.value = text
+
+    def __reduce__(self):
+        return (type(self), (self.function, self.argument, self.value))
+
+
 class PydataConstructionError(MountainashError, ValueError):
     """Python values cannot be represented faithfully as Arrow columns.
 

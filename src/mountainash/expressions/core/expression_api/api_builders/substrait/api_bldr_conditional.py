@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, List, Tuple, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_nodes import IfThenNode, LiteralNode, ExpressionNode
 from mountainash.expressions.core.expression_protocols.api_builders.substrait import SubstraitConditionalAPIBuilderProtocol, SubstraitWhenAPIBuilderProtocol, SubstraitThenAPIBuilderProtocol
@@ -44,6 +44,7 @@ class SubstraitWhenAPIBuilder(BaseExpressionAPIBuilder, SubstraitWhenAPIBuilderP
         self._prior_conditions = prior_conditions
         self._expression_api_class = expression_api_class
 
+    @refuse_bare_str("value")
     def then(
         self,
         value: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -94,6 +95,7 @@ class SubstraitThenAPIBuilder(BaseExpressionAPIBuilder, SubstraitThenAPIBuilderP
         self._conditions = conditions
         self._expression_api_class = expression_api_class
 
+    @refuse_bare_str("condition")
     def when(
         self,
         condition: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -118,6 +120,7 @@ class SubstraitThenAPIBuilder(BaseExpressionAPIBuilder, SubstraitThenAPIBuilderP
             expression_api_class=self._expression_api_class,
         )
 
+    @refuse_bare_str("value")
     def otherwise(
         self,
         value: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -154,7 +157,7 @@ class SubstraitConditionalAPIBuilder(BaseExpressionAPIBuilder, SubstraitConditio
         when: Start a conditional expression with a condition
 
     Example:
-        >>> col("age").when(col("age").lt(18)).then("minor").otherwise("adult")
+        >>> col("age").when(col("age").lt(18)).then(lit("minor")).otherwise(lit("adult"))
     """
 
     def when(
@@ -178,13 +181,13 @@ class SubstraitConditionalAPIBuilder(BaseExpressionAPIBuilder, SubstraitConditio
 
         Examples:
             >>> # Simple if-then-else
-            >>> col("score").when(col("score").gt(90)).then("A").otherwise("B")
+            >>> col("score").when(col("score").gt(90)).then(lit("A")).otherwise(lit("B"))
 
             >>> # Chained conditions (elif)
-            >>> col("score").when(col("score").gt(90)).then("A") \\
-            ...     .when(col("score").gt(80)).then("B") \\
-            ...     .when(col("score").gt(70)).then("C") \\
-            ...     .otherwise("F")
+            >>> col("score").when(col("score").gt(90)).then(lit("A")) \\
+            ...     .when(col("score").gt(80)).then(lit("B")) \\
+            ...     .when(col("score").gt(70)).then(lit("C")) \\
+            ...     .otherwise(lit("F"))
         """
         condition_node = _to_node(condition)
 

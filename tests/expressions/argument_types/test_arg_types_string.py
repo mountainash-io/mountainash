@@ -1634,6 +1634,7 @@ OP_SPECS: list[OpSpec] = [
         op_name="concat_ws_string_arguments",
         build=lambda col, arg: col.str.concat_ws(",", arg),
         raw_arg="c",
+        raw_refused=True,
         arg_col_name="extra",
         param_name="string_arguments",
         data={

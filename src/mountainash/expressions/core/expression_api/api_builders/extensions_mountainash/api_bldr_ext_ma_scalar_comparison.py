@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_protocols.api_builders.extensions_mountainash import MountainAshScalarComparisonAPIBuilderProtocol
 from mountainash.expressions.core.expression_system.function_keys.enums import (
@@ -72,6 +72,7 @@ class MountainAshScalarComparisonAPIBuilder(BaseExpressionAPIBuilder, MountainAs
 
     # Polars-compatible aliases
 
+    @refuse_bare_str("low", "high")
     def is_between(self, low, high, closed: str = "both") -> BaseExpressionAPI:
         """Alias for between() — Polars compatibility."""
         low_node = self._to_substrait_node(low)
@@ -97,6 +98,7 @@ class MountainAshScalarComparisonAPIBuilder(BaseExpressionAPIBuilder, MountainAs
         )
         return self._build(node)
 
+    @refuse_bare_str("lower", "upper")
     def clip(self, lower=None, upper=None) -> BaseExpressionAPI:
         """Clip values to a range. Values below lower become lower, above upper become upper.
 
@@ -222,6 +224,7 @@ class MountainAshScalarComparisonAPIBuilder(BaseExpressionAPIBuilder, MountainAs
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def is_close(self, other, abs_tol: float = 1e-8, rel_tol: float = 1e-5) -> BaseExpressionAPI:
         """Whether two values are approximately equal.
 

@@ -15,9 +15,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Callable
-
+import pytest
 
 import mountainash as ma
+from mountainash.exceptions import BareStringArgumentError
 from mountainash.expressions import BaseExpressionAPI
 
 INPUT_TYPES = ["raw", "lit", "col", "complex"]
@@ -44,6 +45,9 @@ class OpSpec:
     genuinely vary the bound call rather than an ignored placeholder."""
     expected_by_input: dict[str, list[Any]] | None = None
     """Exact result oracle when this case has backend-neutral value semantics."""
+    raw_refused: bool = False
+    """True when this operand position refuses a bare string (backlog 402): the ``raw``
+    cell then asserts ``BareStringArgumentError`` at build instead of executing."""
 
 
 @dataclass(frozen=True)
@@ -113,6 +117,11 @@ def _materialize_result(df, compiled, backend: str) -> list[Any]:
 def run_argument_matrix(op: OpSpec, backend: str, input_type: str) -> None:
     """Execute one case and prove its explicit shape/value contract."""
     from expressions.argument_types.conftest import make_df
+
+    if op.raw_refused and input_type == "raw":
+        with pytest.raises(BareStringArgumentError):
+            build_matrix_cell(op, input_type)
+        return
 
     cell = build_matrix_cell(op, input_type)
     df = make_df(op.data, backend)
