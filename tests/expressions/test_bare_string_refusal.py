@@ -127,7 +127,31 @@ REFUSED_POSITIONS = [
     ("add_seconds", "add_seconds", "seconds", lambda s: D.dt.add_seconds(s)),
     ("add_milliseconds", "add_milliseconds", "milliseconds", lambda s: D.dt.add_milliseconds(s)),
     ("add_microseconds", "add_microseconds", "microseconds", lambda s: D.dt.add_microseconds(s)),
-    # --- TASK 3 ROWS GO HERE
+    # --- string operands and numeric string parameters (Task 3)
+    ("str_concat", "concat", "others", lambda s: T.str.concat(s)),
+    ("str_concat_ws", "concat_ws", "others", lambda s: T.str.concat_ws(",", s)),
+    ("str_lpad", "lpad", "length", lambda s: T.str.lpad(s)),
+    ("str_rpad", "rpad", "length", lambda s: T.str.rpad(s)),
+    ("str_center", "center", "length", lambda s: T.str.center(s)),
+    ("str_substring_start", "substring", "start", lambda s: T.str.substring(s)),
+    ("str_substring_length", "substring", "length", lambda s: T.str.substring(1, s)),
+    ("str_left", "left", "count", lambda s: T.str.left(s)),
+    ("str_right", "right", "count", lambda s: T.str.right(s)),
+    ("str_zfill", "zfill", "length", lambda s: T.str.zfill(s)),
+    ("str_slice", "substring", "start", lambda s: T.str.slice(s)),
+    # --- list namespace
+    ("list_head", "head", "n", lambda s: L.head(s)),
+    ("list_tail", "tail", "n", lambda s: L.tail(s)),
+    ("list_slice", "slice", "offset", lambda s: L.slice(s)),
+    ("list_gather", "gather", "indices", lambda s: L.gather(s)),
+    ("list_gather_every", "gather_every", "n", lambda s: L.gather_every(s)),
+    ("list_shift", "shift", "n", lambda s: L.shift(s)),
+    ("list_sample", "sample", "n", lambda s: L.sample(s)),
+    ("list_set_union", "set_union", "other", lambda s: L.set_union(s)),
+    ("list_set_intersection", "set_intersection", "other", lambda s: L.set_intersection(s)),
+    ("list_set_difference", "set_difference", "other", lambda s: L.set_difference(s)),
+    ("list_set_symmetric_difference", "set_symmetric_difference", "other", lambda s: L.set_symmetric_difference(s)),
+    ("list_concat", "concat", "other", lambda s: L.concat(s)),
 ]
 
 

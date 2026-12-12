@@ -55,7 +55,9 @@ EXPLICIT_FORMS = [
     ("rand_literal", lambda: True & ma.col("g"), [True, True, False]),
     ("ror_literal", lambda: False | ma.col("g"), [True, True, False]),
     ("rxor_literal", lambda: True ^ ma.col("g"), [False, False, True]),
-    # --- TASK 3 EXPLICIT ROWS GO HERE
+    ("str_concat_literal", lambda: ma.col("A").str.concat(ma.lit("-")), ["a1-", "a2-", "a3-"]),
+    ("str_concat_column", lambda: ma.col("A").str.concat(ma.col("B")), ["a1b1", "a2b2", "a3b3"]),
+    ("str_concat_ws_column", lambda: ma.col("A").str.concat_ws(",", ma.col("B")), ["a1,b1", "a2,b2", "a3,b3"]),
 ]
 
 # (id, build, expected): positions that keep reading a bare string as a literal.
