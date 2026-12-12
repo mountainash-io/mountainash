@@ -48,7 +48,7 @@ class TestBasicConditionals:
         df = backend_factory.create(data, backend_name)
 
         # Age category: senior if >= 65
-        expr = ma.when(ma.col("age") >= 65).then("senior").otherwise("non-senior")
+        expr = ma.when(ma.col("age") >= 65).then(ma.lit("senior")).otherwise(ma.lit("non-senior"))
         actual = collect_expr(df, expr, alias="category")
 
         expected = ["non-senior", "non-senior", "non-senior", "non-senior", "non-senior", "senior", "senior"]
@@ -94,11 +94,11 @@ class TestNestedConditionals:
         # Letter grades: A (>=90), B (>=80), C (>=70), D (<70)
         expr = (
             ma.when(ma.col("score") >= 90)
-            .then("A")
+            .then(ma.lit("A"))
             .otherwise(
                 ma.when(ma.col("score") >= 80)
-                .then("B")
-                .otherwise(ma.when(ma.col("score") >= 70).then("C").otherwise("D"))
+                .then(ma.lit("B"))
+                .otherwise(ma.when(ma.col("score") >= 70).then(ma.lit("C")).otherwise(ma.lit("D")))
             )
         )
         actual = collect_expr(df, expr, alias="grade")
@@ -200,7 +200,7 @@ class TestConditionalsWithBooleanLogic:
         df = backend_factory.create(data, backend_name)
 
         # Eligible if age >= 18 AND active
-        expr = ma.when((ma.col("age") >= 18) & ma.col("active")).then("eligible").otherwise("not eligible")
+        expr = ma.when((ma.col("age") >= 18) & ma.col("active")).then(ma.lit("eligible")).otherwise(ma.lit("not eligible"))
         actual = collect_expr(df, expr, alias="status")
 
         expected = ["not eligible", "eligible", "not eligible", "eligible"]
@@ -212,7 +212,7 @@ class TestConditionalsWithBooleanLogic:
         df = backend_factory.create(data, backend_name)
 
         # Grade B if 80 <= score < 90
-        expr = ma.when((ma.col("score") >= 80) & (ma.col("score") < 90)).then("B").otherwise("other")
+        expr = ma.when((ma.col("score") >= 80) & (ma.col("score") < 90)).then(ma.lit("B")).otherwise(ma.lit("other"))
         actual = collect_expr(df, expr, alias="grade")
 
         expected = ["other", "B", "other", "other"]
@@ -314,7 +314,7 @@ class TestConditionalEdgeCases:
         df = backend_factory.create(data, backend_name)
 
         # Condition never true, should always go to otherwise
-        expr = ma.when(ma.col("value") > 100).then("big").otherwise("small")
+        expr = ma.when(ma.col("value") > 100).then(ma.lit("big")).otherwise(ma.lit("small"))
         actual = collect_expr(df, expr)
 
         expected = ["small", "small", "small", "small", "small"]
@@ -326,7 +326,7 @@ class TestConditionalEdgeCases:
         df = backend_factory.create(data, backend_name)
 
         # Condition always true, should never go to otherwise
-        expr = ma.when(ma.col("value") > 0).then("positive").otherwise("non-positive")
+        expr = ma.when(ma.col("value") > 0).then(ma.lit("positive")).otherwise(ma.lit("non-positive"))
         actual = collect_expr(df, expr)
 
         expected = ["positive", "positive", "positive", "positive", "positive"]

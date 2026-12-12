@@ -27,6 +27,7 @@ from ..expression_system.function_keys.enums import (
     FKEY_MOUNTAINASH_SCALAR_ARITHMETIC,
     FKEY_MOUNTAINASH_SCALAR_LIST,
 )
+from .api_builders.api_builder_base import refuse_bare_str
 from .api_builders.substrait.api_bldr_conditional import SubstraitWhenAPIBuilder
 
 if TYPE_CHECKING:
@@ -172,9 +173,12 @@ def _to_substrait_node(val: Any) -> ExpressionNode:
     return LiteralNode(value=val)
 
 
+@refuse_bare_str("exprs")
 def coalesce(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """
     Return the first non-null value from multiple expressions.
+
+    A bare string is refused (BareStringArgumentError): use col("A") for a column or lit("A") for a string value.
 
     Args:
         *exprs: Two or more expressions or values
@@ -202,6 +206,7 @@ def coalesce(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpre
     return BooleanExpressionAPI(node)
 
 
+@refuse_bare_str("exprs")
 def greatest(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """
     Return the maximum value across multiple expressions (element-wise).
@@ -232,6 +237,7 @@ def greatest(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpre
     return BooleanExpressionAPI(node)
 
 
+@refuse_bare_str("exprs")
 def least(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """
     Return the minimum value across multiple expressions (element-wise).
@@ -266,16 +272,19 @@ def least(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressi
 # Polars-compatible horizontal aliases
 # ============================================================================
 
+@refuse_bare_str("exprs")
 def min_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """Return the minimum value across expressions (element-wise). Polars-compatible alias for least()."""
     return least(*exprs)
 
 
+@refuse_bare_str("exprs")
 def max_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """Return the maximum value across expressions (element-wise). Polars-compatible alias for greatest()."""
     return greatest(*exprs)
 
 
+@refuse_bare_str("exprs")
 def all_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """True where all expressions are true (element-wise). Polars-compatible horizontal AND."""
     if _builtin_len(exprs) < 2:
@@ -290,6 +299,7 @@ def all_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> Bas
     return BooleanExpressionAPI(node)
 
 
+@refuse_bare_str("exprs")
 def any_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """True where any expression is true (element-wise). Polars-compatible horizontal OR."""
     if _builtin_len(exprs) < 2:
@@ -309,6 +319,7 @@ def len() -> BaseExpressionAPI:
     return count_records()
 
 
+@refuse_bare_str("exprs")
 def sum_horizontal(
     *exprs: Union[BaseExpressionAPI, ExpressionNode, Any],
     ignore_nulls: bool = True,
@@ -350,9 +361,12 @@ def sum_horizontal(
 # Conditional Entry Points
 # ============================================================================
 
+@refuse_bare_str("condition")
 def when(condition: Union[BaseExpressionAPI, ExpressionNode, Any]) -> SubstraitWhenAPIBuilder:
     """
     Start a conditional when-then-otherwise expression.
+
+    A bare string is refused (BareStringArgumentError): use col("A") for a column or lit("A") for a string value.
 
     Args:
         condition: Boolean condition to evaluate
@@ -361,8 +375,8 @@ def when(condition: Union[BaseExpressionAPI, ExpressionNode, Any]) -> SubstraitW
         WhenBuilder to continue chain with then()
 
     Example:
-        >>> expr = when(col("age") > 65).then("senior").otherwise("non-senior")
-        >>> expr = when(col("score") >= 90).then("A").otherwise("B")
+        >>> expr = when(col("age") > 65).then(lit("senior")).otherwise(lit("non-senior"))
+        >>> expr = when(col("score") >= 90).then(lit("A")).otherwise(lit("B"))
     """
     from ..expression_api import BooleanExpressionAPI
 
@@ -479,6 +493,7 @@ def count_records() -> BaseExpressionAPI:
     return BooleanExpressionAPI(node)
 
 
+@refuse_bare_str("x", "y")
 def corr(
     x: Union["BaseExpressionAPI", "ExpressionNode", Any],
     y: Union["BaseExpressionAPI", "ExpressionNode", Any],
@@ -512,6 +527,7 @@ def corr(
     return BooleanExpressionAPI(node)
 
 
+@refuse_bare_str("x")
 def median(
     precision: Union["BaseExpressionAPI", "ExpressionNode", Any],
     x: Union["BaseExpressionAPI", "ExpressionNode", Any],

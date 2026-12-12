@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from mountainash.core.errors import (
     BackendConversionError,
+    BareStringArgumentError,
     CapabilityResidueInvariantError,
     InvalidOptionValueError,
     MissingModelFieldsError,
@@ -94,6 +95,7 @@ __all__ = [
     "MountainashError",
     "BackendConversionError",
     "PydataConstructionError",
+    "BareStringArgumentError",
     "TernaryOperandTypeError",
     "MissingModelFieldsError",
     "InvalidOptionValueError",

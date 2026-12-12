@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Union
+import functools
+import inspect
+from typing import TYPE_CHECKING, Any, Callable, Union
+
+from mountainash.core.errors import BareStringArgumentError
 
 if TYPE_CHECKING:
     from ..api_base import BaseExpressionAPI
@@ -132,3 +136,55 @@ def _reject_expression(param_name: str, value: Any, method_name: str) -> None:
             f"{method_name}({param_name}=...) requires a literal value, not an expression. "
             f"Options must be raw Python values (see principle: arguments-vs-options.md)."
         )
+
+
+def refuse_bare_str(*parameters: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Refuse a bare Python ``str`` for the named parameters of the decorated callable (backlog 402).
+
+    Marks a *column position*: a parameter where Polars reads a bare string as a column name.
+    ``ma.col("A")`` and ``ma.lit("A")`` pass; a ``str`` (or ``str`` subclass) raises
+    ``BareStringArgumentError`` when the call is made, before any node is built and before a
+    backend is chosen. Other values pass through to the parameter's existing handling. Positional,
+    keyword and variadic (``*others``) arguments are all checked. Every alias of a canonical method
+    needs its own decorator line: aliases build the AST directly and do not inherit the check.
+    """
+
+    def decorate(function: Callable[..., Any]) -> Callable[..., Any]:
+        signature = inspect.signature(function)
+        positional = [
+            name
+            for name, parameter in signature.parameters.items()
+            if parameter.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        slots: list[tuple[str, int | None, bool]] = []
+        for name in parameters:
+            parameter = signature.parameters.get(name)
+            if parameter is None:
+                raise TypeError(f"{function.__qualname__} has no parameter {name!r} to guard")
+            if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
+                slots.append((name, len(positional), True))
+            elif parameter.kind is inspect.Parameter.KEYWORD_ONLY:
+                slots.append((name, None, False))
+            else:
+                slots.append((name, positional.index(name), False))
+        function_name = function.__name__
+
+        @functools.wraps(function)
+        def guarded(*args: Any, **kwargs: Any) -> Any:
+            for name, index, variadic in slots:
+                if variadic:
+                    values = args[index:]
+                elif index is not None and index < len(args):
+                    values = (args[index],)
+                elif name in kwargs:
+                    values = (kwargs[name],)
+                else:
+                    continue
+                for value in values:
+                    if isinstance(value, str):
+                        raise BareStringArgumentError(function_name, name, value)
+            return function(*args, **kwargs)
+
+        return guarded
+
+    return decorate

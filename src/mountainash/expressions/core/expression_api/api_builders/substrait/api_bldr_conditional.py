@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, List, Tuple, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_nodes import IfThenNode, LiteralNode, ExpressionNode
 from mountainash.expressions.core.expression_protocols.api_builders.substrait import SubstraitConditionalAPIBuilderProtocol, SubstraitWhenAPIBuilderProtocol, SubstraitThenAPIBuilderProtocol
@@ -44,6 +44,7 @@ class SubstraitWhenAPIBuilder(BaseExpressionAPIBuilder, SubstraitWhenAPIBuilderP
         self._prior_conditions = prior_conditions
         self._expression_api_class = expression_api_class
 
+    @refuse_bare_str("value")
     def then(
         self,
         value: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -94,6 +95,7 @@ class SubstraitThenAPIBuilder(BaseExpressionAPIBuilder, SubstraitThenAPIBuilderP
         self._conditions = conditions
         self._expression_api_class = expression_api_class
 
+    @refuse_bare_str("condition")
     def when(
         self,
         condition: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -118,6 +120,7 @@ class SubstraitThenAPIBuilder(BaseExpressionAPIBuilder, SubstraitThenAPIBuilderP
             expression_api_class=self._expression_api_class,
         )
 
+    @refuse_bare_str("value")
     def otherwise(
         self,
         value: Union[BaseExpressionAPI, "ExpressionNode", Any],
