@@ -1171,6 +1171,6 @@ See [Custom relation nodes](chapters/22-extending-mountainash/index.md#custom-re
 
 ### `when`
 
-The function `ma.when(condition).then(value)` that starts a conditional expression; further `when`/`then` pairs add branches tested in order and `.otherwise(value)` completes it. `then` reads a plain value as a literal; use `ma.col` for a column.
+The function `ma.when(condition).then(value)` that starts a conditional expression; further `when`/`then` pairs add branches tested in order and `.otherwise(value)` completes it. `then` reads a plain number, boolean or `None` as a literal and refuses a plain string; write `ma.lit("A")` for a string value or `ma.col("A")` for a column.
 
 See [Columns, literals and conditions](chapters/04-building-expressions/index.md#columns-literals-and-conditions).

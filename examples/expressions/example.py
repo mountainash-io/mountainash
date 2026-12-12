@@ -26,7 +26,7 @@ def main() -> None:
     plan = ma.relation(orders_frame()).select(
         "order_id",
         (ma.col("amount") * 1.1).alias("with_tax"),
-        ma.when(ma.col("amount") >= 100).then("large").otherwise("small").alias("size"),
+        ma.when(ma.col("amount") >= 100).then(ma.lit("large")).otherwise(ma.lit("small")).alias("size"),
         ma.col("amount").fill_null(0.0).cast("i64").alias("whole"),
         (ma.col("amount").is_between(60, 130) & (ma.col("status") != "cancelled")).alias("mid_open"),
     ).sort("order_id")
