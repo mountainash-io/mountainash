@@ -33,9 +33,7 @@ No. The package root loads only dtypes, the error root, schema and DataPackage m
 Names, parameters and chaining follow Polars. mountainash covers a subset of Polars, and a few behaviours differ:
 
 - `with_columns` takes positional expressions only; name a column with `.alias()`.
-- `ma.when(...).then("A")` produces the string `"A"`, not the column `A`.
-- `remove()` drops rows where the predicate is null.
-- `ma.sum_horizontal()` does not skip nulls.
+- A bare string where Polars reads a column name (`then("A")`, `coalesce("a", "b")`, `col - "b"`, `between` bounds) is refused with `BareStringArgumentError` instead of being read as a literal or a column. Write `ma.col("A")` or `ma.lit("A")`. Where Polars reads a string as a value (`fill_null("A")`, `== "A"`, `is_in`, string patterns) it stays a literal. See [Bare strings: column or literal](chapters/04-building-expressions/index.md#bare-strings-column-or-literal).
 - `sort` puts nulls first by default, as in Polars; pass `nulls_last=True` for the opposite (Narwhals-backed sources take one value for all columns).
 
 See [One logic, many engines](chapters/01-what-mountainash-does/index.md#one-logic-many-engines), [Columns, literals and conditions](chapters/04-building-expressions/index.md#columns-literals-and-conditions) and [Filtering, selecting and sorting](chapters/07-relations/index.md#filtering-selecting-and-sorting).

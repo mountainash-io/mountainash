@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_api.api_builders.substrait._option_domains import (
     validate_option,
@@ -381,6 +381,7 @@ class SubstraitScalarStringAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalarS
     # Padding
     # ========================================
 
+    @refuse_bare_str("length")
     def lpad(
         self,
         length: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -412,6 +413,7 @@ class SubstraitScalarStringAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalarS
             )
         return self._build(node)
 
+    @refuse_bare_str("length")
     def rpad(
         self,
         length: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -443,6 +445,7 @@ class SubstraitScalarStringAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalarS
             )
         return self._build(node)
 
+    @refuse_bare_str("length")
     def center(
         self,
         length: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -485,6 +488,7 @@ class SubstraitScalarStringAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalarS
     # Extraction
     # ========================================
 
+    @refuse_bare_str("start", "length")
     def substring(
         self,
         start: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -524,6 +528,7 @@ class SubstraitScalarStringAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalarS
             )
         return self._build(node)
 
+    @refuse_bare_str("count")
     def left(
         self,
         count: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -546,6 +551,7 @@ class SubstraitScalarStringAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalarS
         )
         return self._build(node)
 
+    @refuse_bare_str("count")
     def right(
         self,
         count: Union[BaseExpressionAPI, "ExpressionNode", Any, int],
@@ -781,6 +787,7 @@ class SubstraitScalarStringAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalarS
     # Manipulation
     # ========================================
 
+    @refuse_bare_str("others")
     def concat(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -809,6 +816,7 @@ class SubstraitScalarStringAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalarS
         )
         return self._build(node)
 
+    @refuse_bare_str("others")
     def concat_ws(
         self,
         separator: Union[BaseExpressionAPI, "ExpressionNode", Any],

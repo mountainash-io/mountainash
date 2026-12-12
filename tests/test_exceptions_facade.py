@@ -7,6 +7,7 @@ def test_facade_reexports_are_same_objects():
 
     from mountainash.core.errors import (
         BackendConversionError,
+        BareStringArgumentError,
         MountainashError,
         PydataConstructionError,
         TernaryOperandTypeError,
@@ -22,6 +23,7 @@ def test_facade_reexports_are_same_objects():
 
     expected = {
         "MountainashError": MountainashError,
+        "BareStringArgumentError": BareStringArgumentError,
         "BackendConversionError": BackendConversionError,
         "PydataConstructionError": PydataConstructionError,
         "TernaryOperandTypeError": TernaryOperandTypeError,

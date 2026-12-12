@@ -40,14 +40,14 @@ class TestConditionalChain:
 
     def test_raw_literal_values_wrapped(self):
         # Raw values (not ma.lit()) should be automatically wrapped in LiteralNode
-        expr = ma.when(ma.col("x").gt(10)).then("big").otherwise("small")
+        expr = ma.when(ma.col("x").gt(10)).then(1).otherwise(2)
         node = expr._node
         assert isinstance(node, IfThenNode)
         _, value = node.conditions[0]
         assert isinstance(value, LiteralNode)
-        assert value.value == "big"
+        assert value.value == 1
         assert isinstance(node.else_clause, LiteralNode)
-        assert node.else_clause.value == "small"
+        assert node.else_clause.value == 2
 
     def test_triple_chained_when_then(self):
         expr = (

@@ -15,7 +15,7 @@ from ._operation_options import (
     validate_field_name,
 )
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 from ....expression_nodes import ExpressionNode, ScalarFunctionNode, LiteralNode
 # from ....expression_nodes import ScalarFunctionNode, LiteralNode
 from ....expression_system.function_keys.enums import (
@@ -71,6 +71,7 @@ class MountainAshScalarBooleanAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
     # Short aliases for Substrait boolean operations
     # ========================================
 
+    @refuse_bare_str("others")
     def xor_(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -168,6 +169,7 @@ class MountainAshScalarBooleanAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
     # ========================================
 
 
+    @refuse_bare_str("others")
     def xor_parity(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
