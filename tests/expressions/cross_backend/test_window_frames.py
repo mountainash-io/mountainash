@@ -6,11 +6,13 @@ import sqlite3
 import statistics
 
 import duckdb
+import polars as pl
 import pytest
 
 import mountainash as ma
 from fixtures.backend_registry import ALL_BACKENDS
 from fixtures.call_expectations import expect_call_failure
+from fixtures.xsd_protection_routes import ENGINE_RAISES
 from fixtures.window_oracle import window_order
 from mountainash.core.types import BackendCapabilityError
 from ibis.common.exceptions import OperationNotDefinedError, UnsupportedOperationError
@@ -453,6 +455,23 @@ def test_unframed_nested_aggregate_still_works_on_polars(backend_name, backend_f
     """The nested-call refusal applies only under a frame."""
     expr = (ma.col("v") - ma.col("v").mean()).sum().over("g")
     assert _run(backend_name, backend_factory, expr) == _approx([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+class TestProtectedParseInsideAFrame:
+    """A throw-mode parse inside a framed window never turns an invalid lexical into a silent NULL (backlog 408):
+    Polars raises its own engine error, Ibis the declared protection error, Narwhals the frame refusal."""
+
+    BAD = {"id": [1, 2, 3, 4, 5], "k": [1, 1, 1, 1, 1], "o": [1, 2, 3, 4, 5], "v": ["P1D", "P2D", "bogus", "P3D", "P4D"]}
+
+    @pytest.mark.parametrize("frame", [(-1, 0), (1, 2), (-2, -1), (None, 0)], ids=str)
+    @pytest.mark.parametrize("verb", ["select", "with_columns"])
+    def test_invalid_lexical_is_never_silent(self, backend_name, backend_factory, frame, verb):
+        expr = ma.col("v").dt.parse_xsd_duration(field_name="v").max().over("k", order_by="o", rows_between=frame)
+        rel = ma.relation(backend_factory.create(self.BAD, backend_name))
+        with pytest.raises(pl.exceptions.PolarsError if backend_name in ENGINE_RAISES else BackendCapabilityError):
+            getattr(rel, verb)(expr.alias("x")).to_dicts()
 
 
 @pytest.mark.cross_backend
