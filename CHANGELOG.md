@@ -3,21 +3,21 @@
 ## Unreleased — 2026-12-13 (Decimal round refusal, backlog 441)
 
 ### Breaking
-- `round` of a Decimal operand on `pandas`, `narwhals-pandas` and `narwhals-pyarrow` with `pyarrow>=26.0.0` now raises `BackendCapabilityError` at compile time. Arrow's decimal round kernels lose the overflow status, so `Decimal(2,1)` `[9.5, 1.0].round(0)` silently returned `[0.0, 1.0]` and negative digits beyond `precision - scale` raised a late `ArrowInvalid`. The refusal is a declared GATE keyed on the operand's metadata (`logical_kind == "decimal"`, open-ended from pyarrow 26.0.0); the message names Polars and Ibis, item 441 and the kernel fault. A valid Decimal round (a control with room for the carry, an identity round) is refused too: that is the accepted cost of a kind-level gate (a precision-aware refinement is a later option).
-- A computed operand the metadata resolver cannot classify faithfully is a typed refusal on those three routes: `ma.native(...)` operands and aggregates of non-numeric operands raise `BackendCapabilityError` ("operand metadata is unresolved ..."). Polars and Ibis resolve no metadata for `round` and are unchanged.
+- `round` of a DIRECT Decimal operand on `pandas`, `narwhals-pandas` and `narwhals-pyarrow` with `pyarrow>=26.0.0` now raises `BackendCapabilityError` at compile time. A direct operand is a column (also through `.alias`), a typed Decimal literal or a cast. Arrow's decimal round kernels lose the overflow status, so `Decimal(2,1)` `[9.5, 1.0].round(0)` silently returned `[0.0, 1.0]` and negative digits beyond `precision - scale` raised a late `ArrowInvalid`. The refusal is a declared GATE keyed on the operand's declared kind (`logical_kind == "decimal"`, open-ended from pyarrow 26.0.0); the message names Polars and Ibis, item 441 and the kernel fault. A valid Decimal round (room for the carry, an identity round) is refused too: the accepted cost of a kind-level gate.
 - Migration: round a Decimal on a Polars or Ibis route, or `cast("fp64")` then `round`. `CapabilityPolicy.trusted()` switches the gate off (the native kernel then runs and returns the wrong value).
 
 ### Changed
-- Float and integer `round` (direct or computed: `f*2`, `i/2`, `abs`, `sum`, `floor`, `.over`, `when/then`) is unchanged on those routes; computed operands on the Narwhals pandas and PyArrow dialects now resolve from a zero-row native schema (no row is read) instead of always being unresolved.
-- `"decimal"` is a logical operand kind (it was `"other"`); every route classifies Decimal columns, Decimal literals and Decimal cast targets.
-- The Narwhals-PyArrow Decimal tie limit (NW-MATH-11, `1.25.round(1)` -> `1.30`) is retired for Decimals, which are refused first; float ties stay declared.
-- Conform's Decimal rescale keeps working and now rounds through an internal, gate-free `DECIMAL_RESCALE_ROUND` (the Narwhals rounding-mode refusals still apply).
+- `"decimal"` is a logical operand kind (it was `"other"`); every route classifies Decimal columns, Decimal literals and Decimal cast targets (Narwhals-PyArrow `decimal256`, which Narwhals cannot name, from the native Arrow schema).
+- The Narwhals-PyArrow Decimal tie limit (NW-MATH-11, `1.25.round(1)` -> `1.30`) is retired for direct Decimals, which are refused first; float ties stay declared.
+- Conform's Decimal rescale keeps working and rounds through an internal, gate-free `DECIMAL_RESCALE_ROUND` (the Narwhals rounding-mode refusals still apply).
+- A Decimal `round` with a refused Narwhals mode (`to_zero`, `half_away_from_zero`) reports both reasons in one error.
 
 ### Fixed
 - Conform `Decimal(38,3)` to a narrower target where the rounding carry cannot fit (`[35 nines.999, 1.000]` -> `Decimal(5,2)`) returned a silent `[0.00, 1.00]` on pandas, narwhals-pandas and narwhals-pyarrow; the near-maximum value now fails the target cast with a typed error on every route.
 
 ### Known limits recorded
-- The upstream Arrow defect is not filed (owner decision). A gate-disabled probe fails strictly when Arrow fixes the kernel, naming the removal list. Object-dtype pandas Decimal columns are Python rounding and unchanged. Narwhals-PyArrow `decimal256` is classified from the native Arrow schema.
+- **Computed Decimal expressions are not gated** (owner decision): `abs(d)`, `d.fill_null(...)`, `when(...)` and the like are never inferred for the gate, so a computed Decimal that keeps the column's precision still meets the Arrow carry defect on the three routes (strict-xfail pinned). Float and integer `round`, direct or computed, and `ma.native` operands are unchanged.
+- The upstream Arrow defect is not filed (owner decision). A gate-disabled probe fails strictly when Arrow fixes the kernel, naming the removal list. Object-dtype pandas Decimal columns are Python rounding and unchanged.
 
 ## Unreleased — 2026-12-12 (bare strings in column positions, backlog 402)
 

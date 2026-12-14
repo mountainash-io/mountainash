@@ -529,18 +529,8 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             return self._pandas_object_expression(expression)
         return expression
 
-    @property
-    def declares_aggregate_results(self) -> bool:
-        return self.dialect in {"narwhals-pandas", "narwhals-pyarrow"}
-
     def infer_expression_operand_type(self, input_data: Any, expression: Any) -> Any:
-        """Infer a computed result from a native schema; no data row is read.
-
-        Narwhals-Polars resolves the lazy schema. Pandas and PyArrow natives
-        resolve from a zero-row evaluation, trusted only where its dtype is
-        faithful (see ``_zero_row_operand_type``); everything else is an
-        unresolved ``BackendCapabilityError``.
-        """
+        """Use Narwhals-Polars lazy schema inference; Pandas has no safe path."""
         from mountainash.core.dtypes.metadata import OperandType
         
         from mountainash.core.types import (
@@ -556,9 +546,9 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             if is_pandas_dataframe(input_data)
             else input_data.to_native()
         )
-        if is_pandas_dataframe(native) or type(native).__module__.startswith("pyarrow"):
-            return self._zero_row_operand_type(input_data, expression)
-        if not (is_polars_dataframe(native) or is_polars_lazyframe(native)):
+        if is_pandas_dataframe(native) or not (
+            is_polars_dataframe(native) or is_polars_lazyframe(native)
+        ):
             raise BackendCapabilityError(
                 "operand metadata is unresolved for computed Narwhals-Pandas expression",
                 backend=self.BACKEND_NAME,
@@ -586,27 +576,6 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             descriptor = OperandType("other", "native", None)
         return ResolvedOperand(descriptor, dtype)
 
-    def result_of_kind(self, kind: str, operands: list[Any]) -> Any:
-        """A structurally derived result; Pandas carries a native dtype (so float widening metadata works)."""
-        from mountainash.core.dtypes.metadata import OperandType
-        from mountainash.expressions.core.unified_visitor.type_context import ResolvedOperand
-
-        if self.dialect != "narwhals-pandas":
-            return ResolvedOperand(OperandType(kind, "native", None))
-        if kind not in {"float", "integer"}:
-            storage = "pandas_arrow" if kind == "decimal" else "native"
-            return ResolvedOperand(OperandType(kind, storage, None))
-        import numpy
-        import pandas
-        import pyarrow
-
-        arrow = any(item.descriptor.storage_kind == "pandas_arrow" for item in operands)
-        numpy_dtype = numpy.dtype("float64" if kind == "float" else "int64")
-        if arrow:
-            dtype = pandas.ArrowDtype(pyarrow.from_numpy_dtype(numpy_dtype))
-            return ResolvedOperand(OperandType(kind, "pandas_arrow", None), dtype)
-        return ResolvedOperand(OperandType(kind, "pandas_numpy", None), numpy_dtype)
-
     @staticmethod
     def _is_arrow_decimal(native: Any, field: str) -> bool:
         """True for a native PyArrow table column of any Arrow decimal type (Narwhals has no dtype for decimal256)."""
@@ -614,61 +583,6 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             return False
         schema = getattr(native, "schema", None)
         return schema is not None and field in schema.names and str(schema.field(field).type).startswith("decimal")
-
-    def _zero_row_operand_type(self, input_data: Any, expression: Any) -> Any:
-        """Resolve a computed Pandas or PyArrow operand from the schema of a zero-row evaluation."""
-        from mountainash.core.dtypes.metadata import OperandType
-        from mountainash.core.types import BackendCapabilityError
-        from mountainash.expressions.core.unified_visitor.type_context import ResolvedOperand
-
-        def unresolved(detail: str) -> BackendCapabilityError:
-            return BackendCapabilityError(
-                f"operand metadata is unresolved for computed {self.dialect} expression: {detail}",
-                backend=self.BACKEND_NAME,
-                function_key=None,
-            )
-
-        name = "__mountainash_operand_metadata__"
-        try:
-            frame = (
-                input_data
-                if isinstance(input_data, (nw.DataFrame, nw.LazyFrame))
-                else nw.from_native(input_data, eager_only=True)
-            )
-            result = frame.head(0).select(expression.alias(name))
-            dtype = result.schema[name]
-            native_result = result.to_native()
-        except Exception as error:
-            raise unresolved(f"the zero-row evaluation failed ({type(error).__name__})") from error
-        dtype_name = type(dtype).__name__
-        if dtype_name == "Unknown":
-            # Narwhals names no dtype for decimal256; the native Arrow schema does.
-            if self._is_arrow_decimal(native_result, name):
-                return ResolvedOperand(OperandType("decimal", "native", None), dtype)
-            if hasattr(native_result, "dtypes"):
-                native_dtype = native_result.dtypes[name]
-                descriptor = self._pandas_descriptor(native_dtype)
-                if descriptor.logical_kind == "decimal":
-                    return ResolvedOperand(descriptor, native_dtype)
-            raise unresolved("the zero-row evaluation has no dtype")
-        if hasattr(native_result, "dtypes"):
-            native_dtype = native_result.dtypes[name]
-            return ResolvedOperand(self._pandas_descriptor(native_dtype), native_dtype)
-        if dtype_name == "Boolean":
-            descriptor = OperandType("boolean", "native", None)
-        elif dtype_name.startswith(("Int", "UInt")):
-            descriptor = OperandType("integer", "native", None)
-        elif dtype_name.startswith("Float"):
-            descriptor = OperandType("float", "native", None)
-        elif dtype_name in {"String", "Categorical", "Enum"}:
-            descriptor = OperandType("text", "native", None)
-        elif dtype_name == "Decimal":
-            descriptor = OperandType("decimal", "native", None)
-        elif dtype_name == "Null":
-            descriptor = OperandType("null", "native", True)
-        else:
-            descriptor = OperandType("other", "native", None)
-        return ResolvedOperand(descriptor, dtype)
 
     @staticmethod
     def _pandas_descriptor(dtype: Any) -> Any:

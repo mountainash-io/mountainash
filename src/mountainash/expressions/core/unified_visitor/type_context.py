@@ -155,60 +155,10 @@ class TypeContext:
         if isinstance(node, ScalarFunctionNode):
             return self._scalar_result_type(node, input_data)
         if self._native_expression is not None:
-            return self._infer_native(node, input_data)
-        raise self._unresolved(node, f"no metadata-only resolver for {type(node).__name__}")
-
-    def _infer_native(self, node: Any, input_data: Any) -> ResolvedOperand:
-        """Infer a computed node natively (a zero-row schema where the backend trusts it).
-
-        A backend that declares aggregate results does not evaluate an expression with an aggregate or
-        window beneath it, even over zero rows: its kind follows from its operands' kinds.
-        """
-        if self.backend.declares_aggregate_results and self._contains_aggregate(node):
-            return self._structural_result(node)
-        return self.backend.infer_expression_operand_type(input_data, self._native_expression(node))
-
-    def _structural_result(self, node: Any) -> ResolvedOperand:
-        """Propagate operand metadata through an enclosing expression of an aggregate; no row is evaluated.
-
-        Operands resolve by declaration (leaves, casts), by the declared aggregate result kind, or by this
-        rule recursively; the function's result kind then follows per function (``structural_kinds``).
-        The Decimal refusal belongs to the final operand's kind, not to leaves: ``d * f.mean()`` is a
-        float. A function without a rule is unresolved, never given a guessed kind.
-        """
-        from mountainash.expressions.core.expression_nodes import OverNode, ScalarFunctionNode
-        from mountainash.expressions.core.unified_visitor.structural_kinds import function_kind
-
-        if isinstance(node, OverNode):
-            return self.resolve_native(node.expression)
-        if not isinstance(node, ScalarFunctionNode):
-            raise self._unresolved(node, f"no structural result rule for {type(node).__name__}")
-        operands = [self.resolve_native(argument) for argument in node.arguments]
-        kinds = [item.descriptor.logical_kind for item in operands if item.descriptor.logical_kind != "null"]
-        kind = function_kind(node.function_key, kinds)
-        if kind is None:
-            raise self._unresolved(
-                node, f"no structural result rule for {node.function_key.name.lower()} of {sorted(set(kinds))!r}"
+            return self.backend.infer_expression_operand_type(
+                input_data, self._native_expression(node)
             )
-        return self.backend.result_of_kind(kind, operands)
-
-    @staticmethod
-    def _contains_aggregate(node: Any) -> bool:
-        from mountainash.expressions.core.expression_nodes import OverNode
-        from mountainash.expressions.core.expression_system.function_keys.enums import (
-            FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
-        )
-        from mountainash.relations.core.unified_visitor.relation_visitor import _expression_children
-
-        stack = [node]
-        while stack:
-            current = stack.pop()
-            if isinstance(current, OverNode) or isinstance(
-                getattr(current, "function_key", None), FKEY_SUBSTRAIT_SCALAR_AGGREGATE
-            ):
-                return True
-            stack.extend(_expression_children(current))
-        return False
+        raise self._unresolved(node, f"no metadata-only resolver for {type(node).__name__}")
 
     def _cast_result_type(self, node: Any, *, declared_only: bool = False) -> ResolvedOperand | None:
         from mountainash.core.dtypes import (
@@ -223,17 +173,10 @@ class TypeContext:
             if dtype_is_complete(target) or target.native is not None:
                 return self.backend.cast_operand_type(target, None)
         if source is None:
-            try:
-                source = (
-                    self.resolve_declared_native(node.input) if declared_only
-                    else self.resolve_native(node.input)
-                )
-            except BackendCapabilityError:
-                # An explicit numeric cast declares its own kind: the source need not be resolvable.
-                declared = self._numeric_cast_target(target)
-                if declared is None:
-                    raise
-                return declared
+            source = (
+                self.resolve_declared_native(node.input) if declared_only
+                else self.resolve_native(node.input)
+            )
         if source is None or target is SchemaTypeStatus.UNKNOWN:
             return source
         if source.native_dtype is not None and (
@@ -244,20 +187,8 @@ class TypeContext:
             target = resolve_dtype_parameters(target, registry.from_native(source.native_dtype))
         return self.backend.cast_operand_type(target, source.descriptor)
 
-    def _numeric_cast_target(self, target: Any) -> ResolvedOperand | None:
-        """The resolved kind of a cast to a plain float or integer dtype, from the declaration alone."""
-        from mountainash.core.dtypes import MountainashDtype, SchemaTypeStatus
-
-        if target is SchemaTypeStatus.UNKNOWN or not isinstance(target, MountainashDtype):
-            return None
-        resolved = self.backend.cast_operand_type(target, None)
-        if resolved.descriptor.logical_kind in {"float", "integer"}:
-            return resolved
-        return None
-
     def _scalar_result_type(self, node: Any, input_data: Any) -> ResolvedOperand:
         from mountainash.expressions.core.expression_system.function_keys.enums import (
-            FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
             FKEY_SUBSTRAIT_SCALAR_COMPARISON,
         )
         from mountainash.expressions.core.expression_system.function_mapping.registry import (
@@ -295,23 +226,10 @@ class TypeContext:
                     f"{node.function_key} preserves only {rule.require_kind!r} operands",
                 )
             return self.backend.preserve_result_type(resolved)
-        if (
-            isinstance(node.function_key, FKEY_SUBSTRAIT_SCALAR_AGGREGATE)
-            and self.backend.declares_aggregate_results
-        ):
-            from mountainash.expressions.core.unified_visitor.structural_kinds import aggregate_kind
-
-            argument_kind = (
-                self.resolve_native(node.arguments[0]).descriptor.logical_kind if node.arguments else None
-            )
-            kind = aggregate_kind(node.function_key.name, argument_kind)
-            if kind is None:
-                raise self._unresolved(
-                    node, f"no declared result kind for {node.function_key.name.lower()} of {argument_kind!r}"
-                )
-            return self.backend.result_of_kind(kind, [])
         if self._native_expression is not None:
-            return self._infer_native(node, input_data)
+            return self.backend.infer_expression_operand_type(
+                input_data, self._native_expression(node)
+            )
         raise self._unresolved(node, f"{node.function_key} has no metadata-only result rule")
 
     def _declared_scalar_result_type(
@@ -390,14 +308,8 @@ class TypeContext:
             return self.backend.fixed_result_type("null", True)
         concrete_nodes = [node for node, _ in concrete_pairs]
         concrete = [item for _, item in concrete_pairs]
-        kinds = {item.descriptor.logical_kind for item in concrete}
-        if kinds == {"integer", "float"}:
-            # Numeric promotion: an integer beside a float is a float; the float operands lead.
-            order = sorted(range(len(concrete)), key=lambda i: concrete[i].descriptor.logical_kind != "float")
-            concrete = [concrete[i] for i in order]
-            concrete_nodes = [concrete_nodes[i] for i in order]
-            kinds = {"float"}
-        if len(kinds) != 1:
+        kind = concrete[0].descriptor.logical_kind
+        if any(item.descriptor.logical_kind != kind for item in concrete[1:]):
             raise self._unresolved(nodes[0], "branches have no common concrete logical kind")
         nullable = any(item.descriptor.nullable is not False for item in resolved)
         has_literal_null = any(

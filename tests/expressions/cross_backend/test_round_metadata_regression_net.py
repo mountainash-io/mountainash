@@ -1,14 +1,15 @@
 """Regression net for the Decimal round gate's metadata resolution (item 441).
 
-The gate must never newly refuse an ordinary float or integer ``round`` on any route, and must never miss
-a Decimal operand: every Decimal-valued shape is refused on the three Arrow routes.
+Owner decision (item 441): only DIRECT Decimal operands are gated (a column, through an alias, a typed
+literal or a cast). Computed expressions are never gated and never inferred, so every float or integer
+``round`` (direct or computed, aggregates, wrappers, casts, conditionals, windows, native) behaves as on
+``develop`` on all nine routes; computed Decimals are pinned as a known limit.
 """
 from __future__ import annotations
 
 import sqlite3
 from decimal import Decimal as D
 
-import ibis
 import narwhals as nw
 import polars as pl
 import pyarrow as pa
@@ -81,22 +82,17 @@ NATIVE = {
     "ibis": lambda fr: fr["f"] * 2,
 }
 
-DECIMAL_SHAPES = {
+DIRECT_DECIMAL = {
     "d": lambda: _col("d"),
-    "d+1": lambda: _col("d") + 1,
+    "d.alias": lambda: _col("d").alias("w"),
+    "lit D": lambda: ma.lit(D("1.5")),
+}
+# Computed Decimals that keep the column precision still meet the Arrow carry defect (known limit).
+COMPUTED_DECIMAL = {
     "abs(d)": lambda: _col("d").abs(),
-    "d.sum()": lambda: _col("d").sum(),
-    "d.mean()": lambda: _col("d").mean(),
-    "d.min()": lambda: _col("d").min(),
-    "d.mean()+1": lambda: _col("d").mean() + 1,
-    "coalesce(d.sum(),d)": lambda: ma.coalesce(_col("d").sum(), _col("d")),
-    "d.mean().abs()": lambda: _col("d").mean().abs(),
-    "(d+1).sum()": lambda: (_col("d") + 1).sum(),
-    "(d.mean()+1)": lambda: (_col("d").mean() + 1).abs(),
-    "d.sum().over(g)": lambda: _col("d").sum().over("g"),
-    "when(d)": lambda: ma.when(_col("f") > 2).then(_col("d")).otherwise(_col("d")),
-    "coalesce(d,d)": lambda: ma.coalesce(_col("d"), _col("d")),
     "d.fill_null": lambda: _col("d").fill_null(ma.lit(D("1.0"))),
+    "when(d)": lambda: ma.when(_col("f") > 0).then(_col("d")).otherwise(_col("d")),
+    "coalesce(d,d)": lambda: ma.coalesce(_col("d"), _col("d")),
 }
 
 
@@ -137,79 +133,43 @@ def test_native_operand_round(backend_name):
     spec = REGISTRY[backend_name]
     frame = _frame(backend_name, False)
     expression = ma.native(NATIVE[spec.family](frame)).round(0)
-    if backend_name in ARROW_ROUTES:
-        with pytest.raises(BackendCapabilityError, match="unresolved"):
-            _select(frame, expression)
-    else:
-        assert _select(frame, expression) == pytest.approx([3.0, 5.0, 8.0])
+    assert _select(frame, expression) == pytest.approx([3.0, 5.0, 8.0])
 
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
-@pytest.mark.parametrize("shape", list(DECIMAL_SHAPES))
-def test_decimal_round_is_refused_on_arrow_routes_only(backend_name, shape):
-    expression = DECIMAL_SHAPES[shape]().round(0)
+@pytest.mark.parametrize("shape", list(DIRECT_DECIMAL))
+def test_direct_decimal_round_is_refused_on_arrow_routes_only(backend_name, shape):
+    expression = DIRECT_DECIMAL[shape]().round(0)
     frame = _frame(backend_name, True)
     if backend_name in ARROW_ROUTES:
-        with pytest.raises(BackendCapabilityError):
+        with pytest.raises(BackendCapabilityError, match="441"):
             _select(frame, expression)
     else:
         _select(frame, expression)
 
 
-MIXED_DECIMAL_FLOAT_SHAPES = {
-    "d*f.mean()": lambda: _col("d") * _col("f").mean(),
-    "d/f.mean()": lambda: _col("d") / _col("f").mean(),
-    "d+f.mean()": lambda: _col("d") + _col("f").mean(),
-    "d.std_dev()": lambda: _col("d").std_dev(),
-    "d.std_dev()+1": lambda: _col("d").std_dev() + 1,
-    "d.mean().cast(fp64)": lambda: _col("d").mean().cast("fp64"),
-    "d.sum().cast(fp64)*2": lambda: _col("d").sum().cast("fp64") * 2,
-}
-
-
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
-@pytest.mark.parametrize("shape", list(MIXED_DECIMAL_FLOAT_SHAPES))
-def test_decimal_combined_into_a_float_rounds_like_the_other_routes(backend_name, shape):
-    """The Decimal refusal belongs to the final operand's kind, not to a Decimal leaf."""
-    expression = MIXED_DECIMAL_FLOAT_SHAPES[shape]().round(1)
-    actual = _select(_frame(backend_name, True), expression)
-    reference = _select(_frame("polars", True), expression)
-    assert {round(float(v), 4) for v in actual} == {round(float(v), 4) for v in reference}
-
-
-@pytest.mark.parametrize("backend_name", sorted(ARROW_ROUTES))
-@pytest.mark.parametrize(
-    "build",
-    [
-        lambda: _col("d").mean().cast("fp64"),
-        lambda: _col("d").sum().cast("fp64"),
-        lambda: _col("d").cast("fp64"),
-    ],
-    ids=["d.mean().cast", "d.sum().cast", "d.cast"],
-)
-def test_explicit_float_cast_of_decimal_aggregates_round_works(backend_name, build):
-    assert _select(_frame(backend_name, True), build().round(0))[0] is not None
-
-
-@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy"])
-def test_polars_native_aggregate_value_kind_unchanged(backend_name):
-    frame = _frame(backend_name, False)
-    assert _select(frame, ma.native(pl.col("f")).sum().value_kind())[0] == "float"
+@pytest.mark.parametrize("shape", list(COMPUTED_DECIMAL))
+def test_computed_decimal_is_not_gated_known_arrow_carry_limit(backend_name, shape):
+    """Strict xfail on the Arrow routes: the carry limit of item 441 remains for computed Decimals."""
+    columns = {
+        "f": pa.array([1.5, 2.5]),
+        "d": pa.array([D("9.5"), D("1.0")], pa.decimal128(2, 1)),
+    }
+    frame = REGISTRY[backend_name].build_typed(pa.table(columns), "t")
+    with expect_call_failure(
+        reason="computed Decimal round is not gated: Arrow's decimal round loses the carry (item 441 known limit)",
+        errors=(AssertionError, pa.lib.ArrowInvalid),
+        when=backend_name in ARROW_ROUTES,
+    ):
+        assert _select(frame, COMPUTED_DECIMAL[shape]().round(0)) == [D("10.0"), D("1.0")]
 
 
 @pytest.mark.parametrize("backend_name", sorted(ARROW_ROUTES))
 def test_integer_power_in_coalesce_stays_an_exact_integer(backend_name):
     frame = _frame(backend_name, False)
-    expression = ma.coalesce(_col("i") ** _col("i"), _col("i")).round(0)
-    out = ma.relation(frame).select(expression.alias("r")).to_polars()
+    out = ma.relation(frame).select(ma.coalesce(_col("i") ** _col("i"), _col("i")).round(0).alias("r")).to_polars()
     assert out["r"].to_list() == [1, 4, 27]
     assert out["r"].dtype.is_integer()
-
-
-@pytest.mark.parametrize("backend_name", sorted(ARROW_ROUTES))
-def test_comparison_with_an_aggregate_is_boolean(backend_name):
-    frame = _frame(backend_name, False)
-    expression = (_col("f") > _col("f").mean()).value_kind()
-    assert _select(frame, expression) == ["boolean", "boolean", "boolean"]

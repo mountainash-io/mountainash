@@ -97,26 +97,38 @@ def test_valid_decimal_round_is_also_refused(backend_name, values, precision, sc
 
 @pytest.mark.parametrize("route", sorted(ARROW_ROUTES))
 def test_decimal256_round_is_refused(route):
+    """A direct decimal256 column (Narwhals has no dtype for it; the native Arrow schema classifies it)."""
     with pytest.raises(BackendCapabilityError, match="441"):
         _run(route, _decimal_table([D("9.5"), D("1.0")], 5, 1, wide=True), ma.col("v").round(0))
 
 
-COMPUTED_DECIMAL = {
-    "v+1": lambda: ma.col("v") + 1,
+@pytest.mark.parametrize("route", sorted(ARROW_ROUTES))
+def test_aliased_decimal_column_is_still_direct_and_refused(route):
+    with pytest.raises(BackendCapabilityError, match="441"):
+        _run(route, _decimal_table([D("9.5"), D("1.0")], 3, 1), ma.col("v").alias("w").round(0))
+
+
+COMPUTED_DECIMAL_CARRY = {
     "abs": lambda: ma.col("v").abs(),
-    "neg": lambda: -ma.col("v"),
-    "over": lambda: ma.col("v").sum().over("g"),
     "fill_null": lambda: ma.col("v").fill_null(ma.lit(D("1.0"))),
-    "literal": lambda: ma.lit(D("1.5")),
 }
 
 
-@pytest.mark.parametrize("route", sorted(ARROW_ROUTES))
-@pytest.mark.parametrize("shape", list(COMPUTED_DECIMAL))
-def test_computed_decimal_operands_are_refused(route, shape):
-    columns = {**_decimal_table([D("9.5"), D("1.0")], 3, 1), "g": pa.array(["a", "a"])}
-    with pytest.raises(BackendCapabilityError):
-        _run(route, columns, COMPUTED_DECIMAL[shape]().round(0))
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+@pytest.mark.parametrize("shape", list(COMPUTED_DECIMAL_CARRY))
+def test_computed_decimal_is_not_gated_known_arrow_carry_limit(backend_name, shape):
+    """Owner decision (item 441): only DIRECT Decimal operands are gated. A computed Decimal that keeps the
+    column's precision still meets the Arrow carry defect on the three routes (known limit, strict)."""
+    columns = _decimal_table([D("9.5"), D("1.0")], 2, 1)
+    expected = [D("10.0"), D("1.0")]
+    with expect_call_failure(
+        reason="computed Decimal round is not gated: Arrow's decimal round loses the carry (item 441 known limit)",
+        errors=(AssertionError, pa.lib.ArrowInvalid),
+        when=backend_name in ARROW_ROUTES,
+    ):
+        actual = _run(backend_name, columns, COMPUTED_DECIMAL_CARRY[shape]().round(0))
+        assert actual == expected
 
 
 FLOAT_INT_SHAPES = {
@@ -180,15 +192,11 @@ NATIVE = {
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_unresolvable_operand_is_a_typed_refusal(backend_name):
-    """A native operand has no metadata: refused on the gated routes (declared cost), unchanged elsewhere."""
+def test_native_operand_is_not_gated(backend_name):
+    """A native operand is computed (no inference, no gate): round proceeds as on every other route."""
     spec = REGISTRY[backend_name]
     frame = spec.build_typed(pa.table({"f": pa.array([1.5, 2.5])}), "t")
     expression = ma.native(NATIVE[spec.family](frame)).round(1)
-    if backend_name in ARROW_ROUTES:
-        with pytest.raises(BackendCapabilityError, match="unresolved"):
-            ma.relation(frame).select(expression.alias("r")).to_polars()
-        return
     assert ma.relation(frame).select(expression.alias("r")).to_polars()["r"].to_list() == [3.0, 5.0]
 
 
@@ -242,9 +250,3 @@ def test_gate_does_not_apply_before_pyarrow_26(route):
 def test_trusted_policy_leaves_the_gate_unselected(route):
     assert _compile_decimal_round(route, policy=CapabilityPolicy.trusted()) is not None
 
-
-@pytest.mark.parametrize("route", sorted(ARROW_ROUTES))
-def test_computed_decimal256_operand_is_refused(route):
-    """Narwhals names no dtype for decimal256; the native Arrow schema classifies it."""
-    with pytest.raises(BackendCapabilityError, match="441"):
-        _run(route, _decimal_table([D("9.5"), D("1.0")], 5, 1, wide=True), (ma.col("v") + 1).round(0))
