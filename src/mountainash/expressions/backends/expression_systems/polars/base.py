@@ -82,6 +82,8 @@ class PolarsBaseExpressionSystem(BaseExpressionSystem):
             descriptor = OperandType("float", "native", None)
         elif dtype == pl.String:
             descriptor = OperandType("text", "native", None)
+        elif name == "Decimal":
+            descriptor = OperandType("decimal", "native", None)
         else:
             descriptor = OperandType("other", "native", None)
         return ResolvedOperand(descriptor, dtype)
@@ -107,6 +109,8 @@ class PolarsBaseExpressionSystem(BaseExpressionSystem):
             descriptor = OperandType("float", "native", None)
         elif dtype == pl.String:
             descriptor = OperandType("text", "native", None)
+        elif dtype_name == "Decimal":
+            descriptor = OperandType("decimal", "native", None)
         else:
             descriptor = OperandType("other", "native", None)
         return ResolvedOperand(descriptor, dtype)

@@ -140,6 +140,10 @@ class BaseExpressionSystem(ABC):
         classified = value_kind(value)
         if classified is ValueKind.ABSENT:
             return ResolvedOperand(OperandType("null", "native", True))
+        import decimal
+
+        if isinstance(value, decimal.Decimal):
+            return ResolvedOperand(OperandType("decimal", "native", False))
         kinds: dict[ValueKind, LogicalKind] = {
             ValueKind.BOOLEAN: "boolean",
             ValueKind.INTEGER: "integer",
@@ -179,6 +183,8 @@ class BaseExpressionSystem(ABC):
             "fp32": "float", "fp64": "float", "float": "float", "number": "float",
             "Float32": "float", "Float64": "float",
             "string": "text", "str": "text", "text": "text", "String": "text",
+            "Decimal": "decimal", "decimal": "decimal", "decimal128": "decimal",
+            "decimal256": "decimal",
         }
         kind = kinds.get(name)
         storage: StorageKind = (

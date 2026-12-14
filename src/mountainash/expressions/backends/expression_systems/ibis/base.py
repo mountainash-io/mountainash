@@ -81,6 +81,8 @@ class IbisBaseExpressionSystem(BaseExpressionSystem):
             logical = "float"
         elif name == "string":
             logical = "text"
+        elif name == "decimal":
+            logical = "decimal"
         elif name == "null":
             logical = "null"
         else:
@@ -112,6 +114,8 @@ class IbisBaseExpressionSystem(BaseExpressionSystem):
             logical = "float"
         elif name == "string":
             logical = "text"
+        elif name == "decimal":
+            logical = "decimal"
         elif name == "null":
             logical = "null"
         else:

@@ -113,6 +113,8 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             logical = "float"
         elif name in {"String", "Categorical", "Enum"}:
             logical = "text"
+        elif name == "Decimal":
+            logical = "decimal"
         elif name == "Null":
             logical = "null"
         else:
@@ -564,6 +566,8 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             descriptor = OperandType("float", "native", None)
         elif dtype_name == "String":
             descriptor = OperandType("text", "native", None)
+        elif dtype_name == "Decimal":
+            descriptor = OperandType("decimal", "native", None)
         elif dtype_name == "Null":
             descriptor = OperandType("null", "native", True)
         else:
@@ -596,6 +600,8 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             logical = "float"
         elif lower.startswith(("string", "str", "large_string")):
             logical = "text"
+        elif lower.startswith("decimal"):
+            logical = "decimal"
         elif lower == "null":
             logical = "null"
         else:
