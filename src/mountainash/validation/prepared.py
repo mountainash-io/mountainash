@@ -221,10 +221,36 @@ def prepare_validation_input(
             target=visitor.execution_context.target,
         )
     else:
-        native = materialize_native(
-            result, compiler_identity, MaterializationPurpose.VALIDATION_SOURCE,
-            execution_context=visitor.execution_context, scope=scope,
-        )
+        residue_checks = visitor.terminal_residue_checks()
+        if residue_checks:
+            # A conform's typed value checks (text, float and integer range) are markers on the result: discharge them
+            # while the source is prepared, so a failing value is never validated as its in-range stand-in.
+            from dataclasses import replace
+
+            from mountainash.core.limitations import enrich_materialization
+
+            materialized: list[Any] = []
+
+            def _materialize() -> Any:
+                native_value = materialize_native(
+                    result, compiler_identity, MaterializationPurpose.VALIDATION_SOURCE,
+                    execution_context=visitor.execution_context, scope=scope,
+                )
+                materialized.append(native_value)
+                return native_value.value
+
+            frame = enrich_materialization(
+                visitor.backend, _materialize,
+                diagnostic_trace=visitor._active_diagnostic_trace(),
+                residue_checks=residue_checks,
+                execution_context=visitor.execution_context,
+            )
+            native = replace(materialized[0], value=frame)
+        else:
+            native = materialize_native(
+                result, compiler_identity, MaterializationPurpose.VALIDATION_SOURCE,
+                execution_context=visitor.execution_context, scope=scope,
+            )
     assert_prepared_identity(native, native.value)
     return PreparedValidationInput(
         relation=as_relation(native.value),

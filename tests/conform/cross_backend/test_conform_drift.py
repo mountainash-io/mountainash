@@ -28,8 +28,6 @@ from mountainash.core.dtypes import MountainashDtype, dtype_family
 from mountainash.typespec.spec import FieldDefinition, TableSchema
 from mountainash.typespec.universal_types import UniversalType
 
-from ibis.common.exceptions import OperationNotDefinedError
-from mountainash.core.types import BackendCapabilityError
 
 from fixtures.backend_registry import ALL_BACKENDS
 from fixtures.call_expectations import expect_call_failure
@@ -127,16 +125,9 @@ class TestDiscardValuePolicy:
         spec = TableSchema(fields={"n": FieldDefinition(type=UniversalType.INTEGER)})
 
         with expect_call_failure(
-            when=backend_name in (
-                "ibis-sqlite",
-                "narwhals-lazy",
-                "narwhals-pyarrow",
-                "narwhals-polars",
-                "narwhals-pandas",
-                "pandas",
-            ),
-            errors=(OperationNotDefinedError,) if backend_name == "ibis-sqlite" else (BackendCapabilityError,),
-            reason="conform() discard_value/discard_row policies raise on pandas/narwhals and ibis-sqlite; polars and ibis-duckdb apply them",
+            when=backend_name in ("pandas", "narwhals-pandas"),
+            errors=(ValueError,),
+            reason="item 445: numpy-backed pandas cannot cast a null to integer (ValueError: cannot convert float NaN)",
         ):
             result = ma.relation(df).conform(spec, contract={"data_type": "discard_value"}).to_polars()
 
@@ -165,16 +156,9 @@ class TestDiscardRowPolicy:
         )
 
         with expect_call_failure(
-            when=backend_name in (
-                "ibis-sqlite",
-                "narwhals-lazy",
-                "narwhals-pyarrow",
-                "narwhals-polars",
-                "narwhals-pandas",
-                "pandas",
-            ),
-            errors=(OperationNotDefinedError,) if backend_name == "ibis-sqlite" else (BackendCapabilityError,),
-            reason="conform() discard_value/discard_row policies raise on pandas/narwhals and ibis-sqlite; polars and ibis-duckdb apply them",
+            when=backend_name in ("pandas", "narwhals-pandas"),
+            errors=(ValueError,),
+            reason="item 445: numpy-backed pandas cannot cast a null to integer (ValueError: cannot convert float NaN)",
         ):
             result = ma.relation(df).conform(spec, contract={"data_type": "discard_row"}).to_polars()
 

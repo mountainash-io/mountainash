@@ -111,15 +111,26 @@ class TestConformNullFill:
         })
         # Existing cast capability boundaries also apply when a fill is present.
         # Coerce remains required on every cell; 373 tracks temporary owned debt.
-        with expect_call_failure(
-            when=action != "coerce" and (
-                REGISTRY[backend_name].family in {"pandas", "narwhals"}
-                or backend_name == "ibis-sqlite"
-            ),
-            errors=(OperationNotDefinedError,) if backend_name == "ibis-sqlite"
-            else (BackendCapabilityError,),
-            reason="Narwhals has no null-on-failure cast; SQLite has no TryCast compiler",
-        ):
+        # A text fill goes through the guard-first text -> integer check (443): the discard policies no longer need a
+        # null-on-failure cast, so only the numpy-backed pandas null cast (item 445) still fails there.
+        guarded_text_fill = isinstance(fill, str)
+        if guarded_text_fill:
+            expectation = dict(
+                when=action != "coerce" and backend_name in {"pandas", "narwhals-pandas"},
+                errors=(ValueError,),
+                reason="item 445: numpy-backed pandas cannot cast a null to integer (ValueError: cannot convert float NaN)",
+            )
+        else:
+            expectation = dict(
+                when=action != "coerce" and (
+                    REGISTRY[backend_name].family in {"pandas", "narwhals"}
+                    or backend_name == "ibis-sqlite"
+                ),
+                errors=(OperationNotDefinedError,) if backend_name == "ibis-sqlite"
+                else (BackendCapabilityError,),
+                reason="Narwhals has no null-on-failure cast; SQLite has no TryCast compiler",
+            )
+        with expect_call_failure(**expectation):
             result = ma.relation(frame).conform(
                 schema, contract={"data_type": action},
             ).to_polars()
@@ -434,7 +445,7 @@ def test_invalid_nonmissing_child_is_never_filled(lazy, action):
 
 def test_invalid_nonmissing_child_with_fill_still_fails_under_coerce():
     import polars as pl
-    from mountainash.conform.errors import ConformTransformError
+    from mountainash.conform.errors import ConformTransformError, InvalidTextConversionError
     from mountainash.core.dtypes import MountainashDtype as D, StructDtype
 
     field = FieldDefinition(
@@ -442,7 +453,7 @@ def test_invalid_nonmissing_child_with_fill_still_fails_under_coerce():
         backend_type=_native_target(StructDtype((("id", D.I64),)), "polars"),
         fields={"id": FieldDefinition(dtype=D.I8, null_fill=7)},
     )
-    with pytest.raises((pl.exceptions.PolarsError, ConformTransformError)):
+    with pytest.raises((pl.exceptions.PolarsError, ConformTransformError, InvalidTextConversionError)):
         ma.relation(pl.DataFrame({"record": [{"id": "bad"}]})).conform(
             TableSchema(fields={"record": field}, missing_values=[]),
         ).to_polars()

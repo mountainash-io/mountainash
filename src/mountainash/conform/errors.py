@@ -194,6 +194,30 @@ class FractionalIntegerConversionError(ConformError):
         )
 
 
+class IntegerOverflowConversionError(ConformError):
+    """A value is outside the range of its declared integer width (float, text or wider integer source)."""
+
+    def __init__(self, field_name: str, target: Any) -> None:
+        self.field_name = field_name
+        self.target = target
+        super().__init__(
+            f"field {field_name!r} is declared {target} but a value is outside that integer range; "
+            f"widen the declared width or clean the value"
+        )
+
+
+class InvalidTextConversionError(ConformError):
+    """A text value is not a valid value of its declared integer, number or date field."""
+
+    def __init__(self, field_name: str, target: Any) -> None:
+        self.field_name = field_name
+        self.target = target
+        super().__init__(
+            f"field {field_name!r} is declared {target} but a text value is not a valid {target} "
+            f"(no surrounding whitespace, no fractions, exponents or prefixes for integers)"
+        )
+
+
 class InvalidBooleanValueError(ConformError):
     """A value is not one of the field's declared true/false values.
 
