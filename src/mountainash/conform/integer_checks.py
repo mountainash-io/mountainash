@@ -38,11 +38,10 @@ _WIDTH = 20  # digits of 2**64-1; the widest declared integer
 
 
 def all_digits(expr: Any, positions: int) -> Any:
-    """True when every character at offsets 0..positions-1 is an ASCII digit (or absent). Native: SUBSTRING + IN."""
+    """True when every character at offsets 0..positions-1 is an ASCII digit. Native: SUBSTRING + IN."""
     ok = None
     for i in range(positions):
-        char = expr.str.slice(i, 1)
-        step = (char.str.length() == 0) | char.is_in(*_DIGITS)
+        step = expr.str.slice(i, 1).is_in(*_DIGITS)
         ok = step if ok is None else ok & step
     return ok
 
@@ -86,31 +85,27 @@ def text_integer_checks(expr: Any, integer_type: MountainashDtype) -> tuple[Any,
 def text_integer_numeral(expr: Any) -> Any:
     """The numeral text in the spelling every engine's integer parse accepts (valid numerals only).
 
-    A leading ``+`` is dropped (PyArrow rejects it) and ``-0...0`` becomes ``0`` (unsigned targets reject it).
+    A leading ``+`` is dropped (PyArrow rejects it) and the sign of ``-0...0`` is dropped (unsigned targets reject it).
     """
     import mountainash as ma
 
     negative = expr.str.starts_with("-")
     unsigned = ma.when(expr.str.starts_with("+") | negative).then(expr.str.slice(1)).otherwise(expr)
     negative_zero = negative & (_padded_digits(unsigned) <= ma.lit("0" * _WIDTH))
-    return ma.when(negative_zero).then(ma.lit("0")).otherwise(
-        ma.when(expr.str.starts_with("+")).then(unsigned).otherwise(expr)
-    )
+    # Branches are columns, never literals: a literal branch turns Arrow-backed pandas text into numpy-backed text.
+    return ma.when(expr.str.starts_with("+") | negative_zero).then(unsigned).otherwise(expr)
 
 
 _WHITESPACE = tuple(" \t\n\r\x0b\x0c")
 
 
 def has_whitespace(expr: Any) -> Any:
-    """True when the text contains an ASCII whitespace character (native ``contains`` chain; null stays null).
+    """True when the text starts or ends with an ASCII whitespace character (native ``slice``/``right`` + ``is_in``).
 
-    No valid number contains one, and the engines that trim (SQLite, DuckDB, pandas) must not see it. Callers use
-    ``expr.is_not_null() & has_whitespace(expr)``.
+    Only *surrounding* padding is flagged: the engines that trim (SQLite, DuckDB, pandas) must not see it, and
+    interior whitespace is left to the engine's own number parse. Callers use ``expr.is_not_null() & has_whitespace(expr)``.
     """
-    found = expr.str.contains(_WHITESPACE[0])
-    for char in _WHITESPACE[1:]:
-        found = found | expr.str.contains(char)
-    return found
+    return expr.str.slice(0, 1).is_in(*_WHITESPACE) | expr.str.right(1).is_in(*_WHITESPACE)
 
 
 _MULTIPLES_OF_FOUR = tuple(f"{n:02d}" for n in range(0, 100, 4))
@@ -128,9 +123,7 @@ def iso_date_valid(expr: Any) -> Any:
 
     shape = (expr.str.length() == 10) & (expr.str.slice(4, 1) == "-") & (expr.str.slice(7, 1) == "-")
     digits = (
-        all_digits(expr.str.slice(0, 4), 4) & (expr.str.slice(0, 4).str.length() == 4)
-        & all_digits(expr.str.slice(5, 2), 2) & (expr.str.slice(5, 2).str.length() == 2)
-        & all_digits(expr.str.slice(8, 2), 2) & (expr.str.slice(8, 2).str.length() == 2)
+        all_digits(expr.str.slice(0, 4), 4) & all_digits(expr.str.slice(5, 2), 2) & all_digits(expr.str.slice(8, 2), 2)
     )
     ok = shape & digits
     year = expr.str.slice(0, 4)

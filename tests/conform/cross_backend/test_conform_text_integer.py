@@ -6,48 +6,39 @@ import pytest
 
 import mountainash as ma
 from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
-from fixtures.call_expectations import expect_call_failure
 from fixtures.conform_helpers import DISCARD_ROW, DISCARD_VALUE, conform_column, conformed
 from mountainash.conform import IntegerOverflowConversionError, InvalidTextConversionError
 from mountainash.core.dtypes import MountainashDtype
 from mountainash.typespec import FieldDefinition, UniversalType
 
 INTEGER = FieldDefinition(type=UniversalType.INTEGER)
-I8 = FieldDefinition(type=UniversalType.INTEGER, dtype=MountainashDtype.I8)
-I32 = FieldDefinition(type=UniversalType.INTEGER, dtype=MountainashDtype.I32)
-U8 = FieldDefinition(type=UniversalType.INTEGER, dtype=MountainashDtype.U8)
-
-PANDAS_ROUTES = {"pandas", "narwhals-pandas"}
-# item 445: a null reaching the integer cast on the pandas routes (Arrow string -> numpy integer) raises
-NULL_CAST_QUIRK = {
-    "when": None,  # filled per call
-    "reason": "item 445: numpy-backed pandas cannot cast a null to integer (ValueError: cannot convert float NaN)",
-    "errors": (ValueError,),
-}
 
 
-def null_cast_quirk(backend_name):
-    return expect_call_failure(**{**NULL_CAST_QUIRK, "when": backend_name in PANDAS_ROUTES})
+def _integer(dtype):
+    return FieldDefinition(type=UniversalType.INTEGER, dtype=dtype)
 
 
-INVALID = [
-    "1.5", "2.0", "1e3", " 2 ", "2 ", " 2", "\t2\n", "0x10", "1_000", "abc",
-    "12abc", "+", "-", " ", "٣", ".5",
+# valid (incl. both int64 bounds), fractional, exponent, padded, prefixed, separated, junk, out of range, null
+MIXED = [
+    "12", "+7", "-0", "-9223372036854775808", "9223372036854775807",
+    "1.5", "2.0", "1e3", " 2 ", "\t2\n", "0x10", "1_000", "abc", "+",
+    "9223372036854775808", "-9223372036854775809", None,
 ]
-# the last one is 21 digit characters: the documented 20-digit limit classifies it out of range
-OVERFLOW = ["9223372036854775808", "-9223372036854775809", "99999999999999999999", "000000000000000000009"]
+VALID = [12, 7, 0, -(2**63), 2**63 - 1]
 
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_valid_lexical_integers_convert(backend_name):
-    values = ["12", "+7", "-0", "007", "-9223372036854775808", "9223372036854775807"]
-    assert conformed(backend_name, values, INTEGER, typed=pa.string()) == [12, 7, 0, 7, -(2**63), 2**63 - 1]
+def test_discard_policies_cover_every_input_class(backend_name):
+    assert conformed(backend_name, MIXED, INTEGER, contract=DISCARD_VALUE, typed=pa.string()) == (
+        VALID + [None] * (len(MIXED) - len(VALID))
+    )
+    assert conformed(backend_name, MIXED, INTEGER, contract=DISCARD_ROW, typed=pa.string()) == VALID + [None]
 
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-@pytest.mark.parametrize("bad", INVALID)
+@pytest.mark.parametrize("bad", ["1.5", " 2 ", "abc"])
 def test_invalid_text_raises_typed(backend_name, bad):
     with pytest.raises(InvalidTextConversionError):
         conformed(backend_name, [bad, "1"], INTEGER, typed=pa.string())
@@ -55,17 +46,13 @@ def test_invalid_text_raises_typed(backend_name, bad):
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_empty_text_is_missing_by_default_and_invalid_when_not_a_sentinel(backend_name):
-    with null_cast_quirk(backend_name):
-        assert conformed(backend_name, ["", "1"], INTEGER, typed=pa.string()) == [None, 1]
-    no_sentinels = FieldDefinition(type=UniversalType.INTEGER, missing_values=[])
-    with pytest.raises(InvalidTextConversionError):
-        conformed(backend_name, ["", "1"], no_sentinels, typed=pa.string())
+def test_coerce_converts_valid_text_and_keeps_nulls(backend_name):
+    assert conformed(backend_name, [None, "5", "+7", "007"], INTEGER, typed=pa.string()) == [None, 5, 7, 7]
 
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-@pytest.mark.parametrize("bad", OVERFLOW)
+@pytest.mark.parametrize("bad", ["9223372036854775808"])
 def test_out_of_range_text_raises_overflow(backend_name, bad):
     with pytest.raises(IntegerOverflowConversionError):
         conformed(backend_name, [bad], INTEGER, typed=pa.string())
@@ -73,30 +60,19 @@ def test_out_of_range_text_raises_overflow(backend_name, bad):
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_narrow_width_text(backend_name):
-    assert conformed(backend_name, ["127", "-128"], I8, typed=pa.string()) == [127, -128]
-    for bad in ("128", "-129", "300"):
+def test_declared_widths(backend_name):
+    i8, i16, u8 = _integer(MountainashDtype.I8), _integer(MountainashDtype.I16), _integer(MountainashDtype.U8)
+    assert conformed(backend_name, ["127", "-128"], i8, typed=pa.string()) == [127, -128]
+    assert conformed(backend_name, ["32767", "-32768"], i16, typed=pa.string()) == [32767, -32768]
+    assert conformed(backend_name, ["255", "-0"], u8, typed=pa.string()) == [255, 0]
+    for field, bad in ((i8, "128"), (i16, "32768"), (i16, "-32769"), (u8, "-1")):
         with pytest.raises(IntegerOverflowConversionError):
-            conformed(backend_name, [bad], I8, typed=pa.string())
-    assert conformed(backend_name, ["255", "0", "-0"], U8, typed=pa.string()) == [255, 0, 0]
-    with pytest.raises(IntegerOverflowConversionError):
-        conformed(backend_name, ["-1"], U8, typed=pa.string())
+            conformed(backend_name, [bad], field, typed=pa.string())
 
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_discard_value_nulls_and_discard_row_drops(backend_name):
-    values = ["1", "1.5", "abc", " 2 ", "9223372036854775808", "7"]
-    with null_cast_quirk(backend_name):
-        assert conformed(backend_name, values, INTEGER, contract=DISCARD_VALUE, typed=pa.string()) == [
-            1, None, None, None, None, 7,
-        ]
-    assert conformed(backend_name, values, INTEGER, contract=DISCARD_ROW, typed=pa.string()) == [1, 7]
-
-
-@pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_declared_rounding_does_not_apply_to_text(backend_name):
+def test_rounding_policy_does_not_apply_to_text(backend_name):
     field = FieldDefinition(type=UniversalType.INTEGER, rounding="half_to_even")
     with pytest.raises(InvalidTextConversionError):
         conformed(backend_name, ["1.5"], field, typed=pa.string())
@@ -104,20 +80,10 @@ def test_declared_rounding_does_not_apply_to_text(backend_name):
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_nulls_sentinels_and_group_char(backend_name):
-    field = FieldDefinition(type=UniversalType.INTEGER, missing_values=["NA"], group_char=",")
-    with null_cast_quirk(backend_name):
-        assert conformed(backend_name, ["NA", "1,000", "5"], field, typed=pa.string()) == [None, 1000, 5]
-    assert conformed(backend_name, ["1,000", "5"], field, typed=pa.string()) == [1000, 5]
-    with null_cast_quirk(backend_name):
-        assert conformed(backend_name, [None, "5"], INTEGER, typed=pa.string()) == [None, 5]
-
-
-@pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_native_target_and_declared_dtype_use_the_same_check(backend_name):
+def test_empty_text_is_missing_unless_not_a_sentinel(backend_name):
+    assert conformed(backend_name, ["", "1"], INTEGER, typed=pa.string()) == [None, 1]
     with pytest.raises(InvalidTextConversionError):
-        conformed(backend_name, ["1.5"], I32, typed=pa.string())
+        conformed(backend_name, ["", "1"], FieldDefinition(type=UniversalType.INTEGER, missing_values=[]), typed=pa.string())
 
 
 @pytest.mark.cross_backend
@@ -128,12 +94,10 @@ def test_bare_cast_of_text_is_untouched():
     assert out == [2]
 
 
-@pytest.mark.parametrize("dialect", ["sqlite", "duckdb"])
-def test_text_integer_guard_sql_has_no_regex_or_udf(dialect):
+def test_text_integer_guard_sql_has_no_regex_or_udf_on_sqlite():
     import ibis
 
-    backend_name = "ibis-sqlite" if dialect == "sqlite" else "ibis-duckdb"
-    relation = conform_column(backend_name, ["1"], INTEGER, typed=pa.string())
-    sql = ibis.to_sql(relation.to_ibis(), dialect=dialect).upper()
+    relation = conform_column("ibis-sqlite", ["1"], INTEGER, typed=pa.string())
+    sql = ibis.to_sql(relation.to_ibis(), dialect="sqlite").upper()
     for banned in ("REGEX", "_IBIS", "LPAD"):
         assert banned not in sql

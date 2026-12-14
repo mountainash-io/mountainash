@@ -20,6 +20,7 @@ known-divergences.md #19/#20.
 from __future__ import annotations
 
 import polars as pl
+import pyarrow as pa
 import pytest
 
 import mountainash as ma
@@ -29,8 +30,7 @@ from mountainash.typespec.spec import FieldDefinition, TableSchema
 from mountainash.typespec.universal_types import UniversalType
 
 
-from fixtures.backend_registry import ALL_BACKENDS
-from fixtures.call_expectations import expect_call_failure
+from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
 
 
 
@@ -121,19 +121,15 @@ class TestEvolvePolicy:
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestDiscardValuePolicy:
     def test_discard_value_nulls_unparseable(self, backend_name, backend_factory):
-        df = backend_factory.create({"n": ["1", "bad", "3"]}, backend_name)
+        # typed Arrow input: untyped pandas builds numpy-backed text, which meets backlog 445 on a null cast
+        df = REGISTRY[backend_name].build_typed(pa.table({"n": pa.array(["1", "bad", "3"], pa.string())}), "t")
         spec = TableSchema(fields={"n": FieldDefinition(type=UniversalType.INTEGER)})
 
-        with expect_call_failure(
-            when=backend_name in ("pandas", "narwhals-pandas"),
-            errors=(ValueError,),
-            reason="item 445: numpy-backed pandas cannot cast a null to integer (ValueError: cannot convert float NaN)",
-        ):
-            result = ma.relation(df).conform(spec, contract={"data_type": "discard_value"}).to_polars()
+        result = ma.relation(df).conform(spec, contract={"data_type": "discard_value"}).to_polars()
 
-            assert _as_float_list(result["n"].to_list()) == [1.0, None, 3.0], (
-                f"[{backend_name}] expected [1, None, 3], got {result['n'].to_list()}"
-            )
+        assert _as_float_list(result["n"].to_list()) == [1.0, None, 3.0], (
+            f"[{backend_name}] expected [1, None, 3], got {result['n'].to_list()}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -149,25 +145,22 @@ class TestDiscardRowPolicy:
         # id=1 -> "1" (parses); id=2 -> "bad" (non-null, cast fails -> DROP);
         # id=3 -> None (legitimately null -> KEPT, n stays null);
         # id=4 -> "3" (parses).
-        df = backend_factory.create({"id": [1, 2, 3, 4], "n": ["1", "bad", None, "3"]}, backend_name)
+        df = REGISTRY[backend_name].build_typed(
+            pa.table({"id": pa.array([1, 2, 3, 4], pa.int64()), "n": pa.array(["1", "bad", None, "3"], pa.string())}), "t",
+        )
         spec = TableSchema(
             fields={"n": FieldDefinition(type=UniversalType.INTEGER)},
             fields_match="open",
         )
 
-        with expect_call_failure(
-            when=backend_name in ("pandas", "narwhals-pandas"),
-            errors=(ValueError,),
-            reason="item 445: numpy-backed pandas cannot cast a null to integer (ValueError: cannot convert float NaN)",
-        ):
-            result = ma.relation(df).conform(spec, contract={"data_type": "discard_row"}).to_polars()
+        result = ma.relation(df).conform(spec, contract={"data_type": "discard_row"}).to_polars()
 
-            assert result["id"].to_list() == [1, 3, 4], (
-                f"[{backend_name}] expected id row [1, 3, 4] (id=2 dropped), got {result['id'].to_list()}"
-            )
-            assert _as_float_list(result["n"].to_list()) == [1.0, None, 3.0], (
-                f"[{backend_name}] expected n [1, None, 3], got {result['n'].to_list()}"
-            )
+        assert result["id"].to_list() == [1, 3, 4], (
+            f"[{backend_name}] expected id row [1, 3, 4] (id=2 dropped), got {result['id'].to_list()}"
+        )
+        assert _as_float_list(result["n"].to_list()) == [1.0, None, 3.0], (
+            f"[{backend_name}] expected n [1, None, 3], got {result['n'].to_list()}"
+        )
 
 
 # ---------------------------------------------------------------------------

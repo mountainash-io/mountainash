@@ -111,12 +111,12 @@ class TestConformNullFill:
         })
         # Existing cast capability boundaries also apply when a fill is present.
         # Coerce remains required on every cell; 373 tracks temporary owned debt.
-        # A text fill goes through the guard-first text -> integer check (443): the discard policies no longer need a
-        # null-on-failure cast, so only the numpy-backed pandas null cast (item 445) still fails there.
+        # A text fill goes through the guard-first text -> integer check (443): no null-on-failure cast is needed.
         guarded_text_fill = isinstance(fill, str)
         if guarded_text_fill:
+            # The row-drop predicate of a null-filled text column still casts it on untyped numpy-backed pandas.
             expectation = dict(
-                when=action != "coerce" and backend_name in {"pandas", "narwhals-pandas"},
+                when=action == "discard_row" and backend_name in {"pandas", "narwhals-pandas"},
                 errors=(ValueError,),
                 reason="item 445: numpy-backed pandas cannot cast a null to integer (ValueError: cannot convert float NaN)",
             )

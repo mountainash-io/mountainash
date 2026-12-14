@@ -890,6 +890,7 @@ def test_native_override_reconciliation_policy(backend_name, backend_factory, ac
             with pytest.raises(SchemaDriftError):
                 rel.to_polars()
             return
+        # A declared backend_type bypasses the guard: the plain engine cast still meets a null on numpy-backed pandas.
         with expect_call_failure(
             when=discarding and backend_name in {"pandas", "narwhals-pandas"},
             errors=(ValueError,),

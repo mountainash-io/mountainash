@@ -1689,7 +1689,6 @@ def _lower_field_value(
     elif (
         canonical in INTEGER_DTYPES
         and _integer_target(effective_type) is not None
-        and type_action != "evolve"
     ):
         expr = _lower_integer_to_integer(
             expr, output_name=output_name, effective_type=effective_type,
@@ -1701,7 +1700,6 @@ def _lower_field_value(
         canonical is MountainashDtype.STRING
         and lexical
         and _integer_target(effective_type) is not None
-        and type_action != "evolve"
     ):
         expr = _lower_text_to_integer(
             expr, output_name=output_name, effective_type=effective_type,
@@ -1893,7 +1891,6 @@ def _lower_field_value(
         canonical is MountainashDtype.STRING
         and lexical
         and effective_type in {MountainashDtype.FP32, MountainashDtype.FP64}
-        and type_action != "evolve"
     ):
         expr = _lower_text_to_number(
             expr, output_name=output_name, effective_type=effective_type,
@@ -1906,7 +1903,6 @@ def _lower_field_value(
         and canonical is MountainashDtype.STRING
         and lexical
         and effective_type is MountainashDtype.DATE
-        and type_action != "evolve"
     ):
         expr = _lower_text_to_date(
             expr, output_name=output_name, effective_type=effective_type,
