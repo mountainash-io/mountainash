@@ -6,6 +6,7 @@ from enum import Enum, auto
 import pytest
 
 from mountainash.core.dtypes.metadata import (
+    LOGICAL_KINDS,
     FixedResultType,
     OperandType,
     PreserveResultType,
@@ -115,3 +116,10 @@ def test_fixed_rule_rejects_unknown_type_argument() -> None:
 
 
 
+
+
+def test_decimal_is_a_valid_logical_kind():
+    assert "decimal" in LOGICAL_KINDS
+    assert OperandType("decimal", "native", False).logical_kind == "decimal"
+    with pytest.raises(ValueError):
+        OperandType("decimals", "native", False)

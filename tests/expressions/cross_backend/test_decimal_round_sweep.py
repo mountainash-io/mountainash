@@ -28,6 +28,7 @@ import narwhals.exceptions as nwx
 import mountainash as ma
 from mountainash.core.types import BackendCapabilityError
 from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
+from fixtures.call_expectations import ARROW_GATE_ACTIVE
 
 _Q = {"half_to_even": ROUND_HALF_EVEN, "half_away_from_zero": ROUND_HALF_UP, "to_zero": ROUND_DOWN}
 MODES = list(_Q)
@@ -136,6 +137,11 @@ def overflows_capacity(values, digits, s, mode):
 
 def declared(route, p, sc, s, mode, values):
     """The errors a cell may raise (or WRONG_VALUE for a wrong value) under a declared route limit; None = exact."""
+    if ARROW_GATE_ACTIVE and route in ARROW_ROUTES:
+        # Decimal round is refused at compile time on the Arrow routes (item 441), every cell and mode: the
+        # refusal precedes the mode refusal and both are BackendCapabilityError. Below pyarrow 26 the gate is
+        # not selected and the branches further down (ArrowInvalid, wrong value, the NW-MATH-11 tie) stand.
+        return (BackendCapabilityError,)
     if route in NARWHALS_ROUTES and mode != "half_to_even":
         return (BackendCapabilityError,)
     if route in ARROW_ROUTES:

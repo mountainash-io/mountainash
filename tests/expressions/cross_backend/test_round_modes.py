@@ -13,7 +13,7 @@ import mountainash as ma
 from mountainash.core.constants import DECIMAL_ROUNDING_MODES
 from mountainash.core.types import BackendCapabilityError
 from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
-from fixtures.call_expectations import expect_call_failure
+from fixtures.call_expectations import ARROW_GATE_ACTIVE, expect_call_failure
 
 _Q = {"half_to_even": ROUND_HALF_EVEN, "half_away_from_zero": ROUND_HALF_UP, "to_zero": ROUND_DOWN}
 INT64_MIN, INT64_MAX = -(2**63), 2**63 - 1
@@ -119,6 +119,9 @@ PYARROW_DECIMAL_REASON = (
     "pyarrow Decimal round keeps the input precision: a carry into a new digit overflows silently "
     "(wrong value) and negative digits beyond precision - scale raise ArrowInvalid (pre-existing, native)"
 )
+DECIMAL_REFUSAL_REASON = (
+    "Decimal round is refused on the Arrow routes (pyarrow>=26.0.0; Arrow decimal kernel loses overflow status, item 441)"
+)
 NARWHALS_POLARS = {"narwhals-polars", "narwhals-lazy"}
 NARWHALS_WIDEN_REASON = (
     "Narwhals cannot see the operand dtype: a 10**k literal beyond the integer range widens the "
@@ -136,6 +139,9 @@ def _product_overflows(data, s):
 def known_failure(route, *, mode=None, s=0, data=(), typed=True, int_max=None, dtype=None, decimal=None, ulp_neighbors=False):
     """Strict xfail for the declared, pre-existing engine limits; everything else must pass."""
     default_mode = mode in (None, "half_to_even")
+    if ARROW_GATE_ACTIVE and decimal is not None and route in PANDAS_ROUTES | {"narwhals-pyarrow"}:
+        # The declared Decimal round refusal precedes every older expectation (below pyarrow 26 they stand).
+        return expect_call_failure(reason=DECIMAL_REFUSAL_REASON, errors=(BackendCapabilityError,))
     if route in NARWHALS_ROUTES and mode in NARWHALS_REFUSED_MODES:
         return expect_call_failure(reason=NARWHALS_REASON, errors=(BackendCapabilityError,))
     if ulp_neighbors and route in PANDAS_ROUTES and default_mode and s in (1, 2):
@@ -301,7 +307,10 @@ def test_decimal_operands_honour_mode(backend_name, s, mode, scale, declared_dec
     frame_ = declared_decimal_frame({"a": data}, {"a": scale})
     expr = ma.col("a").round(s) if mode is None else ma.col("a").round(s, mode=mode)
     expected = [oracle_round(x, s, mode or "half_to_even") for x in data]
-    default_tie = route == "narwhals-pyarrow" and mode in (None, "half_to_even") and has_tie(data, s)
+    # With the gate active the Decimal refusal (known_failure) precedes the tie limit, which is retired for Decimals.
+    default_tie = (
+        not ARROW_GATE_ACTIVE and route == "narwhals-pyarrow" and mode in (None, "half_to_even") and has_tie(data, s)
+    )
     with known_failure(route, mode=mode, s=s, data=data, decimal=scale) if not default_tie else expect_call_failure(
         reason="NW-MATH-11: Narwhals-on-PyArrow Decimal ties round half away from zero (declared; "
                "equally for the default and an explicit half_to_even)",

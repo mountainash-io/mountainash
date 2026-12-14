@@ -1054,6 +1054,21 @@ def _lower_float_to_integer(
     return base.cast(effective_type, failure_behavior=failure)
 
 
+def _rescale_round(value: Any, scale: int, mode: str) -> Any:
+    """Round a Decimal operand for a conform rescale; the carry cannot overflow (widened or guarded operand).
+
+    Built on the internal ``DECIMAL_RESCALE_ROUND`` rather than the public ``round``, which is refused for a
+    direct Decimal operand on the Arrow routes (item 441); the Narwhals rounding-mode refusals still apply.
+    """
+    from mountainash.expressions.core.expression_nodes import ScalarFunctionNode
+    from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_VALUE
+
+    return value.create(ScalarFunctionNode(
+        function_key=FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_RESCALE_ROUND,
+        arguments=[value._node], options={"s": scale, "rounding": mode},
+    ))
+
+
 def _rescale_decimal(expr: Any, source: Any, target: Any, rounding: str, failure: Any) -> Any:
     """Native decimal rescale ``source -> target`` by ``rounding``, exact up to precision 38.
 
@@ -1078,7 +1093,7 @@ def _rescale_decimal(expr: Any, source: Any, target: Any, rounding: str, failure
     if target.scale >= source.scale:
         return cast(expr, target)
     if source.precision < 38:
-        return cast(cast(expr, DecimalDtype(source.precision + 1, source.scale)).round(target.scale, mode=rounding), target)
+        return cast(_rescale_round(cast(expr, DecimalDtype(source.precision + 1, source.scale)), target.scale, rounding), target)
     digits = 38 - source.scale  # integer digits of the source's range
     scale = target.scale
     capacity = target.precision - scale  # integer digits of the target's range
@@ -1087,7 +1102,7 @@ def _rescale_decimal(expr: Any, source: Any, target: Any, rounding: str, failure
     # natively. An out-of-range literal is never cast into the target type.
     carries = rounding != "to_zero"
     if digits + (1 if carries else 0) > capacity:
-        return cast(expr.round(scale, mode=rounding), target)
+        return cast(_rescale_round(expr, scale, rounding), target)
     if digits == 0 and scale == 0:
         # |x| < 1 and a whole-number target: the result is 0 or +-1 by comparison alone (PyArrow cannot round a
         # (38, 38) decimal to 0 digits). The tie at 0.5 stays 0 under half_to_even, where 0 is the even neighbour.
@@ -1118,7 +1133,7 @@ def _rescale_decimal(expr: Any, source: Any, target: Any, rounding: str, failure
     upper = expr.ge(literal(threshold, source_type))
     lower = expr.le(literal(f"-{threshold}", source_type))
     guarded = ma.when(upper | lower).then(literal("0", source_type)).otherwise(expr)
-    ordinary = cast(guarded.round(scale, mode=rounding), target)
+    ordinary = cast(_rescale_round(guarded, scale, rounding), target)
     near_maximum = ma.when(upper).then(literal(carried, target)).otherwise(
         ma.when(lower).then(literal(f"-{carried}", target)).otherwise(ordinary)
     )

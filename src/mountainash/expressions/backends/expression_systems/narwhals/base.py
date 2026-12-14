@@ -104,6 +104,8 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
         name = type(dtype).__name__
         if name == "Object":
             return ResolvedOperand(OperandType("unknown", "polars_object", None), dtype)
+        if name == "Unknown" and self._is_arrow_decimal(native, field):
+            return ResolvedOperand(OperandType("decimal", "native", None), dtype)
         logical: LogicalKind
         if name == "Boolean":
             logical = "boolean"
@@ -113,6 +115,8 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             logical = "float"
         elif name in {"String", "Categorical", "Enum"}:
             logical = "text"
+        elif name == "Decimal":
+            logical = "decimal"
         elif name == "Null":
             logical = "null"
         else:
@@ -564,11 +568,21 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             descriptor = OperandType("float", "native", None)
         elif dtype_name == "String":
             descriptor = OperandType("text", "native", None)
+        elif dtype_name == "Decimal":
+            descriptor = OperandType("decimal", "native", None)
         elif dtype_name == "Null":
             descriptor = OperandType("null", "native", True)
         else:
             descriptor = OperandType("other", "native", None)
         return ResolvedOperand(descriptor, dtype)
+
+    @staticmethod
+    def _is_arrow_decimal(native: Any, field: str) -> bool:
+        """True for a native PyArrow table column of any Arrow decimal type (Narwhals has no dtype for decimal256)."""
+        if not type(native).__module__.startswith("pyarrow"):
+            return False
+        schema = getattr(native, "schema", None)
+        return schema is not None and field in schema.names and str(schema.field(field).type).startswith("decimal")
 
     @staticmethod
     def _pandas_descriptor(dtype: Any) -> Any:
@@ -596,6 +610,8 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             logical = "float"
         elif lower.startswith(("string", "str", "large_string")):
             logical = "text"
+        elif lower.startswith("decimal"):
+            logical = "decimal"
         elif lower == "null":
             logical = "null"
         else:

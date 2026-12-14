@@ -20,6 +20,7 @@ from mountainash.core.capabilities.schema import (
     PolicyConsumer,
 )
 from mountainash.core.constants import CONST_BACKEND
+from mountainash.expressions.backends.capabilities.narwhals._round_refusal import round_mode_refusal
 from mountainash.expressions.core.expression_system.function_keys.enums import (
     FKEY_MOUNTAINASH_SCALAR_VALUE,
 )
@@ -32,9 +33,14 @@ _APPLICABILITY = Applicability((Region((
 )),))
 _MESSAGE = "Mountainash has no Narwhals DuckDB Decimal conversion implementation; rounding and non-strict cast limitations are tracked by narwhals#3698 and #3702."
 
+_RESCALE_INFORMATION, _RESCALE_POLICY = round_mode_refusal(
+    _SCOPE, FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_RESCALE_ROUND
+)
+
 SEGMENT = CapabilitySegment(
     domain=Domain.VALUE,
     information=(
+        _RESCALE_INFORMATION,
         CapabilityInformation(
             key=_KEY,
             layer=InformationLayer.PUBLIC,
@@ -45,6 +51,7 @@ SEGMENT = CapabilitySegment(
         ),
     ),
     policies=(
+        _RESCALE_POLICY,
         CapabilityPolicyRule(
             key=_KEY,
             level=CapabilityLevel.UNSUPPORTED,

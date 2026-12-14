@@ -433,7 +433,7 @@ def test_complete_metadata_gate_distinguishes_operand_type_and_option(isolated):
         ("__operand_types__.x.native_dtype", "float"),
         ("__operand_types__.overflow.logical_kind", "float"),
         ("__operand_types__.missing.logical_kind", "float"),
-        ("__operand_types__.x.logical_kind", "decimal"),
+        ("__operand_types__.x.logical_kind", "binary"),
         ("__operand_types__.x.storage_kind", "arbitrary"),
         ("__operand_types__.x.nullable", 1),
     ],
