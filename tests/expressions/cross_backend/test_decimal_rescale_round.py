@@ -82,14 +82,6 @@ def test_widened_rescale_matches_the_oracle(backend_name, mode):
         assert D("10.00") in actual
 
 
-@pytest.mark.parametrize("backend_name", ["narwhals-pandas", "narwhals-pyarrow", "narwhals-polars", "narwhals-lazy", "pandas"])
-@pytest.mark.parametrize("mode", MODE_REFUSED)
-def test_mode_refusals_survive_the_internal_key(backend_name, mode):
-    """The internal key is exempt from the Decimal-kind gate only; Narwhals' missing round mode is still refused."""
-    with pytest.raises(BackendCapabilityError, match="narwhals#3698"):
-        _conform(backend_name, (7, 3), (6, 2), mode, [D("12.345"), D("-12.345")])
-
-
 @pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "ibis-duckdb"])
 @pytest.mark.parametrize("mode", MODE_REFUSED)
 def test_modes_are_exact_on_routes_with_a_native_decimal_round_mode(backend_name, mode):

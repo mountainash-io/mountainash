@@ -125,6 +125,11 @@ class BaseExpressionSystem(ABC):
             backend=self.BACKEND_NAME,
             function_key=None,
         )
+    @property
+    def declares_aggregate_results(self) -> bool:
+        """True when aggregate results are declared from operand kinds (empty evaluation is not faithful)."""
+        return False
+
     def aggregate_result_type(self, function_key: Any, argument: Any) -> Any:
         """Declare an aggregate's result kind from its argument kind, or ``None`` to infer it natively."""
         return None

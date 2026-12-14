@@ -529,7 +529,13 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             return self._pandas_object_expression(expression)
         return expression
 
-    def infer_expression_operand_type(self, input_data: Any, expression: Any) -> Any:
+    @property
+    def declares_aggregate_results(self) -> bool:
+        return self.dialect in {"narwhals-pandas", "narwhals-pyarrow"}
+
+    def infer_expression_operand_type(
+        self, input_data: Any, expression: Any, has_aggregate: bool = False,
+    ) -> Any:
         """Infer a computed result from a native schema; no data row is read.
 
         Narwhals-Polars resolves the lazy schema. Pandas and PyArrow natives
@@ -553,7 +559,7 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             else input_data.to_native()
         )
         if is_pandas_dataframe(native) or type(native).__module__.startswith("pyarrow"):
-            return self._zero_row_operand_type(input_data, expression)
+            return self._zero_row_operand_type(input_data, expression, has_aggregate)
         if not (is_polars_dataframe(native) or is_polars_lazyframe(native)):
             raise BackendCapabilityError(
                 "operand metadata is unresolved for computed Narwhals-Pandas expression",
@@ -627,7 +633,37 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
         schema = getattr(native, "schema", None)
         return schema is not None and field in schema.names and str(schema.field(field).type).startswith("decimal")
 
-    def _zero_row_operand_type(self, input_data: Any, expression: Any) -> Any:
+    @staticmethod
+    def _typed_probe_frame(native: Any) -> Any:
+        """A one-row frame with the schema of ``native`` and no user data: zeros for numeric and Boolean
+        columns, typed nulls elsewhere.
+
+        Over zero rows an aggregate is not faithful (Arrow-backed pandas reduces to an object scalar,
+        PyArrow to a null-typed scalar); one synthetic numeric row gives the aggregate's real dtype. Only
+        used where every operand beneath the aggregate has already resolved to a numeric kind.
+        """
+        if hasattr(native, "dtypes"):
+            import pandas as pd
+
+            columns = {}
+            for name, dtype in native.dtypes.items():
+                numeric = getattr(dtype, "kind", None) in {"i", "u", "f", "b"}
+                columns[name] = pd.Series([0] if numeric else [None], dtype=dtype)
+            return pd.DataFrame(columns)
+        import pyarrow as pa
+
+        columns = {}
+        for field in native.schema:
+            kind = field.type
+            if pa.types.is_boolean(kind):
+                columns[field.name] = pa.array([False], kind)
+            elif pa.types.is_integer(kind) or pa.types.is_floating(kind):
+                columns[field.name] = pa.array([0], kind)
+            else:
+                columns[field.name] = pa.nulls(1, kind)
+        return pa.table(columns)
+
+    def _zero_row_operand_type(self, input_data: Any, expression: Any, has_aggregate: bool = False) -> Any:
         """Resolve a computed Pandas or PyArrow operand from the schema of a zero-row evaluation."""
         from mountainash.core.dtypes.metadata import OperandType
         from mountainash.core.types import BackendCapabilityError
@@ -647,7 +683,10 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
                 if isinstance(input_data, (nw.DataFrame, nw.LazyFrame))
                 else nw.from_native(input_data, eager_only=True)
             )
-            result = frame.head(0).select(expression.alias(name))
+            head = frame.head(0)
+            if has_aggregate:
+                head = nw.from_native(self._typed_probe_frame(head.to_native()), eager_only=True)
+            result = head.select(expression.alias(name))
             dtype = result.schema[name]
             native_result = result.to_native()
         except Exception as error:
@@ -665,7 +704,12 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             raise unresolved("the zero-row evaluation has no dtype")
         if hasattr(native_result, "dtypes"):
             native_dtype = native_result.dtypes[name]
-            return ResolvedOperand(self._pandas_descriptor(native_dtype), native_dtype)
+            descriptor = self._pandas_descriptor(native_dtype)
+            if has_aggregate and descriptor.logical_kind == "unknown":
+                # An aggregate (or window) over an Arrow column reduces to an object scalar over zero rows:
+                # its real dtype is not visible, so it is never classified.
+                raise unresolved("the aggregate's zero-row result has no faithful dtype")
+            return ResolvedOperand(descriptor, native_dtype)
         if dtype_name == "Boolean":
             descriptor = OperandType("boolean", "native", None)
         elif dtype_name.startswith(("Int", "UInt")):
