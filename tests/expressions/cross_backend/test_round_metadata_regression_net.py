@@ -63,6 +63,10 @@ NUMERIC_SHAPES = {
     "coalesce(f.mean(),f)": lambda: ma.coalesce(_col("f").mean(), _col("f")),
     "i.std_dev()*2": lambda: _col("i").std_dev() * 2,
     "i.sum().abs()": lambda: _col("i").sum().abs(),
+    "f.sum().cast(str).len": lambda: _col("f").sum().cast("string").str.len_chars(),
+    "i**i": lambda: _col("i") ** _col("i"),
+    "coalesce(i**i,i)": lambda: ma.coalesce(_col("i") ** _col("i"), _col("i")),
+    "f.mean()>1 -> cast": lambda: (_col("f") > _col("f").mean()).cast("i64"),
     "f.abs().sum()": lambda: _col("f").abs().sum(),
     "when(f.mean())": lambda: ma.when(_col("f") > 2).then(_col("f").mean()).otherwise(0),
 }
@@ -85,9 +89,9 @@ DECIMAL_SHAPES = {
     "d.mean()": lambda: _col("d").mean(),
     "d.min()": lambda: _col("d").min(),
     "d.mean()+1": lambda: _col("d").mean() + 1,
-    "d.std_dev()+1": lambda: _col("d").std_dev() + 1,
     "coalesce(d.sum(),d)": lambda: ma.coalesce(_col("d").sum(), _col("d")),
-    "(d+f.mean())": lambda: _col("d") + _col("f").mean(),
+    "d.mean().abs()": lambda: _col("d").mean().abs(),
+    "(d+1).sum()": lambda: (_col("d") + 1).sum(),
     "(d.mean()+1)": lambda: (_col("d").mean() + 1).abs(),
     "d.sum().over(g)": lambda: _col("d").sum().over("g"),
     "when(d)": lambda: ma.when(_col("f") > 2).then(_col("d")).otherwise(_col("d")),
@@ -153,6 +157,28 @@ def test_decimal_round_is_refused_on_arrow_routes_only(backend_name, shape):
         _select(frame, expression)
 
 
+MIXED_DECIMAL_FLOAT_SHAPES = {
+    "d*f.mean()": lambda: _col("d") * _col("f").mean(),
+    "d/f.mean()": lambda: _col("d") / _col("f").mean(),
+    "d+f.mean()": lambda: _col("d") + _col("f").mean(),
+    "d.std_dev()": lambda: _col("d").std_dev(),
+    "d.std_dev()+1": lambda: _col("d").std_dev() + 1,
+    "d.mean().cast(fp64)": lambda: _col("d").mean().cast("fp64"),
+    "d.sum().cast(fp64)*2": lambda: _col("d").sum().cast("fp64") * 2,
+}
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+@pytest.mark.parametrize("shape", list(MIXED_DECIMAL_FLOAT_SHAPES))
+def test_decimal_combined_into_a_float_rounds_like_the_other_routes(backend_name, shape):
+    """The Decimal refusal belongs to the final operand's kind, not to a Decimal leaf."""
+    expression = MIXED_DECIMAL_FLOAT_SHAPES[shape]().round(1)
+    actual = _select(_frame(backend_name, True), expression)
+    reference = _select(_frame("polars", True), expression)
+    assert {round(float(v), 4) for v in actual} == {round(float(v), 4) for v in reference}
+
+
 @pytest.mark.parametrize("backend_name", sorted(ARROW_ROUTES))
 @pytest.mark.parametrize(
     "build",
@@ -171,3 +197,19 @@ def test_explicit_float_cast_of_decimal_aggregates_round_works(backend_name, bui
 def test_polars_native_aggregate_value_kind_unchanged(backend_name):
     frame = _frame(backend_name, False)
     assert _select(frame, ma.native(pl.col("f")).sum().value_kind())[0] == "float"
+
+
+@pytest.mark.parametrize("backend_name", sorted(ARROW_ROUTES))
+def test_integer_power_in_coalesce_stays_an_exact_integer(backend_name):
+    frame = _frame(backend_name, False)
+    expression = ma.coalesce(_col("i") ** _col("i"), _col("i")).round(0)
+    out = ma.relation(frame).select(expression.alias("r")).to_polars()
+    assert out["r"].to_list() == [1, 4, 27]
+    assert out["r"].dtype.is_integer()
+
+
+@pytest.mark.parametrize("backend_name", sorted(ARROW_ROUTES))
+def test_comparison_with_an_aggregate_is_boolean(backend_name):
+    frame = _frame(backend_name, False)
+    expression = (_col("f") > _col("f").mean()).value_kind()
+    assert _select(frame, expression) == ["boolean", "boolean", "boolean"]

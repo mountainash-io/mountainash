@@ -158,11 +158,6 @@ class TypeContext:
             return self._infer_native(node, input_data)
         raise self._unresolved(node, f"no metadata-only resolver for {type(node).__name__}")
 
-    _INTEGER_PRESERVING = frozenset({
-        "ADD", "SUBTRACT", "MULTIPLY", "NEGATE", "ABS", "SIGN", "MODULO", "FLOOR", "CEIL", "ROUND",
-        "GREATEST", "LEAST",
-    })
-
     def _infer_native(self, node: Any, input_data: Any) -> ResolvedOperand:
         """Infer a computed node natively (a zero-row schema where the backend trusts it).
 
@@ -176,26 +171,26 @@ class TypeContext:
     def _structural_result(self, node: Any) -> ResolvedOperand:
         """Propagate operand metadata through an enclosing expression of an aggregate; no row is evaluated.
 
-        Every operand resolves by declaration (leaves), by the declared aggregate result kind, or by this
-        rule recursively. A decimal (or any non-numeric) operand makes the node unresolved, so a Decimal
-        is never classified as non-Decimal. All-numeric operands give a float when any operand is a float
-        or the function is not integer-preserving (division, mean, sqrt, ...), else an integer.
+        Operands resolve by declaration (leaves, casts), by the declared aggregate result kind, or by this
+        rule recursively; the function's result kind then follows per function (``structural_kinds``).
+        The Decimal refusal belongs to the final operand's kind, not to leaves: ``d * f.mean()`` is a
+        float. A function without a rule is unresolved, never given a guessed kind.
         """
         from mountainash.expressions.core.expression_nodes import OverNode, ScalarFunctionNode
+        from mountainash.expressions.core.unified_visitor.structural_kinds import function_kind
 
         if isinstance(node, OverNode):
             return self.resolve_native(node.expression)
         if not isinstance(node, ScalarFunctionNode):
             raise self._unresolved(node, f"no structural result rule for {type(node).__name__}")
         operands = [self.resolve_native(argument) for argument in node.arguments]
-        kinds = {item.descriptor.logical_kind for item in operands} - {"null"}
-        if not kinds <= {"float", "integer", "boolean"}:
+        kinds = [item.descriptor.logical_kind for item in operands if item.descriptor.logical_kind != "null"]
+        kind = function_kind(node.function_key, kinds)
+        if kind is None:
             raise self._unresolved(
-                node, f"an operand beneath an aggregate resolves to {sorted(kinds)!r}, not a numeric kind"
+                node, f"no structural result rule for {node.function_key.name.lower()} of {sorted(set(kinds))!r}"
             )
-        name = getattr(node.function_key, "name", "")
-        integer = "float" not in kinds and name in self._INTEGER_PRESERVING
-        return self.backend.numeric_result_type("integer" if integer else "float", operands)
+        return self.backend.result_of_kind(kind, operands)
 
     @staticmethod
     def _contains_aggregate(node: Any) -> bool:
@@ -304,10 +299,17 @@ class TypeContext:
             isinstance(node.function_key, FKEY_SUBSTRAIT_SCALAR_AGGREGATE)
             and self.backend.declares_aggregate_results
         ):
-            argument_type = self.resolve_native(node.arguments[0]) if node.arguments else None
-            declared = self.backend.aggregate_result_type(node.function_key, argument_type)
-            if declared is not None:
-                return declared
+            from mountainash.expressions.core.unified_visitor.structural_kinds import aggregate_kind
+
+            argument_kind = (
+                self.resolve_native(node.arguments[0]).descriptor.logical_kind if node.arguments else None
+            )
+            kind = aggregate_kind(node.function_key.name, argument_kind)
+            if kind is None:
+                raise self._unresolved(
+                    node, f"no declared result kind for {node.function_key.name.lower()} of {argument_kind!r}"
+                )
+            return self.backend.result_of_kind(kind, [])
         if self._native_expression is not None:
             return self._infer_native(node, input_data)
         raise self._unresolved(node, f"{node.function_key} has no metadata-only result rule")

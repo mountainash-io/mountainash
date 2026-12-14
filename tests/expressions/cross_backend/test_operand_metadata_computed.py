@@ -47,6 +47,7 @@ SHAPES = {
 }
 DECIMAL_SHAPES = [name for name in SHAPES if name.startswith(("d", "-d", "abs(d)", "when(d)"))]
 PLAIN_SHAPES = [name for name in SHAPES if name not in DECIMAL_SHAPES]
+DECIMAL_AGGREGATES = {"d.sum()", "d.mean()", "d.min()"}
 UNFAITHFUL = {
     "pandas": ["d.mean()"],
     "narwhals-pandas": ["d.mean()", "d.sum()", "d.min()"],
@@ -129,7 +130,13 @@ def test_zero_row_kind_matches_real_kind(route, shape):
     expression = SHAPES[shape]()
     resolved = _resolved(frame, expression)
     if resolved is not None:
-        assert resolved == _real_kind(frame, expression)
+        real = _real_kind(frame, expression)
+        if shape in DECIMAL_AGGREGATES and real == "unknown":
+            # Over Arrow decimals pandas reduces to an object scalar holding a Decimal: the declared
+            # aggregate kind is the faithful one, the dtype alone shows nothing.
+            assert resolved == "decimal"
+            return
+        assert resolved == real
 
 
 @pytest.mark.parametrize("route", ROUTES)

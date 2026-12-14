@@ -130,16 +130,12 @@ class BaseExpressionSystem(ABC):
         """True when aggregate results are declared from operand kinds (empty evaluation is not faithful)."""
         return False
 
-    def numeric_result_type(self, kind: str, operands: list[Any]) -> Any:
-        """The resolved result of a numeric computation over resolved numeric operands."""
+    def result_of_kind(self, kind: str, operands: list[Any]) -> Any:
+        """The resolved result of a computation whose result kind was derived structurally."""
         from mountainash.core.dtypes.metadata import OperandType
         from mountainash.expressions.core.unified_visitor.type_context import ResolvedOperand
 
         return ResolvedOperand(OperandType(kind, "native", None))
-
-    def aggregate_result_type(self, function_key: Any, argument: Any) -> Any:
-        """Declare an aggregate's result kind from its argument kind, or ``None`` to infer it natively."""
-        return None
 
     def literal_operand_type(self, value: Any, dtype: Any = None) -> Any:
         """Resolve only literals whose representation is explicit or safely known."""

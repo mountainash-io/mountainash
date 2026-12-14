@@ -586,47 +586,16 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             descriptor = OperandType("other", "native", None)
         return ResolvedOperand(descriptor, dtype)
 
-    _COUNTING_AGGREGATES = frozenset({"COUNT", "COUNT_RECORDS"})
-    _KIND_PRESERVING_AGGREGATES = frozenset(
-        {"SUM", "SUM0", "MIN", "MAX", "MODE", "ANY_VALUE", "PRODUCT"}
-    )
-
-    def aggregate_result_type(self, function_key: Any, argument: Any) -> Any:
-        """Declare an aggregate of a float or integer operand on a zero-row dialect.
-
-        An aggregate evaluated over zero rows is not faithful on Pandas (Arrow-backed
-        columns reduce to an object scalar over no rows, numeric ones to float64) and
-        PyArrow (Decimal precision changes). The result kind of a numeric aggregate is
-        declared instead; an aggregate of any other kind is unresolved, never
-        misclassified. Narwhals-Polars and the other dialects infer natively.
-        """
-        from mountainash.core.types import BackendCapabilityError
-
-        if self.dialect not in {"narwhals-pandas", "narwhals-pyarrow"}:
-            return None
-        name = function_key.name
-        if name in self._COUNTING_AGGREGATES:
-            return self.numeric_result_type("integer", [])
-        kind = None if argument is None else argument.descriptor.logical_kind
-        if kind == "float":
-            return self.numeric_result_type("float", [])
-        if kind == "integer":
-            result = "integer" if name in self._KIND_PRESERVING_AGGREGATES else "float"
-            return self.numeric_result_type(result, [])
-        raise BackendCapabilityError(
-            f"operand metadata is unresolved for the {name.lower()} aggregate of a "
-            f"{kind or 'missing'} operand on {self.dialect}: its kind is not declared",
-            backend=self.BACKEND_NAME,
-            function_key=function_key,
-        )
-
-    def numeric_result_type(self, kind: str, operands: list[Any]) -> Any:
-        """A numeric result with a native dtype for Pandas (so float widening metadata works)."""
+    def result_of_kind(self, kind: str, operands: list[Any]) -> Any:
+        """A structurally derived result; Pandas carries a native dtype (so float widening metadata works)."""
         from mountainash.core.dtypes.metadata import OperandType
         from mountainash.expressions.core.unified_visitor.type_context import ResolvedOperand
 
         if self.dialect != "narwhals-pandas":
             return ResolvedOperand(OperandType(kind, "native", None))
+        if kind not in {"float", "integer"}:
+            storage = "pandas_arrow" if kind == "decimal" else "native"
+            return ResolvedOperand(OperandType(kind, storage, None))
         import numpy
         import pandas
         import pyarrow
