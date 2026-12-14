@@ -5,6 +5,7 @@ a Decimal operand: every Decimal-valued shape is refused on the three Arrow rout
 """
 from __future__ import annotations
 
+import sqlite3
 from decimal import Decimal as D
 
 import ibis
@@ -16,6 +17,7 @@ import pytest
 import mountainash as ma
 from mountainash.core.types import BackendCapabilityError
 from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
+from fixtures.call_expectations import expect_call_failure
 
 ARROW_ROUTES = {"pandas", "narwhals-pandas", "narwhals-pyarrow"}
 F = [1.26, 2.74, 3.9]
@@ -55,9 +57,17 @@ NUMERIC_SHAPES = {
     "coalesce(f,0)": lambda: ma.coalesce(_col("f"), 0),
     "coalesce(i,f)": lambda: ma.coalesce(_col("i"), _col("f")),
     "fill_null(f)": lambda: _col("f").fill_null(0),
+    "f.std_dev().abs()": lambda: _col("f").std_dev().abs(),
+    "f.variance().sqrt()": lambda: _col("f").variance().sqrt(),
+    "f.std_dev()+1": lambda: _col("f").std_dev() + 1,
+    "coalesce(f.mean(),f)": lambda: ma.coalesce(_col("f").mean(), _col("f")),
+    "i.std_dev()*2": lambda: _col("i").std_dev() * 2,
+    "i.sum().abs()": lambda: _col("i").sum().abs(),
     "f.abs().sum()": lambda: _col("f").abs().sum(),
     "when(f.mean())": lambda: ma.when(_col("f") > 2).then(_col("f").mean()).otherwise(0),
 }
+
+SQLITE_NO_WINDOW = {"f.std_dev().abs()", "f.variance().sqrt()", "f.std_dev()+1", "i.std_dev()*2"}
 
 NATIVE = {
     "polars-eager": lambda fr: pl.col("f") * 2,
@@ -75,6 +85,9 @@ DECIMAL_SHAPES = {
     "d.mean()": lambda: _col("d").mean(),
     "d.min()": lambda: _col("d").min(),
     "d.mean()+1": lambda: _col("d").mean() + 1,
+    "d.std_dev()+1": lambda: _col("d").std_dev() + 1,
+    "coalesce(d.sum(),d)": lambda: ma.coalesce(_col("d").sum(), _col("d")),
+    "(d+f.mean())": lambda: _col("d") + _col("f").mean(),
     "(d.mean()+1)": lambda: (_col("d").mean() + 1).abs(),
     "d.sum().over(g)": lambda: _col("d").sum().over("g"),
     "when(d)": lambda: ma.when(_col("f") > 2).then(_col("d")).otherwise(_col("d")),
@@ -99,10 +112,19 @@ def _select(frame, expression):
 @pytest.mark.parametrize("shape", list(NUMERIC_SHAPES))
 def test_float_and_int_round_works_unchanged(backend_name, shape):
     build = NUMERIC_SHAPES[shape]
-    reference = _select(_frame("polars", False), build().round(0))
-    actual = _select(_frame(backend_name, False), build().round(0))
-    # Ibis windows do not preserve row order: compare the multiset of values.
-    assert sorted(actual[: len(reference)]) == pytest.approx(sorted(reference))
+    reference = _select(_frame("polars", False), build().round(1))
+    with expect_call_failure(
+        reason="SQLite cannot evaluate this function as a window (engine limit, not the round gate)",
+        errors=(sqlite3.OperationalError,),
+        when=backend_name == "ibis-sqlite" and shape in SQLITE_NO_WINDOW,
+    ):
+        actual = _select(_frame(backend_name, False), build().round(1))
+        if len(actual) == len(reference):
+            # Ibis windows do not preserve row order: compare the multiset of values.
+            assert sorted(actual) == pytest.approx(sorted(reference))
+        else:
+            # A bare aggregate beside a column is one row on pandas and broadcast elsewhere.
+            assert {round(v, 6) for v in actual} == {round(v, 6) for v in reference}
 
 
 @pytest.mark.cross_backend

@@ -158,40 +158,48 @@ class TypeContext:
             return self._infer_native(node, input_data)
         raise self._unresolved(node, f"no metadata-only resolver for {type(node).__name__}")
 
-    def _infer_native(self, node: Any, input_data: Any) -> ResolvedOperand:
-        """Infer a computed node natively; a backend that declares aggregate results also learns whether the
-        node has an aggregate or window beneath it (its empty evaluation is not faithful there)."""
-        expression = self._native_expression(node)
-        if self.backend.declares_aggregate_results:
-            has_aggregate = self._contains_aggregate(node)
-            if has_aggregate:
-                self._require_numeric_operands(node)
-            return self.backend.infer_expression_operand_type(
-                input_data, expression, has_aggregate=has_aggregate
-            )
-        return self.backend.infer_expression_operand_type(input_data, expression)
+    _INTEGER_PRESERVING = frozenset({
+        "ADD", "SUBTRACT", "MULTIPLY", "NEGATE", "ABS", "SIGN", "MODULO", "FLOOR", "CEIL", "ROUND",
+        "GREATEST", "LEAST",
+    })
 
-    def _require_numeric_operands(self, node: Any) -> None:
-        """Propagate aggregate metadata through the enclosing expression: its operands (aggregates resolve
-        by their declared result kind) must be numeric, else the node is unresolved, never misclassified."""
+    def _infer_native(self, node: Any, input_data: Any) -> ResolvedOperand:
+        """Infer a computed node natively (a zero-row schema where the backend trusts it).
+
+        A backend that declares aggregate results does not evaluate an expression with an aggregate or
+        window beneath it, even over zero rows: its kind follows from its operands' kinds.
+        """
+        if self.backend.declares_aggregate_results and self._contains_aggregate(node):
+            return self._structural_result(node)
+        return self.backend.infer_expression_operand_type(input_data, self._native_expression(node))
+
+    def _structural_result(self, node: Any) -> ResolvedOperand:
+        """Propagate operand metadata through an enclosing expression of an aggregate; no row is evaluated.
+
+        Every operand resolves by declaration (leaves), by the declared aggregate result kind, or by this
+        rule recursively. A decimal (or any non-numeric) operand makes the node unresolved, so a Decimal
+        is never classified as non-Decimal. All-numeric operands give a float when any operand is a float
+        or the function is not integer-preserving (division, mean, sqrt, ...), else an integer.
+        """
         from mountainash.expressions.core.expression_nodes import OverNode, ScalarFunctionNode
 
-        if isinstance(node, ScalarFunctionNode):
-            operands = list(node.arguments)
-        elif isinstance(node, OverNode):
-            operands = [node.expression]
-        else:
-            return
-        for operand in operands:
-            kind = self.resolve_native(operand).descriptor.logical_kind
-            if kind not in {"float", "integer", "boolean"}:
-                raise self._unresolved(
-                    node, f"an operand beneath an aggregate resolves to {kind!r}, not a numeric kind"
-                )
+        if isinstance(node, OverNode):
+            return self.resolve_native(node.expression)
+        if not isinstance(node, ScalarFunctionNode):
+            raise self._unresolved(node, f"no structural result rule for {type(node).__name__}")
+        operands = [self.resolve_native(argument) for argument in node.arguments]
+        kinds = {item.descriptor.logical_kind for item in operands} - {"null"}
+        if not kinds <= {"float", "integer", "boolean"}:
+            raise self._unresolved(
+                node, f"an operand beneath an aggregate resolves to {sorted(kinds)!r}, not a numeric kind"
+            )
+        name = getattr(node.function_key, "name", "")
+        integer = "float" not in kinds and name in self._INTEGER_PRESERVING
+        return self.backend.numeric_result_type("integer" if integer else "float", operands)
 
     @staticmethod
     def _contains_aggregate(node: Any) -> bool:
-        from mountainash.expressions.core.expression_nodes import OverNode, WindowFunctionNode
+        from mountainash.expressions.core.expression_nodes import OverNode
         from mountainash.expressions.core.expression_system.function_keys.enums import (
             FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
         )
@@ -200,7 +208,7 @@ class TypeContext:
         stack = [node]
         while stack:
             current = stack.pop()
-            if isinstance(current, (OverNode, WindowFunctionNode)) or isinstance(
+            if isinstance(current, OverNode) or isinstance(
                 getattr(current, "function_key", None), FKEY_SUBSTRAIT_SCALAR_AGGREGATE
             ):
                 return True
