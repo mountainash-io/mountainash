@@ -387,7 +387,6 @@ class TypeContext:
             concrete = [concrete[i] for i in order]
             concrete_nodes = [concrete_nodes[i] for i in order]
             kinds = {"float"}
-        kind = concrete[0].descriptor.logical_kind
         if len(kinds) != 1:
             raise self._unresolved(nodes[0], "branches have no common concrete logical kind")
         nullable = any(item.descriptor.nullable is not False for item in resolved)
