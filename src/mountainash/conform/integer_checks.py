@@ -33,17 +33,7 @@ def integer_range_violation(
     return expr.ge(ma.lit(hi)) | expr.lt(ma.lit(lo))
 
 
-_DIGITS = tuple("0123456789")
 _WIDTH = 20  # digits of 2**64-1; the widest declared integer
-
-
-def all_digits(expr: Any, positions: int) -> Any:
-    """True when every character at offsets 0..positions-1 is an ASCII digit. Native: SUBSTRING + IN."""
-    ok = None
-    for i in range(positions):
-        step = expr.str.slice(i, 1).is_in(*_DIGITS)
-        ok = step if ok is None else ok & step
-    return ok
 
 
 def _padded_digits(unsigned: Any) -> Any:
@@ -53,47 +43,61 @@ def _padded_digits(unsigned: Any) -> Any:
     return ma.lit("0" * _WIDTH).str.concat(unsigned).str.right(_WIDTH)
 
 
+def _unsigned(expr: Any) -> Any:
+    """The numeral text without a leading sign."""
+    import mountainash as ma
+
+    return ma.when(expr.str.starts_with("+") | expr.str.starts_with("-")).then(expr.str.slice(1)).otherwise(expr)
+
+
 def text_integer_checks(expr: Any, integer_type: MountainashDtype) -> tuple[Any, Any]:
     """``(lexical, in_range)`` boolean expressions over a text expression: ``[+-]?[0-9]+`` within the target range.
 
     A numeral longer than 20 characters after the sign is classified out of range (documented limit: Narwhals
-    cannot slice with a non-literal length). The character test reads ``expr`` directly (position 0 may also be a
-    sign) instead of a sign-stripped copy: the expression tree is evaluated without sharing on some routes, so
-    its size matters.
+    cannot slice with a non-literal length).
+
+    Every sub-expression reads ``expr`` as few times as possible: the compiled tree is not shared on any route, so
+    each reference is a full copy of ``expr`` in the query, and the digit test is the one part that repeats per
+    position. It is built from ``right`` alone (one copy, no ``CASE``): the first character of ``right(expr, j)`` is
+    the j-th character from the end. That character is a digit exactly when ``"0" <= right(expr, j) <= "9:"``: a
+    first character below ``"0"`` or above ``"9"`` is outside the range, and a ``"9"`` followed by anything above a
+    digit fails only for text that is invalid at the following position anyway. Positions past the end are skipped
+    with one ``length`` comparison, and the first character (a sign or a digit) is tested on its own.
     """
     import mountainash as ma
 
     lo, hi = INTEGER_BOUNDS[integer_type]
-    positive_bound, negative_bound = str(int(hi) - 1), str(-int(lo))
-    negative = expr.str.starts_with("-")
-    unsigned = ma.when(expr.str.starts_with("+") | negative).then(expr.str.slice(1)).otherwise(expr)
-    count = unsigned.str.length()
-    digits = ("",) + _DIGITS
-    lexical = expr.str.slice(0, 1).is_in(*digits, "+", "-")
+
+    def digit_first(text: Any) -> Any:
+        return text.is_between(ma.lit("0"), ma.lit("9:"))
+
+    length = expr.str.length()
+    lexical = (expr.str.starts_with("+") | expr.str.starts_with("-") | digit_first(expr)) & (
+        (expr != ma.lit("+")) & (expr != ma.lit("-"))
+    )
     for i in range(1, _WIDTH + 1):
-        lexical = lexical & expr.str.slice(i, 1).is_in(*digits)
-    lexical = (count > 0) & lexical
-    padded = _padded_digits(unsigned)
-
-    def within(bound: str) -> Any:
-        return padded <= ma.lit(bound.rjust(_WIDTH, "0"))
-
-    in_range = (count <= _WIDTH) & ma.when(negative).then(within(negative_bound)).otherwise(within(positive_bound))
-    return lexical, in_range
+        lexical = lexical & ((length <= ma.lit(i)) | digit_first(expr.str.right(i)))
+    signed = expr.str.starts_with("+") | expr.str.starts_with("-")
+    bound = ma.when(expr.str.starts_with("-")).then(ma.lit(str(-int(lo)).rjust(_WIDTH, "0"))).otherwise(
+        ma.lit(str(int(hi) - 1).rjust(_WIDTH, "0"))
+    )
+    short = expr.str.length() <= ma.when(signed).then(ma.lit(_WIDTH + 1)).otherwise(ma.lit(_WIDTH))
+    return lexical, short & (_padded_digits(_unsigned(expr)) <= bound)
 
 
-def text_integer_numeral(expr: Any) -> Any:
+def text_integer_numeral(expr: Any, integer_type: MountainashDtype) -> Any:
     """The numeral text in the spelling every engine's integer parse accepts (valid numerals only).
 
-    A leading ``+`` is dropped (PyArrow rejects it) and the sign of ``-0...0`` is dropped (unsigned targets reject it).
+    A leading ``+`` is dropped (PyArrow rejects it); for an unsigned target the sign of ``-0...0`` is dropped too.
     """
     import mountainash as ma
 
-    negative = expr.str.starts_with("-")
-    unsigned = ma.when(expr.str.starts_with("+") | negative).then(expr.str.slice(1)).otherwise(expr)
-    negative_zero = negative & (_padded_digits(unsigned) <= ma.lit("0" * _WIDTH))
+    unsigned = _unsigned(expr)
+    drop = expr.str.starts_with("+")
+    if INTEGER_BOUNDS[integer_type][0] == 0:
+        drop = drop | (expr.str.starts_with("-") & (_padded_digits(unsigned) <= ma.lit("0" * _WIDTH)))
     # Branches are columns, never literals: a literal branch turns Arrow-backed pandas text into numpy-backed text.
-    return ma.when(expr.str.starts_with("+") | negative_zero).then(unsigned).otherwise(expr)
+    return ma.when(drop).then(unsigned).otherwise(expr)
 
 
 _WHITESPACE = tuple(" \t\n\r\x0b\x0c")
@@ -109,30 +113,38 @@ def has_whitespace(expr: Any) -> Any:
 
 
 _MULTIPLES_OF_FOUR = tuple(f"{n:02d}" for n in range(0, 100, 4))
-_MONTHS = tuple(f"{n:02d}" for n in range(1, 13))
 
 
 def iso_date_valid(expr: Any) -> Any:
     """The default-format lexical grammar ``YYYY-MM-DD`` plus calendar validity, guard-first and native.
 
-    Digit text only, no casts and no arithmetic (not every route implements ``mod``): month and day are fixed-width
-    digit strings, so their lexicographic order is their numeric order, and the leap rule reads the century and
-    year-of-century digits.
+    Digit text only, no casts and no arithmetic (not every route implements ``mod``). With the length pinned to 10,
+    each character is read as the first character of ``right(expr, j)`` (see ``text_integer_checks``), and the
+    fixed-width month, day and month-day strings compare in numeric order lexicographically.
     """
     import mountainash as ma
 
-    shape = (expr.str.length() == 10) & (expr.str.slice(4, 1) == "-") & (expr.str.slice(7, 1) == "-")
-    digits = (
-        all_digits(expr.str.slice(0, 4), 4) & all_digits(expr.str.slice(5, 2), 2) & all_digits(expr.str.slice(8, 2), 2)
-    )
-    ok = shape & digits
-    year = expr.str.slice(0, 4)
-    century, year_of_century = expr.str.slice(0, 2), expr.str.slice(2, 2)
-    month, day = expr.str.slice(5, 2), expr.str.slice(8, 2)
+    def first_char_digit(position: int) -> Any:
+        return expr.str.right(10 - position).is_between(ma.lit("0"), ma.lit("9:"))
+
+    def first_char_dash(position: int) -> Any:
+        return expr.str.right(10 - position).is_between(ma.lit("-"), ma.lit("-:"))
+
+    shape = expr.str.length() == 10
+    for position in (0, 1, 2, 3, 5, 6, 8, 9):
+        shape = shape & first_char_digit(position)
+    shape = shape & first_char_dash(4) & first_char_dash(7)
+    month, day, month_day = expr.str.slice(5, 2), expr.str.slice(8, 2), expr.str.slice(5, 5)
+    year_of_century, century = expr.str.slice(2, 2), expr.str.slice(0, 2)
     leap = year_of_century.is_in(*_MULTIPLES_OF_FOUR) & (
         (year_of_century != "00") | century.is_in(*_MULTIPLES_OF_FOUR)
     )
-    last = ma.when(month.is_in("04", "06", "09", "11")).then(ma.lit("30")).otherwise(
-        ma.when(month == "02").then(ma.when(leap).then(ma.lit("29")).otherwise(ma.lit("28"))).otherwise(ma.lit("31"))
+    return (
+        shape
+        & ~expr.str.starts_with("0000")
+        & month.is_between(ma.lit("01"), ma.lit("12"))
+        & day.is_between(ma.lit("01"), ma.lit("31"))
+        & ~month_day.is_between(ma.lit("02-30"), ma.lit("02-31"))
+        & ~month_day.is_in("04-31", "06-31", "09-31", "11-31")
+        & ((month_day != "02-29") | leap)
     )
-    return ok & (year != "0000") & month.is_in(*_MONTHS) & (day >= "01") & (day <= last)
