@@ -67,7 +67,11 @@ def _check_expression(node: ExpressionNode, location: ExecutionLocation, context
             violations = CapabilityRegistry.violations_for(
                 bound, phase="raw", execution_context=context,
             )
-            if violations:
+            # A call with a pending metadata-predicate fact is refused by the visitor, which reports the raw
+            # and the metadata reasons together once the operand metadata is resolved.
+            if violations and not CapabilityRegistry.metadata_operand_names(
+                key, family, dialect, execution_context=context,
+            ):
                 ordered = tuple(sorted(violations, key=lambda f: (f.param, f.message)))
                 _raise(ordered[0], key, family, candidates=ordered)
             from mountainash.expressions.core.unified_visitor.visitor import _param_name_for, _protocol_sig_params

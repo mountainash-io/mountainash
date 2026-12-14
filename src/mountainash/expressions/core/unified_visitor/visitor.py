@@ -502,28 +502,39 @@ class UnifiedExpressionVisitor:
         }
         return replace(bound, native_argument_forms=forms) if forms else bound
 
-    def _gate_predicate_violations(self, bound, *, phase: str, operand_types=None) -> None:
-        """Collect blockers only when this operation has an active gate path."""
+    def _predicate_violations(self, bound, *, phase: str, operand_types=None) -> frozenset:
+        """Blocking predicate facts for one bound call (empty without an active gate path)."""
         if bound is None:
-            return
+            return frozenset()
         if operand_types is not None:
             bound = replace(bound, operand_types=operand_types)
         from mountainash.core.capabilities import CapabilityRegistry
-        from mountainash.core.types import BackendCapabilityError
 
-        violations = CapabilityRegistry.violations_for(
+        return CapabilityRegistry.violations_for(
             bound, phase=phase, execution_context=self.execution_context,
         )
-        if violations:
-            ordered = sorted(violations, key=lambda f: (f.param, f.message))
-            combined = "; ".join(f.message for f in ordered)
-            raise BackendCapabilityError(
-                combined,
-                backend=self.backend.BACKEND_NAME,
-                function_key=bound.operation_key,
-                limitation=ordered[0],
-                candidate_fact_keys=tuple(fact.fact_key for fact in ordered),
-            )
+
+    def _raise_violations(self, bound, violations) -> None:
+        """Raise one typed refusal holding every blocking fact's message."""
+        if not violations:
+            return
+        from mountainash.core.types import BackendCapabilityError
+
+        ordered = sorted(violations, key=lambda f: (f.param, f.message))
+        combined = "; ".join(f.message for f in ordered)
+        raise BackendCapabilityError(
+            combined,
+            backend=self.backend.BACKEND_NAME,
+            function_key=bound.operation_key,
+            limitation=ordered[0],
+            candidate_fact_keys=tuple(fact.fact_key for fact in ordered),
+        )
+
+    def _gate_predicate_violations(self, bound, *, phase: str, operand_types=None) -> None:
+        """Collect blockers only when this operation has an active gate path."""
+        self._raise_violations(
+            bound, self._predicate_violations(bound, phase=phase, operand_types=operand_types)
+        )
 
     def _gate_operation(self, function_key, *, gate_enabled: bool) -> None:
         if not gate_enabled:
@@ -640,13 +651,33 @@ class UnifiedExpressionVisitor:
         bound = self._bound_call(
             node.function_key, protocol_method, node.arguments, node.options, gate_enabled=gate_enabled,
         )
-        self._gate_predicate_violations(bound, phase="raw")
+        from mountainash.core.types import BackendCapabilityError
+
+        raw = self._predicate_violations(bound, phase="raw")
+        deferred = False
+        if raw:
+            from mountainash.core.capabilities import CapabilityRegistry
+
+            # A call whose operand metadata can add a second reason reports both together: defer the
+            # raw refusal until the metadata predicates have been evaluated (Decimal round with a refused mode).
+            deferred = bool(CapabilityRegistry.metadata_operand_names(
+                func_def.function_key, self.backend.backend_type, getattr(self.backend, "dialect", None),
+                execution_context=self.execution_context,
+            ))
+            if not deferred:
+                self._raise_violations(bound, raw)
 
         self._gate_operation(node.function_key, gate_enabled=gate_enabled)
 
-        operand_types = self._required_operand_types(
-            func_def, protocol_method, node.arguments, gate_enabled=gate_enabled,
-        )
+        try:
+            operand_types = self._required_operand_types(
+                func_def, protocol_method, node.arguments, gate_enabled=gate_enabled,
+            )
+        except BackendCapabilityError:
+            if deferred:
+                # The declared raw refusal explains the call better than an unresolved operand.
+                self._raise_violations(bound, raw)
+            raise
         with self._frame_leaf_arguments(node.function_key):
             args = self._gate_and_resolve_args(
                 node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
@@ -663,7 +694,9 @@ class UnifiedExpressionVisitor:
                 [self.type_context.is_null_scalar(argument) for argument in node.arguments],
                 self.type_context.cached_native(node),
             )
-        self._gate_predicate_violations(bound, phase="complete", operand_types=operand_types)
+        self._raise_violations(
+            bound, raw | self._predicate_violations(bound, phase="complete", operand_types=operand_types),
+        )
 
         # Get the backend method
         if not hasattr(self.backend, method_name):

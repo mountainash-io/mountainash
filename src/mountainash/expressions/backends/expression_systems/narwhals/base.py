@@ -104,6 +104,8 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
         name = type(dtype).__name__
         if name == "Object":
             return ResolvedOperand(OperandType("unknown", "polars_object", None), dtype)
+        if name == "Unknown" and self._is_arrow_decimal(native, field):
+            return ResolvedOperand(OperandType("decimal", "native", None), dtype)
         logical: LogicalKind
         if name == "Boolean":
             logical = "boolean"
@@ -617,6 +619,14 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             function_key=function_key,
         )
 
+    @staticmethod
+    def _is_arrow_decimal(native: Any, field: str) -> bool:
+        """True for a native PyArrow table column of any Arrow decimal type (Narwhals has no dtype for decimal256)."""
+        if not type(native).__module__.startswith("pyarrow"):
+            return False
+        schema = getattr(native, "schema", None)
+        return schema is not None and field in schema.names and str(schema.field(field).type).startswith("decimal")
+
     def _zero_row_operand_type(self, input_data: Any, expression: Any) -> Any:
         """Resolve a computed Pandas or PyArrow operand from the schema of a zero-row evaluation."""
         from mountainash.core.dtypes.metadata import OperandType
@@ -644,6 +654,14 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             raise unresolved(f"the zero-row evaluation failed ({type(error).__name__})") from error
         dtype_name = type(dtype).__name__
         if dtype_name == "Unknown":
+            # Narwhals names no dtype for decimal256; the native Arrow schema does.
+            if self._is_arrow_decimal(native_result, name):
+                return ResolvedOperand(OperandType("decimal", "native", None), dtype)
+            if hasattr(native_result, "dtypes"):
+                native_dtype = native_result.dtypes[name]
+                descriptor = self._pandas_descriptor(native_dtype)
+                if descriptor.logical_kind == "decimal":
+                    return ResolvedOperand(descriptor, native_dtype)
             raise unresolved("the zero-row evaluation has no dtype")
         if hasattr(native_result, "dtypes"):
             native_dtype = native_result.dtypes[name]

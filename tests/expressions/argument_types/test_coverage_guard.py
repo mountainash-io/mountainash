@@ -431,6 +431,18 @@ _KNOWN_UNTESTED_ARGUMENT_PARAMS.update(
     }
 )
 
+_KNOWN_UNTESTED_ARGUMENT_PARAMS[
+    ("MountainAshScalarValueExpressionSystemProtocol", "decimal_rescale_round", "x")
+] = KnownGap(
+    gap_kind=GapKind.UNTESTED_ARGUMENT,
+    reason=(
+        "internal conform key with no public builder; tested cross-backend in "
+        "tests/expressions/cross_backend/test_decimal_rescale_round.py"
+    ),
+    since="2026-12-14",
+)
+
+
 _KNOWN_METADATA_ONLY_TESTED_PARAMS: dict[tuple[str, str | None, str, str], KnownGap] = {
     key: KnownGap(
         gap_kind=GapKind.UNTESTED_ARGUMENT,
@@ -1001,6 +1013,23 @@ _KNOWN_UNTESTED_OPTION_PARAMS.update(
             ),
             since="2026-08-16",
         ),
+    }
+)
+
+# decimal_rescale_round (item 441): internal conform key with no public builder; behaviour (scale, rounding
+# mode, the carry cell, the preserved Narwhals mode refusals) is asserted across all nine identities in
+# tests/expressions/cross_backend/test_decimal_rescale_round.py, not this module's disposition matrix.
+_KNOWN_UNTESTED_OPTION_PARAMS.update(
+    {
+        ("MountainAshScalarValueExpressionSystemProtocol", "decimal_rescale_round", option): KnownGap(
+            gap_kind=GapKind.UNTESTED_OPTION,
+            reason=(
+                "internal conform key with no public builder; tested cross-backend in "
+                "tests/expressions/cross_backend/test_decimal_rescale_round.py"
+            ),
+            since="2026-12-14",
+        )
+        for option in ("s", "rounding")
     }
 )
 
@@ -1966,6 +1995,11 @@ def test_untested_option_param_custom_reasons_still_hold():
         elif "tested via a dedicated cross-backend test file" in r:
             if not _round_temporal_calendar_still_works():
                 reason_false.append(((proto, op, param), "round_temporal/round_calendar no longer works — its dedicated test file coverage claim needs re-examining"))
+        elif "internal conform key with no public builder" in r:
+            if op in api_builder_methods or (proto, op) not in registry_ops:
+                reason_false.append(
+                    ((proto, op, param), "op is exposed by the API builder or is no longer a registered key")
+                )
         elif "origin is permanently excluded from v1" in r:
             if not _round_origin_always_rejected():
                 reason_false.append(((proto, op, param), "round_temporal/round_calendar origin no longer always raises"))
