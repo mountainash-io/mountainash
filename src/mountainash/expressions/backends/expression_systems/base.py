@@ -125,6 +125,10 @@ class BaseExpressionSystem(ABC):
             backend=self.BACKEND_NAME,
             function_key=None,
         )
+    def aggregate_result_type(self, function_key: Any, argument: Any) -> Any:
+        """Declare an aggregate's result kind from its argument kind, or ``None`` to infer it natively."""
+        return None
+
     def literal_operand_type(self, value: Any, dtype: Any = None) -> Any:
         """Resolve only literals whose representation is explicit or safely known."""
         from mountainash.core.dtypes import SchemaTypeStatus

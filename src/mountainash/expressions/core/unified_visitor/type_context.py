@@ -189,6 +189,7 @@ class TypeContext:
 
     def _scalar_result_type(self, node: Any, input_data: Any) -> ResolvedOperand:
         from mountainash.expressions.core.expression_system.function_keys.enums import (
+            FKEY_SUBSTRAIT_SCALAR_AGGREGATE,
             FKEY_SUBSTRAIT_SCALAR_COMPARISON,
         )
         from mountainash.expressions.core.expression_system.function_mapping.registry import (
@@ -226,6 +227,11 @@ class TypeContext:
                     f"{node.function_key} preserves only {rule.require_kind!r} operands",
                 )
             return self.backend.preserve_result_type(resolved)
+        if isinstance(node.function_key, FKEY_SUBSTRAIT_SCALAR_AGGREGATE):
+            argument_type = self.resolve_native(node.arguments[0]) if node.arguments else None
+            declared = self.backend.aggregate_result_type(node.function_key, argument_type)
+            if declared is not None:
+                return declared
         if self._native_expression is not None:
             return self.backend.infer_expression_operand_type(
                 input_data, self._native_expression(node)

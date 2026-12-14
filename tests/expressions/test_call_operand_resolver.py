@@ -25,8 +25,6 @@ TABLE = pa.table({
     "a": pa.array([1, None, 3], pa.int64()),
     "b": pa.array([1.5, 2.5, None], pa.float64()),
 })
-# Computed operands have no metadata-only inference on these Narwhals dialects.
-NESTED_UNRESOLVABLE = {"pandas", "narwhals-pandas", "narwhals-pyarrow"}
 
 
 def _resolver(source, *arguments):
@@ -48,15 +46,12 @@ class TestResolvedType:
             assert resolver.resolved_type(1).descriptor.logical_kind == "float"
             assert resolver.resolved_type(0).native_dtype is not None
 
-    def test_computed_operand_resolves_or_raises_capability_error(self, backend_name, typed_frame):
+    def test_computed_operand_resolves(self, backend_name, typed_frame):
+        """Narwhals pandas and PyArrow resolve computed operands from a zero-row native schema (item 441)."""
         frame = typed_frame(TABLE)
         visitor, resolver = _resolver(frame, ma.col("a") * 2)
         with visitor.input_scope(frame):
-            if backend_name in NESTED_UNRESOLVABLE:
-                with pytest.raises(BackendCapabilityError, match="unresolved"):
-                    resolver.resolved_type(0)
-            else:
-                assert resolver.resolved_type(0).descriptor.logical_kind == "integer"
+            assert resolver.resolved_type(0).descriptor.logical_kind == "integer"
 
     def test_null_literal_has_null_kind_and_typed_literal_has_no_native_dtype(self, backend_name, typed_frame):
         frame = typed_frame(TABLE)
