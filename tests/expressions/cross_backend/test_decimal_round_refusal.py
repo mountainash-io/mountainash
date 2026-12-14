@@ -118,23 +118,38 @@ FLOAT_INT_SHAPES = {
     "i": (lambda: ma.col("i"), [1, 2, 3]),
     "f*2": (lambda: ma.col("f") * 2, [3.0, 5.0, 6.5]),
     "f+i": (lambda: ma.col("f") + ma.col("i"), [2.5, 4.5, 6.25]),
-    "d.cast(fp64)": (lambda: ma.col("d").cast("fp64"), [9.5, 1.0, 2.25]),
+    "i*2": (lambda: ma.col("i") * 2, [2, 4, 6]),
+    "cast(f*2, fp64)": (lambda: (ma.col("f") * 2).cast("fp64"), [3.0, 5.0, 6.5]),
 }
 
 
 @pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 @pytest.mark.parametrize("shape", list(FLOAT_INT_SHAPES))
 def test_float_and_int_round_unchanged(backend_name, shape):
-    columns = {
-        "f": pa.array([1.5, 2.5, 3.25]),
-        "i": pa.array([1, 2, 3]),
-        "d": pa.array([D("9.5"), D("1.0"), D("2.25")], pa.decimal128(3, 2)),
-    }
+    columns = {"f": pa.array([1.5, 2.5, 3.25]), "i": pa.array([1, 2, 3])}
     build, values = FLOAT_INT_SHAPES[shape]
     # NW-MATH-11 (declared, unchanged): Narwhals-PyArrow rounds float ties away from zero.
     mode = "half_away_from_zero" if backend_name == "narwhals-pyarrow" else "half_to_even"
     assert _run(backend_name, columns, build().round(1)) == [oracle_round(v, 1, mode) for v in values]
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+def test_cast_to_float_over_decimal_column_is_not_refused(backend_name):
+    columns = _decimals([D("9.5"), D("1.0")], 3, 2)
+    assert _run(backend_name, columns, ma.col("v").cast("fp64").round(0)) == [10.0, 1.0]
+
+
+@pytest.mark.parametrize("route", sorted(ARROW_ROUTES))
+def test_cast_node_to_decimal_over_computed_input_is_refused_by_target(route):
+    """A cast is classified by its declared target; the computed input is not inspected."""
+    from mountainash.core.dtypes import DecimalDtype
+
+    computed = ma.col("f") * 2
+    cast = computed.create(CastNode(input=computed._node, target_type=DecimalDtype(5, 1), failure_behavior="throw"))
+    with _refused():
+        _run(route, {"f": pa.array([1.5, 2.5])}, cast.round(0))
 
 
 def _compile_decimal_round(route: str, **context):

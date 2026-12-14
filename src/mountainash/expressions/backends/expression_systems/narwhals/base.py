@@ -568,8 +568,6 @@ class NarwhalsBaseExpressionSystem(BaseExpressionSystem):
             descriptor = OperandType("float", "native", None)
         elif dtype_name == "String":
             descriptor = OperandType("text", "native", None)
-        elif dtype_name == "Decimal":
-            descriptor = OperandType("decimal", "native", None)
         elif dtype_name == "Null":
             descriptor = OperandType("null", "native", True)
         else:

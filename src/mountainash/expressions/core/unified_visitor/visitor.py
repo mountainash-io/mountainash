@@ -625,7 +625,7 @@ class UnifiedExpressionVisitor:
     def _direct_operand_type(self, argument: ExpressionNode) -> Any:
         """Declared metadata of a direct operand; a computed or unresolvable operand is a neutral ``other``.
 
-        Direct: a field reference (through an alias), a literal or a cast. Nothing is inferred for any other
+        Direct: a field reference (through an alias), a literal, or a cast (classified by its declared target). Nothing is inferred for any other
         node, so a capability predicate on metadata never gates (or refuses) a computed expression.
         """
         from mountainash.core.dtypes.metadata import OperandType
@@ -640,7 +640,13 @@ class UnifiedExpressionVisitor:
             and node.arguments
         ):
             node = node.arguments[0]
-        if isinstance(node, (FieldReferenceNode, LiteralNode, CastNode)):
+        if isinstance(node, CastNode):
+            # Declared target only: the cast's input is never resolved or inferred.
+            from mountainash.core.dtypes import DecimalDtype
+
+            kind = "decimal" if isinstance(node.target_type, DecimalDtype) else "other"
+            return OperandType(kind, "native", None)
+        if isinstance(node, (FieldReferenceNode, LiteralNode)):
             try:
                 return self.type_context.resolve(node)
             except BackendCapabilityError:

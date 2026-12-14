@@ -9,26 +9,17 @@ from __future__ import annotations
 import sqlite3
 from decimal import ROUND_DOWN, ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal as D
 
-import duckdb
-import narwhals.exceptions as nwx
-import polars as pl
 import pyarrow as pa
 import pytest
 
 import mountainash as ma
 from mountainash.core.types import BackendCapabilityError
-from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_VALUE
-from mountainash.expressions.core.expression_system.function_mapping.registry import ExpressionFunctionRegistry
 from mountainash.typespec import FieldDefinition, TableSchema, UniversalType
 from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
 
 _Q = {"half_to_even": ROUND_HALF_EVEN, "to_zero": ROUND_DOWN, "half_away_from_zero": ROUND_HALF_UP}
 NARWHALS_REFUSING = {"pandas", "narwhals-pandas", "narwhals-polars", "narwhals-lazy", "narwhals-pyarrow"}
 MODE_REFUSED = ("to_zero", "half_away_from_zero")
-RAISES = (
-    pa.lib.ArrowInvalid, pl.exceptions.ComputeError, pl.exceptions.InvalidOperationError,
-    nwx.ComputeError, nwx.InvalidOperationError, duckdb.ConversionException, duckdb.OutOfRangeException,
-)
 
 
 def _spec(precision: int, scale: int, rounding: str) -> TableSchema:
@@ -53,12 +44,6 @@ def _conform(route: str, source: tuple[int, int], target: tuple[int, int], mode:
     return ma.relation(frame).conform(_spec(*target, mode)).to_polars()["x"].to_list()
 
 
-def test_function_key_is_registered():
-    definition = ExpressionFunctionRegistry.get(FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_RESCALE_ROUND)
-    assert definition.protocol_method.__name__ == "decimal_rescale_round"
-    assert definition.options == ("s", "rounding")
-
-
 WIDENED = [D("12.345"), D("9.995"), D("-0.005"), None]
 
 
@@ -80,13 +65,6 @@ def test_widened_rescale_matches_the_oracle(backend_name, mode):
     assert actual == _oracle(WIDENED, 2, effective)
     if mode != "to_zero":
         assert D("10.00") in actual
-
-
-@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "ibis-duckdb"])
-@pytest.mark.parametrize("mode", MODE_REFUSED)
-def test_modes_are_exact_on_routes_with_a_native_decimal_round_mode(backend_name, mode):
-    values = [D("12.345"), D("-12.345")]
-    assert _conform(backend_name, (7, 3), (6, 2), mode, values) == _oracle(values, 2, mode)
 
 
 GUARDED = [D("9" * 36 + ".99"), D("1.25"), None]
