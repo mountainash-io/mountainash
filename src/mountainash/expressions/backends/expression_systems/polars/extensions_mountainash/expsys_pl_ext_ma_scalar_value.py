@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 
@@ -78,6 +78,16 @@ class MountainAshPolarsScalarValueExpressionSystem(
         if operand.logical_kind == "text":
             return x
         return _null_like(x, pl.String)
+
+    def decimal_rescale_round(
+        self,
+        x: PolarsExpr,
+        /,
+        s: int = 0,
+        rounding: Any = None,
+    ) -> PolarsExpr:
+        """Round a Decimal to ``s`` places through the dialect's native ``round`` (no Decimal-kind gate)."""
+        return self.round(x, s, rounding)
 
     def decimal_cast(
         self,

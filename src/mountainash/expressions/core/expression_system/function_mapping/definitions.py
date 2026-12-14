@@ -1873,6 +1873,15 @@ def _builtin_function_definitions() -> tuple[ExpressionFunctionDef, ...]:
             protocol_method=MountainAshScalarValueExpressionSystemProtocol.decimal_cast,
         ),
         ExpressionFunctionDef(
+            function_key=FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_RESCALE_ROUND,
+            projection_rule=PROPAGATE_FIRST,
+            substrait_uri=MountainashExtension.VALUE,
+            substrait_name="decimal_rescale_round",
+            is_extension=True,
+            options=("s", "rounding"),
+            protocol_method=MountainAshScalarValueExpressionSystemProtocol.decimal_rescale_round,
+        ),
+        ExpressionFunctionDef(
             function_key=FKEY_MOUNTAINASH_SCALAR_VALUE.TEXT_VALUE,
             projection_rule=PROPAGATE_FIRST,
             substrait_uri=MountainashExtension.VALUE,
