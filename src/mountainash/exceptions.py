@@ -13,9 +13,13 @@ from __future__ import annotations
 
 from mountainash.core.errors import (
     BackendConversionError,
+    BareStringArgumentError,
     CapabilityResidueInvariantError,
     InvalidOptionValueError,
+    MissingModelFieldsError,
     MountainashError,
+    PydataConstructionError,
+    TernaryOperandTypeError,
 )
 from mountainash.conform.errors import (
     ConformError,
@@ -38,6 +42,8 @@ from mountainash.relations.dag.errors import (
     DAGError,
     RelationDAGRequired,
     MissingResourceSchema,
+    OverrideTargetNotTabular,
+    UnknownOverrideTarget,
     UnsupportedResourceFormat,
 )
 from mountainash.core.dtypes.errors import (
@@ -88,6 +94,10 @@ from mountainash.validation.errors import (
 __all__ = [
     "MountainashError",
     "BackendConversionError",
+    "PydataConstructionError",
+    "BareStringArgumentError",
+    "TernaryOperandTypeError",
+    "MissingModelFieldsError",
     "InvalidOptionValueError",
     "InvalidSampleArgumentsError",
     "IncompleteSchemaError",
@@ -109,6 +119,8 @@ __all__ = [
     "DAGError",
     "RelationDAGRequired",
     "MissingResourceSchema",
+    "OverrideTargetNotTabular",
+    "UnknownOverrideTarget",
     "UnsupportedResourceFormat",
     "CapabilityResidueInvariantError",
     "DtypeError",

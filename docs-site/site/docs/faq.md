@@ -33,18 +33,16 @@ No. The package root loads only dtypes, the error root, schema and DataPackage m
 Names, parameters and chaining follow Polars. mountainash covers a subset of Polars, and a few behaviours differ:
 
 - `with_columns` takes positional expressions only; name a column with `.alias()`.
-- `ma.when(...).then("A")` produces the string `"A"`, not the column `A`.
-- `remove()` drops rows where the predicate is null.
-- `ma.sum_horizontal()` does not skip nulls.
-- `sort` has no `nulls_last` parameter; the backend decides null placement.
+- A bare string where Polars reads a column name (`then("A")`, `coalesce("a", "b")`, `col - "b"`, `between` bounds) is refused with `BareStringArgumentError` instead of being read as a literal or a column. Write `ma.col("A")` or `ma.lit("A")`. Where Polars reads a string as a value (`fill_null("A")`, `== "A"`, `is_in`, string patterns) it stays a literal. See [Bare strings: column or literal](chapters/04-building-expressions/index.md#bare-strings-column-or-literal).
+- `sort` puts nulls first by default, as in Polars; pass `nulls_last=True` for the opposite (Narwhals-backed sources take one value for all columns).
 
 See [One logic, many engines](chapters/01-what-mountainash-does/index.md#one-logic-many-engines), [Columns, literals and conditions](chapters/04-building-expressions/index.md#columns-literals-and-conditions) and [Filtering, selecting and sorting](chapters/07-relations/index.md#filtering-selecting-and-sorting).
 
 ## Expressions and relations
 
-### Why does `relation.filter()` reject my ternary expression?
+### How does `relation.filter()` treat a ternary expression?
 
-Relation methods compile ternary expressions as they are, so a `t_` expression reaches the engine as an integer column of -1, 0 and 1, and the engine rejects it as a filter predicate. `expr.compile(df)` is the one path that booleanizes automatically. Name the policy explicitly with a booleanizer method:
+It keeps only the TRUE rows, as `expr.compile(df)` does: a `t_` expression passed to `filter` is booleanized with `t_is_true`. A terminal booleanizer such as `t_maybe_true()` changes the policy, and projections (`select`, `with_columns`) keep the raw -1, 0 and 1:
 
 ```python
 import polars as pl
@@ -53,17 +51,11 @@ import mountainash as ma
 scores = pl.DataFrame({"score": [80, -99999, None]})
 passed = ma.t_col("score", unknown={-99999, None}).t_gt(70)
 
-try:
-    ma.relation(scores).filter(passed).to_polars()
-except Exception as exc:
-    print(type(exc).__name__, exc)
-
-print(ma.relation(scores).filter(passed.t_is_true()).to_dicts())
+print(ma.relation(scores).filter(passed).to_dicts())
 print(ma.relation(scores).filter(passed.t_maybe_true()).to_dicts())
 ```
 
 ```text
-ComputeError filter predicate must be of type `Boolean`, got `i32`
 [{'score': 80}]
 [{'score': 80}, {'score': -99999}, {'score': None}]
 ```
@@ -72,11 +64,11 @@ ComputeError filter predicate must be of type `Boolean`, got `i32`
 
 ### Why are my ternary results wrong when I use a boolean column?
 
-Automatic conversion between boolean and ternary values applies to operation results. A bare column reference keeps its storage value, so a boolean column used directly as a ternary operand reads `false` as UNKNOWN. Convert the column first with `.to_ternary()`, or compare it (`ma.col("active").eq(True)`). See [Booleanization](chapters/06-ternary-logic/index.md#booleanization).
+A bare Boolean column and a Python `True`/`False` are coerced automatically; see [Boolean and integer columns as ternary operands](chapters/06-ternary-logic/index.md#boolean-and-integer-columns-as-ternary-operands). A float or text column raises `TernaryOperandTypeError`.
 
 ### What is the difference between `ma.col` and `ma.t_col`?
 
-Both reference a column, and any expression can start a ternary chain. `ma.t_col(name, unknown={...})` also declares sentinel values that count as UNKNOWN in ternary comparisons. The set replaces the default: once `unknown=` is given, null is UNKNOWN only when `None` is in the set. See [Ternary columns and sentinels](chapters/06-ternary-logic/index.md#ternary-columns-and-sentinels).
+Both reference a column, and any expression can start a ternary chain. `ma.t_col(name, unknown={...})` also declares sentinel values that count as UNKNOWN in ternary comparisons. A null is always UNKNOWN; the set only adds values. See [Ternary columns and sentinels](chapters/06-ternary-logic/index.md#ternary-columns-and-sentinels).
 
 ### Why does `(a > 1) and (b > 2)` give the wrong answer without an error?
 
@@ -282,9 +274,9 @@ pandas stores a missing number as NaN, and a comparison with NaN evaluates to fa
 
 Validation checks a natural key or primary key before any rule runs, and null keys or duplicate key tuples break it. Fix the key, or pass `allow_imperfect_key=True` to run anyway: `identity_diagnostics` records the problem and `primary_key_unique` reports it. See [Declaring a contract](chapters/12-data-contracts/index.md#declaring-a-contract) and [Results, row identity and failure cases](chapters/13-validation/index.md#results-row-identity-and-failure-cases).
 
-### Why does every row fail my GeoJSON field checks?
+### Why does my GeoJSON field report `error` on a non-Polars backend?
 
-A field declared with `type=UniversalType.GEOJSON` currently conforms to JSON text, and its compiled checks then fail on every non-null row. Validate GeoJSON with a `ValueRule` over a column that already holds GeoJSON objects, and keep the `geojson` type off that column in the contract. See [Check IR and rule kinds](chapters/13-validation/index.md#check-ir-and-rule-kinds).
+A field declared with `type=UniversalType.GEOJSON` passes JSON text through conform on every backend, and its `<field>_type_format` and `<field>_geojson` checks decode the text: valid GeoJSON passes, invalid text fails row-level, and null passes. A source column holding GeoJSON as a struct is serialized to JSON text on Polars only; every other backend refuses it through a declared capability refusal (`BackendCapabilityError` naming `serialize_geojson`). Convert the struct to JSON text before validating. See [Check IR and rule kinds](chapters/13-validation/index.md#check-ir-and-rule-kinds).
 
 ### Is `mountainash.validation` a stable API?
 

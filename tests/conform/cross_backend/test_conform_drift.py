@@ -20,6 +20,7 @@ known-divergences.md #19/#20.
 from __future__ import annotations
 
 import polars as pl
+import pyarrow as pa
 import pytest
 
 import mountainash as ma
@@ -28,11 +29,8 @@ from mountainash.core.dtypes import MountainashDtype, dtype_family
 from mountainash.typespec.spec import FieldDefinition, TableSchema
 from mountainash.typespec.universal_types import UniversalType
 
-from ibis.common.exceptions import OperationNotDefinedError
-from mountainash.core.types import BackendCapabilityError
 
-from fixtures.backend_registry import ALL_BACKENDS
-from fixtures.call_expectations import expect_call_failure
+from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
 
 
 
@@ -123,26 +121,15 @@ class TestEvolvePolicy:
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestDiscardValuePolicy:
     def test_discard_value_nulls_unparseable(self, backend_name, backend_factory):
-        df = backend_factory.create({"n": ["1", "bad", "3"]}, backend_name)
+        # typed Arrow input: untyped pandas builds numpy-backed text, which meets backlog 445 on a null cast
+        df = REGISTRY[backend_name].build_typed(pa.table({"n": pa.array(["1", "bad", "3"], pa.string())}), "t")
         spec = TableSchema(fields={"n": FieldDefinition(type=UniversalType.INTEGER)})
 
-        with expect_call_failure(
-            when=backend_name in (
-                "ibis-sqlite",
-                "narwhals-lazy",
-                "narwhals-pyarrow",
-                "narwhals-polars",
-                "narwhals-pandas",
-                "pandas",
-            ),
-            errors=(OperationNotDefinedError,) if backend_name == "ibis-sqlite" else (BackendCapabilityError,),
-            reason="conform() discard_value/discard_row policies raise on pandas/narwhals and ibis-sqlite; polars and ibis-duckdb apply them",
-        ):
-            result = ma.relation(df).conform(spec, contract={"data_type": "discard_value"}).to_polars()
+        result = ma.relation(df).conform(spec, contract={"data_type": "discard_value"}).to_polars()
 
-            assert _as_float_list(result["n"].to_list()) == [1.0, None, 3.0], (
-                f"[{backend_name}] expected [1, None, 3], got {result['n'].to_list()}"
-            )
+        assert _as_float_list(result["n"].to_list()) == [1.0, None, 3.0], (
+            f"[{backend_name}] expected [1, None, 3], got {result['n'].to_list()}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -158,32 +145,22 @@ class TestDiscardRowPolicy:
         # id=1 -> "1" (parses); id=2 -> "bad" (non-null, cast fails -> DROP);
         # id=3 -> None (legitimately null -> KEPT, n stays null);
         # id=4 -> "3" (parses).
-        df = backend_factory.create({"id": [1, 2, 3, 4], "n": ["1", "bad", None, "3"]}, backend_name)
+        df = REGISTRY[backend_name].build_typed(
+            pa.table({"id": pa.array([1, 2, 3, 4], pa.int64()), "n": pa.array(["1", "bad", None, "3"], pa.string())}), "t",
+        )
         spec = TableSchema(
             fields={"n": FieldDefinition(type=UniversalType.INTEGER)},
             fields_match="open",
         )
 
-        with expect_call_failure(
-            when=backend_name in (
-                "ibis-sqlite",
-                "narwhals-lazy",
-                "narwhals-pyarrow",
-                "narwhals-polars",
-                "narwhals-pandas",
-                "pandas",
-            ),
-            errors=(OperationNotDefinedError,) if backend_name == "ibis-sqlite" else (BackendCapabilityError,),
-            reason="conform() discard_value/discard_row policies raise on pandas/narwhals and ibis-sqlite; polars and ibis-duckdb apply them",
-        ):
-            result = ma.relation(df).conform(spec, contract={"data_type": "discard_row"}).to_polars()
+        result = ma.relation(df).conform(spec, contract={"data_type": "discard_row"}).to_polars()
 
-            assert result["id"].to_list() == [1, 3, 4], (
-                f"[{backend_name}] expected id row [1, 3, 4] (id=2 dropped), got {result['id'].to_list()}"
-            )
-            assert _as_float_list(result["n"].to_list()) == [1.0, None, 3.0], (
-                f"[{backend_name}] expected n [1, None, 3], got {result['n'].to_list()}"
-            )
+        assert result["id"].to_list() == [1, 3, 4], (
+            f"[{backend_name}] expected id row [1, 3, 4] (id=2 dropped), got {result['id'].to_list()}"
+        )
+        assert _as_float_list(result["n"].to_list()) == [1.0, None, 3.0], (
+            f"[{backend_name}] expected n [1, None, 3], got {result['n'].to_list()}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -209,3 +186,39 @@ class TestFreezePolicy:
         assert mismatch.declared is MountainashDtype.I64
         assert mismatch.actual is MountainashDtype.STRING
         assert mismatch.action == "freeze"
+
+
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("policy", ["coerce", "evolve", "discard_value", "discard_row", "freeze"])
+class TestLossyIntegerAsNumber:
+    """Integer declared ``number``: LOSSY is reported and never enforced (281)."""
+
+    def test_lossy_reported_and_cast_proceeds(self, backend_name, policy, backend_factory):
+        df = backend_factory.create({"n": [1, 2, 3]}, backend_name)
+        spec = TableSchema(fields={"n": FieldDefinition(type=UniversalType.NUMBER)})
+        collected = ma.relation(df).conform(spec, contract={"data_type": policy}).collect_with_drift()
+        mismatches = collected.drift.type_mismatches
+        assert [m.safety for m in mismatches] == ["lossy"]
+        assert mismatches[0].action == "coerce"
+        out = ma.relation(collected.frame).to_polars()
+        assert out["n"].dtype == pl.Float64
+        assert out["n"].to_list() == [1.0, 2.0, 3.0]
+
+
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+@pytest.mark.parametrize("policy", ["coerce", "evolve", "discard_value", "discard_row", "freeze"])
+class TestLossyTimestampAsDate:
+    """TIMESTAMP declared ``date``: LOSSY is reported and the cast still happens (281)."""
+
+    def test_lossy_reported_and_cast_proceeds(self, backend_name, policy, backend_factory):
+        import datetime as dt
+
+        df = backend_factory.create(
+            {"d": [dt.datetime(2024, 1, 2, 13, 45), dt.datetime(2024, 3, 4, 0, 0)]}, backend_name,
+        )
+        spec = TableSchema(fields={"d": FieldDefinition(type=UniversalType.DATE)})
+        collected = ma.relation(df).conform(spec, contract={"data_type": policy}).collect_with_drift()
+        assert [m.safety for m in collected.drift.type_mismatches] == ["lossy"]
+        out = ma.relation(collected.frame).to_polars()
+        assert out["d"].dtype == pl.Date
+        assert out["d"].to_list() == [dt.date(2024, 1, 2), dt.date(2024, 3, 4)]

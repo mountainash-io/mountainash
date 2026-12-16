@@ -5,6 +5,8 @@ Implements xor_parity for the Ibis backend.
 
 from __future__ import annotations
 
+from mountainash.core.constants import INVALID_BOOLEAN_SENTINEL
+
 from typing import TYPE_CHECKING
 
 import ibis
@@ -28,15 +30,6 @@ class MountainAshIbisScalarBooleanExpressionSystem(IbisBaseExpressionSystem, Mou
         false_values: tuple[str, ...],
         failure_behavior: str = "throw",
     ) -> IbisBooleanExpr:
-        if self.dialect == "ibis-sqlite" and failure_behavior == "throw":
-            from mountainash.core.types import BackendCapabilityError
-            from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_BOOLEAN
-
-            raise BackendCapabilityError(
-                "SQLite casts invalid boolean tokens to false instead of raising; only null failure behavior is supported.",
-                backend=self.BACKEND_NAME,
-                function_key=FKEY_MOUNTAINASH_SCALAR_BOOLEAN.PARSE_TOKENS,
-            )
         text = x.cast("string")
         if failure_behavior == "null":
             return ibis.cases(
@@ -48,7 +41,7 @@ class MountainAshIbisScalarBooleanExpressionSystem(IbisBaseExpressionSystem, Mou
             (text.isin(true_values), ibis.literal("1")),
             (text.isin(false_values), ibis.literal("0")),
             (text.isnull(), ibis.null()),
-            else_=ibis.literal("__invalid_boolean_token__"),
+            else_=ibis.literal(INVALID_BOOLEAN_SENTINEL),
         )
         return parsed.cast("int8").cast("boolean")
 

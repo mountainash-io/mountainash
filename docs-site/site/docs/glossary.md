@@ -98,7 +98,7 @@ See [Booleanization](chapters/06-ternary-logic/index.md#booleanization).
 
 ### Booleanizer
 
-A rule that maps a ternary result (1, 0, -1) to a boolean. Six are built in, such as `t_is_true` (the default) and `t_maybe_true`. `compile()` applies one to ternary expressions automatically. Relation methods take ternary values as they are, so a filter needs an explicit booleanizer.
+A rule that maps a ternary result (1, 0, -1) to a boolean. Six are built in, such as `t_is_true` (the default) and `t_maybe_true`. `compile()` applies one to ternary expressions automatically. Relation `filter` and `remove` apply the default to a ternary predicate; projections keep the raw integers.
 
 See [Booleanization](chapters/06-ternary-logic/index.md#booleanization).
 
@@ -599,7 +599,7 @@ See [Values, identity and checkpoints](chapters/15-pipelines/index.md#values-ide
 
 ### Ingress
 
-The conversion of Python data (dicts, lists of records, dataclasses, Pydantic models, tuples and similar) into a Polars frame, with the input's shape picking the conversion. `ma.relation` uses it for Python inputs; `ma.PydataIngress` exposes it with schemas.
+The conversion of Python data (dicts, lists of records, dataclasses, Pydantic models, tuples and similar) into an Arrow table (a Polars frame only for native input or Python objects Arrow cannot represent), with the input's shape picking the conversion. `ma.relation` uses it for Python inputs; `ma.PydataIngress` exposes it with schemas.
 
 See [Relations from Python data](chapters/07-relations/index.md#relations-from-python-data).
 
@@ -959,7 +959,7 @@ See [Bound calls and value classes](chapters/20-capability-spine/index.md#bound-
 
 ### Sentinel
 
-A value declared with `ma.t_col(name, unknown={...})` that ternary comparisons on that column treat as UNKNOWN. The set replaces the default, so null counts as UNKNOWN only when `None` is included.
+A value declared with `ma.t_col(name, unknown={...})` that ternary comparisons on that column treat as UNKNOWN. A null is always UNKNOWN; the set only adds values.
 
 See [Ternary columns and sentinels](chapters/06-ternary-logic/index.md#ternary-columns-and-sentinels).
 
@@ -1171,6 +1171,6 @@ See [Custom relation nodes](chapters/22-extending-mountainash/index.md#custom-re
 
 ### `when`
 
-The function `ma.when(condition).then(value)` that starts a conditional expression; further `when`/`then` pairs add branches tested in order and `.otherwise(value)` completes it. `then` reads a plain value as a literal; use `ma.col` for a column.
+The function `ma.when(condition).then(value)` that starts a conditional expression; further `when`/`then` pairs add branches tested in order and `.otherwise(value)` completes it. `then` reads a plain number, boolean or `None` as a literal and refuses a plain string; write `ma.lit("A")` for a string value or `ma.col("A")` for a column.
 
 See [Columns, literals and conditions](chapters/04-building-expressions/index.md#columns-literals-and-conditions).

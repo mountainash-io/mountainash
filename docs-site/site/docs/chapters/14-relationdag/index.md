@@ -213,7 +213,7 @@ Schema({'code': String, 'rate': Float64})
 A resource relation reads its data only when collected, and the read takes one of three routes. Inline `data` becomes an in-memory frame, and a column that is entirely null takes the dtype declared in the schema (above, `rate` takes its declared `Float64`); if that cast fails, `ResourceSchemaCastError` names the resource and columns. A local CSV or Parquet file whose CSV dialect the backend can represent is scanned natively and lazily. Everything else, including remote paths, compressed files, other formats and less common dialect options, is parsed through the `files` extra into Arrow first. If that extra is missing, the read raises `MissingFilesDependency` (also an `ImportError`). A dialect option no reader can represent raises `UnsupportedResourceFormat`, on every backend alike. `UnsupportedResourceFormat` is in `mountainash.exceptions`; `MissingFilesDependency` and `ResourceSchemaCastError` are imported from `mountainash.relations.dag.errors`. Remote locations are opened through `mountainash-transport`; see [Where mountainash sits](../02-installation-and-package-surface/index.md#where-mountainash-sits).
 
 <!-- concept:456 -->
-`DataPackage.to_relation_dag()` turns a package into a DAG. Each tabular resource becomes a named relation that reads that resource, each other resource becomes an entry in `dag.assets` (a `ResourceRef`), and each foreign key becomes a constraint edge with the `ForeignKey` as metadata. A freshly loaded package has an empty set of dependency edges, because every relation reads its own resource directly. The example uses a `datapackage.json` with `customers.csv`, `orders.csv` (foreign key `customer_id` to `customers.id`) and a text `README.txt`:
+`DataPackage.to_relation_dag()` turns a package into a DAG. Each tabular resource (`type: table`, a tabular `format`, a `schema` or a `dialect`) becomes a named relation that reads that resource, each other resource becomes an entry in `dag.assets` (a `ResourceRef`), and each foreign key becomes a constraint edge with the `ForeignKey` as metadata. A freshly loaded package has an empty set of dependency edges, because every relation reads its own resource directly. The example uses a `datapackage.json` with `customers.csv`, `orders.csv` (foreign key `customer_id` to `customers.id`) and a text `README.txt`:
 
 ```python
 pkg = ma.DataPackage.from_path("data/datapackage.json")
@@ -256,7 +256,7 @@ readme README.txt None
 
 `to_package(strict=True)` raises `MissingResourceSchema` for any relation whose schema is empty or has a column of unknown type. A derived relation with declared foreign keys and an uninferable schema raises it in either mode, since emitting it would lose the keys.
 
-`to_relation_dag(overrides={name: data})` replaces a resource's file with in-memory data, conformed to the resource's schema, which is useful in tests:
+`to_relation_dag(overrides={name: data})` replaces a resource's file with in-memory data, conformed to the resource's schema, which is useful in tests. An override naming a non-tabular resource raises `OverrideTargetNotTabular`, and one naming a resource the package does not contain raises `UnknownOverrideTarget` (listing the valid names); both raise before anything is built:
 
 ```python
 test_shop = pkg.to_relation_dag(overrides={"customers": pl.DataFrame({"id": [1, 4], "name": ["Ada", "Zed"]})})

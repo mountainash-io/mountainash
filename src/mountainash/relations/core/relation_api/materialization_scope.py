@@ -146,6 +146,9 @@ def _snapshot(rel, scope=None):
     native, visitor = _compile(rel, location)
     copies = []
     try:
+        from mountainash.relations.core.execution.observation import record
+
+        record("result_fetch", location.family, location.dialect)
         copy = owned_copy(native)
         copies.append(copy)
         result, published = _finish(rel, copy, visitor)
@@ -227,6 +230,10 @@ class MaterializationScopeHandle:
             for rel, location in zip(rels, locations):
                 compiled.append(_compile(rel, location))
             require_copy_idle(first.connection)
+            from mountainash.relations.core.execution.observation import record
+
+            for location in locations:
+                record("result_fetch", location.family, location.dialect)
             if sql:
                 from mountainash.relations.core.owned_copy import owned_sql_batch
                 copies.extend(owned_sql_batch(first.connection, tuple(value for value, _ in compiled)))

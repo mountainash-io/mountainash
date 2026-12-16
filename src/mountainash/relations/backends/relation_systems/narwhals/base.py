@@ -21,12 +21,24 @@ if TYPE_CHECKING:
 class NarwhalsBaseRelationSystem(BaseRelationSystem):
     """Base mixin that identifies this relation system as Narwhals."""
 
+    # Narwhals has no list-element expression: nested float -> integer keeps the direct container cast.
+    CHECKS_NESTED_FLOAT_INTEGER = False
+
     BACKEND_NAME = "narwhals"
     identify_native_issue = staticmethod(_identify_native_issue)
 
     @property
     def backend_type(self) -> CONST_BACKEND:
         return CONST_BACKEND.NARWHALS
+
+    def native_projection_is_scalar(self, relation: Any, expression: Any) -> bool | None:
+        import narwhals as nw
+
+        if not isinstance(expression, nw.Expr):
+            return None
+        # The metadata Narwhals' own select dispatch uses (see ``project_select``).
+        (extracted,) = relation._flatten_and_extract([expression])
+        return bool(extracted._metadata.is_scalar_like)
 
     def infer_row_index_names(
         self, input_names: tuple[str, ...], *, name: str,
@@ -52,6 +64,9 @@ class NarwhalsBaseRelationSystem(BaseRelationSystem):
         frame = nw.from_native(native)
         if isinstance(frame, nw.LazyFrame):
             frame = frame.collect()
+        from mountainash.relations.core.arrow_limits import refuse_object_export
+
+        refuse_object_export(frame, source_family="narwhals", source_dialect=source.dialect, route="export")
         if frame.implementation.is_pandas():
             # An index is not data; to_arrow() would emit a named index as a column.
             # Pandas schema metadata is not data either: consumers that rebuild a
@@ -81,6 +96,10 @@ class NarwhalsBaseRelationSystem(BaseRelationSystem):
             raise ValueError(
                 f"eager Arrow import unsupported for lazy-only narwhals implementation {location.dialect!r}"
             )
+        if impl in ("polars", "lazy") and not callable(arrow):  # a deferred payload is checked at import
+            from mountainash.relations.core.arrow_limits import refuse_decimal256_import
+
+            refuse_decimal256_import(arrow, destination_family="narwhals", destination_dialect=location.dialect)
 
     def import_into(
         self, arrow: pa.Table, *, location: ExecutionLocation, owned: bool = False,

@@ -16,9 +16,10 @@ from mountainash.conform.contract import resolve_contract
 from mountainash.conform.drift import TypeDrift
 from mountainash.conform.errors import SchemaDriftError
 from mountainash.conform.expressions import resolve_conform_output
-from mountainash.core.dtypes import CastSafety, MountainashDtype
+from mountainash.conform.errors import DecimalConversionRequiredError
+from mountainash.core.dtypes import CastSafety, DecimalDtype, MountainashDtype
 from mountainash.core.dtypes.canonical import SchemaTypeStatus
-from mountainash.typespec.spec import FieldDefinition, TableSchema
+from mountainash.typespec.spec import FieldDefinition, ForeignKey, ForeignKeyReference, TableSchema
 from mountainash.typespec.universal_types import UniversalType
 
 
@@ -129,3 +130,92 @@ def test_no_actual_dtypes_and_no_columns_drift_stays_none():
 
     assert out.drift is None
     assert out.emitted[0].type_action == "coerce"
+
+
+# --- four-way cast safety (backlog 281) -------------------------------------
+
+
+def _decimal_field(declared, rounding=None):
+    return FieldDefinition(type=UniversalType.NUMBER, dtype=declared, rounding=rounding)
+
+
+@pytest.mark.parametrize("policy", ["coerce", "evolve", "discard_value", "discard_row", "freeze"])
+def test_lossy_reported_never_enforced(policy):
+    spec = _spec({"v": FieldDefinition(type=UniversalType.NUMBER)})
+    out = _resolve(spec, ["v"], {"v": MountainashDtype.I64}, _contract(policy))  # must not raise for freeze
+    m = out.drift.type_mismatches[0]
+    assert m.safety == "lossy" and m.reason == "cast_safety"
+    assert m.action == "coerce"
+    em = out.emitted[0]
+    assert em.type_action == "coerce" and em.effective_type == MountainashDtype.FP64  # cast proceeds
+
+
+def test_narrowing_decimal_is_unsafe_equivalent():
+    spec = _spec({"v": _decimal_field(DecimalDtype(4, 2))})
+    actual = {"v": DecimalDtype(5, 2)}
+    with pytest.raises(SchemaDriftError) as exc_info:
+        _resolve(spec, ["v"], actual, _contract("freeze"))
+    assert exc_info.value.drift.type_mismatches[0].safety == "narrowing"
+    out = _resolve(spec, ["v"], actual, _contract("evolve"))
+    assert out.emitted[0].effective_type == DecimalDtype(5, 2)
+
+
+def test_lossy_decimal_uses_the_effective_rounding_policy():
+    actual = {"v": DecimalDtype(5, 3)}
+    # Default policy rounds: LOSSY is reported and the cast proceeds.
+    out = _resolve(_spec({"v": _decimal_field(DecimalDtype(5, 2))}), ["v"], actual, _contract("coerce"))
+    assert out.drift.type_mismatches[0].safety == "lossy"
+    # Policy "error" refuses a conversion that is not already the declared decimal.
+    with pytest.raises(DecimalConversionRequiredError):
+        _resolve(_spec({"v": _decimal_field(DecimalDtype(5, 2), rounding="error")}), ["v"], actual, _contract("coerce"))
+    spec = _spec({"v": _decimal_field(DecimalDtype(5, 2), rounding="half_to_even")})
+    for policy in ("coerce", "evolve", "freeze"):
+        out = _resolve(spec, ["v"], actual, _contract(policy))
+        assert out.drift.type_mismatches[0].safety == "lossy"
+        assert out.emitted[0].type_action == "coerce"
+
+
+@pytest.mark.parametrize("policy", ["coerce", "evolve", "freeze"])
+def test_decimal_widening_is_not_drift(policy):
+    spec = _spec({"v": _decimal_field(DecimalDtype(6, 3))})
+    out = _resolve(spec, ["v"], {"v": DecimalDtype(5, 2)}, _contract(policy))
+    assert out.drift.type_mismatches == []
+    same = _resolve(
+        _spec({"v": _decimal_field(DecimalDtype(5, 2))}), ["v"], {"v": DecimalDtype(5, 2)}, _contract(policy),
+    )
+    assert same.drift.type_mismatches == []
+
+
+def test_decimal_narrowing_follows_rounding_policy_and_freezes():
+    spec = _spec({"v": _decimal_field(DecimalDtype(3, 1))})
+    actual = {"v": DecimalDtype(5, 2)}
+    out = _resolve(spec, ["v"], actual, _contract("coerce"))  # default policy rounds
+    assert out.drift.type_mismatches[0].safety == "narrowing"
+    with pytest.raises(DecimalConversionRequiredError):
+        _resolve(
+            _spec({"v": _decimal_field(DecimalDtype(3, 1), rounding="error")}), ["v"], actual, _contract("coerce"),
+        )
+    with pytest.raises(SchemaDriftError) as exc_info:
+        _resolve(spec, ["v"], actual, _contract("freeze"))
+    assert exc_info.value.drift.type_mismatches[0].safety == "narrowing"
+    out = _resolve(spec, ["v"], actual, _contract("evolve"))
+    assert out.emitted[0].type_action == "evolve"
+    assert out.emitted[0].effective_type == DecimalDtype(5, 2)
+
+
+def _fk_changes(child_declared, parent_type):
+    spec = _spec({"c": FieldDefinition(type=UniversalType.ANY, dtype=child_declared)})
+    fk = ForeignKey(fields=["c"], reference=ForeignKeyReference(resource="parent", fields=["id"]))
+    out = resolve_conform_output(
+        spec, available_columns=["c"], actual_dtypes=None, contract=_contract("coerce"),
+        key_fks=[fk], key_resource_name="child", schema_of=lambda name: {"id": parent_type},
+    )
+    return out.drift.key_changes
+
+
+def test_fk_flags_narrowing_not_lossy():
+    narrowing = _fk_changes(DecimalDtype(5, 2), DecimalDtype(4, 2))
+    assert [k.kind for k in narrowing] == ["fk_type_mismatch"]
+    assert _fk_changes(MountainashDtype.I64, MountainashDtype.FP64) == []          # LOSSY: not flagged
+    assert [k.kind for k in _fk_changes(MountainashDtype.I64, MountainashDtype.I32)] == ["fk_type_mismatch"]
+    assert _fk_changes(DecimalDtype(5, 2), MountainashDtype.I64) == []             # mixed pairs stay unchecked

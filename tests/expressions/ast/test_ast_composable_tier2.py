@@ -7,6 +7,7 @@ from mountainash.expressions.core.expression_nodes import (
 from mountainash.expressions.core.expression_system.function_keys.enums import (
     FKEY_SUBSTRAIT_SCALAR_STRING,
     FKEY_SUBSTRAIT_SCALAR_ARITHMETIC,
+    FKEY_MOUNTAINASH_SCALAR_ARITHMETIC,
     FKEY_MOUNTAINASH_WINDOW,
 )
 
@@ -25,27 +26,23 @@ class TestZfill:
 
 
 class TestSumHorizontal:
-    def test_sum_horizontal_two_args(self):
-        expr = ma.sum_horizontal(ma.col("a"), ma.col("b"))
-        node = expr._node
+    def test_two_args_build_one_sum_horizontal_node(self):
+        node = ma.sum_horizontal(ma.col("a"), ma.col("b"))._node
         assert isinstance(node, ScalarFunctionNode)
-        assert node.function_key == FKEY_SUBSTRAIT_SCALAR_ARITHMETIC.ADD
-        assert len(node.arguments) == 2
+        assert node.function_key == FKEY_MOUNTAINASH_SCALAR_ARITHMETIC.SUM_HORIZONTAL
+        assert [a.field for a in node.arguments] == ["a", "b"]
+        assert node.options == {"ignore_nulls": True}
 
-    def test_sum_horizontal_three_args_nested(self):
-        expr = ma.sum_horizontal(ma.col("a"), ma.col("b"), ma.col("c"))
-        node = expr._node
-        # Outer node: ADD(ADD(a, b), c)
-        assert isinstance(node, ScalarFunctionNode)
-        assert node.function_key == FKEY_SUBSTRAIT_SCALAR_ARITHMETIC.ADD
-        assert len(node.arguments) == 2
-        # Inner node: ADD(a, b)
-        inner = node.arguments[0]
-        assert isinstance(inner, ScalarFunctionNode)
-        assert inner.function_key == FKEY_SUBSTRAIT_SCALAR_ARITHMETIC.ADD
-        assert len(inner.arguments) == 2
+    def test_three_args_stay_flat_not_a_nested_add_fold(self):
+        node = ma.sum_horizontal(ma.col("a"), ma.col("b"), ma.col("c"))._node
+        assert [type(a) for a in node.arguments] == [FieldReferenceNode] * 3
+        assert [a.field for a in node.arguments] == ["a", "b", "c"]
 
-    def test_sum_horizontal_requires_two_args(self):
+    def test_ignore_nulls_false_is_recorded_as_a_raw_option(self):
+        node = ma.sum_horizontal(ma.col("a"), ma.col("b"), ignore_nulls=False)._node
+        assert node.options == {"ignore_nulls": False}
+
+    def test_requires_two_args(self):
         with pytest.raises(ValueError, match="at least 2"):
             ma.sum_horizontal(ma.col("a"))
 

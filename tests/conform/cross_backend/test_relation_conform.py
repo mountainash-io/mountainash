@@ -876,8 +876,6 @@ def test_nested_override_freeze_uses_effective_child_type():
 @pytest.mark.parametrize("action", ["coerce", "evolve", "freeze", "discard_value", "discard_row"])
 def test_native_override_reconciliation_policy(backend_name, backend_factory, action):
     from mountainash.conform.errors import SchemaDriftError
-    from mountainash.core.types import BackendCapabilityError
-    from ibis.common.exceptions import OperationNotDefinedError
     from fixtures.call_expectations import expect_call_failure
     discarding = action in {"discard_value", "discard_row"}
     values = ["1", "300", "bad"] if discarding else ["1", "300"]
@@ -892,13 +890,11 @@ def test_native_override_reconciliation_policy(backend_name, backend_factory, ac
             with pytest.raises(SchemaDriftError):
                 rel.to_polars()
             return
+        # A declared backend_type bypasses the guard: the plain engine cast still meets a null on numpy-backed pandas.
         with expect_call_failure(
-            when=discarding and backend_name in {
-                "pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy",
-                "narwhals-pyarrow", "ibis-sqlite",
-            },
-            errors=(OperationNotDefinedError,) if backend_name == "ibis-sqlite" else (BackendCapabilityError,),
-            reason="Existing null-on-failure cast capability gap (known-divergences #19/#20)",
+            when=discarding and backend_name in {"pandas", "narwhals-pandas"},
+            errors=(ValueError,),
+            reason="item 445: numpy-backed pandas cannot cast a null to integer (ValueError: cannot convert float NaN)",
         ):
             out = rel.to_polars()
     if action == "evolve":
@@ -1018,8 +1014,19 @@ def test_parameterized_timestamp_actions_preserve_policy(backend_name, backend_f
         with pytest.raises(SchemaDriftError):
             relation.to_polars()
         return
+    # format="any" has no native parser off Polars; the default format is native on DuckDB and Narwhals
+    # (SQLite stays a declared refusal) but Narwhals has no null-on-failure parse.
+    refused = (
+        backend_name not in {"polars", "polars-lazy"}
+        and action != "evolve"
+        and (
+            format == "any"
+            or backend_name == "ibis-sqlite"
+            or (backend_name != "ibis-duckdb" and action != "coerce")
+        )
+    )
     with expect_call_failure(
-        when=backend_name not in {"polars", "polars-lazy"} and action != "evolve",
+        when=refused,
         errors=(BackendCapabilityError, OperationNotDefinedError),
         reason="Existing default/arbitrary datetime parser capability",
     ):

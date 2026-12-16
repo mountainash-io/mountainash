@@ -24,9 +24,10 @@ from ..expression_nodes import (
 from ..expression_system.function_keys.enums import (
     FKEY_SUBSTRAIT_SCALAR_COMPARISON,
     FKEY_SUBSTRAIT_SCALAR_BOOLEAN,
-    FKEY_SUBSTRAIT_SCALAR_ARITHMETIC,
+    FKEY_MOUNTAINASH_SCALAR_ARITHMETIC,
     FKEY_MOUNTAINASH_SCALAR_LIST,
 )
+from .api_builders.api_builder_base import refuse_bare_str
 from .api_builders.substrait.api_bldr_conditional import SubstraitWhenAPIBuilder
 
 if TYPE_CHECKING:
@@ -172,9 +173,12 @@ def _to_substrait_node(val: Any) -> ExpressionNode:
     return LiteralNode(value=val)
 
 
+@refuse_bare_str("exprs")
 def coalesce(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """
     Return the first non-null value from multiple expressions.
+
+    A bare string is refused (BareStringArgumentError): use col("A") for a column or lit("A") for a string value.
 
     Args:
         *exprs: Two or more expressions or values
@@ -202,6 +206,7 @@ def coalesce(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpre
     return BooleanExpressionAPI(node)
 
 
+@refuse_bare_str("exprs")
 def greatest(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """
     Return the maximum value across multiple expressions (element-wise).
@@ -232,6 +237,7 @@ def greatest(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpre
     return BooleanExpressionAPI(node)
 
 
+@refuse_bare_str("exprs")
 def least(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """
     Return the minimum value across multiple expressions (element-wise).
@@ -266,16 +272,19 @@ def least(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressi
 # Polars-compatible horizontal aliases
 # ============================================================================
 
+@refuse_bare_str("exprs")
 def min_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """Return the minimum value across expressions (element-wise). Polars-compatible alias for least()."""
     return least(*exprs)
 
 
+@refuse_bare_str("exprs")
 def max_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """Return the maximum value across expressions (element-wise). Polars-compatible alias for greatest()."""
     return greatest(*exprs)
 
 
+@refuse_bare_str("exprs")
 def all_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """True where all expressions are true (element-wise). Polars-compatible horizontal AND."""
     if _builtin_len(exprs) < 2:
@@ -290,6 +299,7 @@ def all_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> Bas
     return BooleanExpressionAPI(node)
 
 
+@refuse_bare_str("exprs")
 def any_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
     """True where any expression is true (element-wise). Polars-compatible horizontal OR."""
     if _builtin_len(exprs) < 2:
@@ -309,30 +319,54 @@ def len() -> BaseExpressionAPI:
     return count_records()
 
 
-def sum_horizontal(*exprs: Union[BaseExpressionAPI, ExpressionNode, Any]) -> BaseExpressionAPI:
-    """Element-wise sum across expressions. Polars-compatible horizontal sum."""
+@refuse_bare_str("exprs")
+def sum_horizontal(
+    *exprs: Union[BaseExpressionAPI, ExpressionNode, Any],
+    ignore_nulls: bool = True,
+) -> BaseExpressionAPI:
+    """Row-wise sum across expressions. Polars-compatible ``sum_horizontal``.
+
+    Args:
+        *exprs: Two or more expressions or values (arguments).
+        ignore_nulls: Option (literal bool). ``True`` (default) skips nulls, so a row of
+            only nulls sums to 0; ``False`` makes any null operand null the row.
+
+    Returns:
+        BooleanExpressionAPI (the full builder: supports ``.alias()`` and namespaces).
+
+    Raises:
+        ValueError: If fewer than 2 arguments are provided.
+        TypeError: If ``ignore_nulls`` is not a ``bool``.
+    """
     if _builtin_len(exprs) < 2:
         raise ValueError("sum_horizontal requires at least 2 arguments")
-    from ..expression_api import BaseExpressionAPI as _BaseAPI
+    if not isinstance(ignore_nulls, bool):
+        raise TypeError(
+            f"sum_horizontal(ignore_nulls=...) requires a literal bool, got {type(ignore_nulls).__name__}. "
+            "Options must be raw Python values (see principle: arguments-vs-options.md)."
+        )
+
+    from ..expression_api import BooleanExpressionAPI
 
     operands = [_to_substrait_node(e) for e in exprs]
-    # Left-fold into nested binary ADD nodes
-    result = operands[0]
-    for operand in operands[1:]:
-        result = ScalarFunctionNode(
-            function_key=FKEY_SUBSTRAIT_SCALAR_ARITHMETIC.ADD,
-            arguments=[result, operand],
-        )
-    return _BaseAPI(result)
+    node = ScalarFunctionNode(
+        function_key=FKEY_MOUNTAINASH_SCALAR_ARITHMETIC.SUM_HORIZONTAL,
+        arguments=operands,
+        options={"ignore_nulls": ignore_nulls},
+    )
+    return BooleanExpressionAPI(node)
 
 
 # ============================================================================
 # Conditional Entry Points
 # ============================================================================
 
+@refuse_bare_str("condition")
 def when(condition: Union[BaseExpressionAPI, ExpressionNode, Any]) -> SubstraitWhenAPIBuilder:
     """
     Start a conditional when-then-otherwise expression.
+
+    A bare string is refused (BareStringArgumentError): use col("A") for a column or lit("A") for a string value.
 
     Args:
         condition: Boolean condition to evaluate
@@ -341,8 +375,8 @@ def when(condition: Union[BaseExpressionAPI, ExpressionNode, Any]) -> SubstraitW
         WhenBuilder to continue chain with then()
 
     Example:
-        >>> expr = when(col("age") > 65).then("senior").otherwise("non-senior")
-        >>> expr = when(col("score") >= 90).then("A").otherwise("B")
+        >>> expr = when(col("age") > 65).then(lit("senior")).otherwise(lit("non-senior"))
+        >>> expr = when(col("score") >= 90).then(lit("A")).otherwise(lit("B"))
     """
     from ..expression_api import BooleanExpressionAPI
 
@@ -405,12 +439,14 @@ def t_col(name: str, unknown: set[Any] | None = None) -> BaseExpressionAPI:
     """
     Create a ternary-aware column reference with optional sentinel values.
 
-    Unlike regular col(), t_col() tracks which values should be treated
-    as UNKNOWN in ternary comparisons.
+    A null is always UNKNOWN in a ternary operation on this column. ``unknown``
+    names further values that also mean UNKNOWN; it only adds to null, so
+    ``None`` in the set is accepted but redundant. To make a null a definite
+    FALSE, ``fill_null`` the column first.
 
     Args:
         name: Column name
-        unknown: Set of values to treat as UNKNOWN (default: {None})
+        unknown: Extra values to treat as UNKNOWN (null is always UNKNOWN)
 
     Returns:
         BooleanExpressionAPI for chaining ternary operations
@@ -419,11 +455,11 @@ def t_col(name: str, unknown: set[Any] | None = None) -> BaseExpressionAPI:
         >>> # Default: NULL is UNKNOWN
         >>> expr = t_col("score").t_gt(50)
 
-        >>> # Custom sentinel: -99999 means "not evaluated"
-        >>> expr = t_col("legacy_score", unknown={-99999, None}).t_gt(50)
+        >>> # -99999 means "not evaluated"; null is still UNKNOWN
+        >>> expr = t_col("legacy_score", unknown={-99999}).t_gt(50)
 
         >>> # Multiple sentinels
-        >>> expr = t_col("status", unknown={"NA", "<MISSING>", None}).t_eq("active")
+        >>> expr = t_col("status", unknown={"NA", "<MISSING>"}).t_eq("active")
     """
     from ..expression_api import BooleanExpressionAPI
 
@@ -457,6 +493,7 @@ def count_records() -> BaseExpressionAPI:
     return BooleanExpressionAPI(node)
 
 
+@refuse_bare_str("x", "y")
 def corr(
     x: Union["BaseExpressionAPI", "ExpressionNode", Any],
     y: Union["BaseExpressionAPI", "ExpressionNode", Any],
@@ -490,6 +527,7 @@ def corr(
     return BooleanExpressionAPI(node)
 
 
+@refuse_bare_str("x")
 def median(
     precision: Union["BaseExpressionAPI", "ExpressionNode", Any],
     x: Union["BaseExpressionAPI", "ExpressionNode", Any],

@@ -1,5 +1,7 @@
 """Structured Frictionless constraints execute against logical containers cross-backend."""
 
+import math
+
 import pytest
 
 import mountainash as ma
@@ -500,3 +502,57 @@ class TestCoerceFalseStructuredValidation:
         assert summary["status"] == "failed", backend_name
         failure = result.failure_cases.row(0, named=True)
         assert failure["instance_path"] == "/id", backend_name
+
+
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+def test_validation_accepts_native_non_finite_and_rejects_json_text(backend_name, backend_factory):
+    """SQLite cannot hold the native list; its JSON-text case is covered by ALL_BACKENDS tests above."""
+    spec = TableSchema(fields={"p": FieldDefinition(type=UniversalType.ARRAY)}, missing_values=[])
+    native = ma.datacontract(spec).validate_datacontract(
+        backend_factory.create({"p": [[math.inf], [1.0]]}, backend_name)
+    )
+    assert native.passes
+    text = ma.datacontract(spec).validate_datacontract(
+        backend_factory.create({"p": ["[Infinity]", "[1.0]"]}, backend_name)
+    )
+    assert {
+        row["check_id"]: row["fail_count"] for row in text.check_summaries.to_dicts()
+    } == {"p_type_format": 1}
+
+
+@pytest.mark.parametrize("backend_name", [b for b in ALL_BACKENDS if b != "ibis-sqlite"])
+def test_json_schema_over_a_native_infinity_fails_the_row(backend_name, backend_factory):
+    """SQLite cannot hold the native list. Infinity is used because some backends store NaN as null."""
+    spec = TableSchema(
+        fields={"p": FieldDefinition(
+            type=UniversalType.ARRAY,
+            constraints=FieldConstraints(json_schema={"items": {"multipleOf": 0.5}}),
+        )},
+        missing_values=[],
+    )
+    result = ValidationRunner().validate_relation(
+        ma.relation(backend_factory.create({"p": [[math.inf], [1.0]]}, backend_name)),
+        plan=compile_datacontract(spec),
+    )
+    assert {
+        row["check_id"]: (row["status"], row["fail_count"])
+        for row in result.check_summaries.to_dicts()
+    } == {"p_type_format": ("passed", 0), "p_json_schema": ("failed", 1)}
+
+
+@pytest.mark.parametrize("backend_name", ["polars", "polars-lazy", "narwhals-polars", "narwhals-pyarrow"])
+@pytest.mark.parametrize(
+    ("declared", "values"),
+    [(UniversalType.ARRAY, [[math.nan], [1.0]]), (UniversalType.OBJECT, [{"k": math.nan}, {"k": 1.0}])],
+)
+def test_validation_accepts_a_native_nan(backend_name, backend_factory, declared, values):
+    """Backends that keep NaN inside a list or struct when the test table is
+    built; DuckDB and pandas object columns store it as null."""
+    spec = TableSchema(fields={"p": FieldDefinition(type=declared)}, missing_values=[])
+    report = ma.datacontract(spec).validate_datacontract(
+        backend_factory.create({"p": values}, backend_name)
+    )
+    assert report.passes
+    assert {
+        row["check_id"]: row["fail_count"] for row in report.check_summaries.to_dicts()
+    } == {"p_type_format": 0}

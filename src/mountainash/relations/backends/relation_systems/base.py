@@ -21,8 +21,19 @@ class BaseRelationSystem:
 
     BACKEND_NAME: str = "unknown"
 
+    # Whether conform can check nested float -> integer members (list elements, struct members) for
+    # fractional values. A route without a native list-element expression keeps the direct container cast.
+    CHECKS_NESTED_FLOAT_INTEGER: bool = True
+
     def __init__(self, dialect: str | None = None) -> None:
         self.dialect = dialect
+
+    def native_projection_is_scalar(self, relation: Any, expression: Any) -> bool | None:
+        """Whether a compiled native projection expression yields one value (True) or one per row (False).
+
+        None when the route cannot tell; callers then assume per-row.
+        """
+        return None
 
     def describe_output_schema(
         self, native: Any, *, location: ExecutionLocation,

@@ -1,5 +1,268 @@
 # Changelog
 
+## Unreleased — 2026-12-14 (text to integer casts, backlog 443, 444)
+
+### Breaking
+- `conform` of text to INTEGER is a lexical integer (`[+-]?[0-9]+`) within the declared width on all nine routes. `" 2 "` (accepted on pandas, DuckDB and SQLite), `"1.5"` (became `2` on DuckDB and `1` on SQLite), `"1e3"`, `"0x10"`, `"1_000"`, `"2.0"` and junk now raise the new `InvalidTextConversionError`; a numeral outside the width raises `IntegerOverflowConversionError`. Under `discard_value` / `discard_row` the value is null / the row is dropped, now also on pandas, the four Narwhals routes and Ibis-SQLite (which have no null-on-failure cast and used to refuse the policy for text to integer). A declared `rounding` does not apply to text.
+- Float to integer overflow and non-finite values (including ±inf and `2**63`), narrow declared widths (`i8`, `i16`, `i32`, unsigned) and integer to integer narrowing raise `IntegerOverflowConversionError` on every route. pandas, Narwhals-pandas and Ibis-SQLite no longer saturate (`1e20` became `9223372036854775807`) or wrap; the other routes raised an engine error. Under `discard_value` / `discard_row` the value is null / the row dropped.
+- Text to NUMBER with surrounding ASCII whitespace is rejected with `InvalidTextConversionError` (DuckDB and SQLite accepted `" 2.5"`). Under `discard_*` the value is null / the row dropped on the routes that already support text to NUMBER discard (Polars, Polars-lazy, DuckDB); the others keep their existing refusal.
+- Default-format text to DATE is strict `YYYY-MM-DD` and calendar-valid on all nine routes: `"2026-02-30"` (SQLite rolled it over to `2026-03-02`), `"2026-1-2"` (accepted by several routes), `"2026/01/02"`, `"2026-01-02T00:00:00"` and padded dates raise `InvalidTextConversionError` (null / dropped under `discard_*`, now on every route).
+- A validation run over a conformed relation now evaluates the conform's value checks when it prepares the source, so a failing value is never validated as its in-range stand-in.
+
+### Added
+- `IntegerOverflowConversionError` and `InvalidTextConversionError` in `mountainash.conform` (messages name the field and target, never the value).
+
+### Known limits
+- Leading zeros do not count toward the range (`"000000000000000000009"` is `9`), up to 100 characters after the optional sign; a longer numeral is classified out of range (`IntegerOverflowConversionError`). Text longer than 20 characters after the optional sign whose characters before the last 20 are not all zeros is also classified out of range, even if those characters are junk.
+- An unsigned source column above the signed range (UInt64 `2**63` to INTEGER) raises `IntegerOverflowConversionError` like any other narrowing; Ibis-SQLite cannot read an unsigned 64-bit or 8-bit source column at all.
+- Text to NUMBER discard stays on Polars, Polars-lazy and DuckDB; the other six routes keep their refusal (backlog 454). Embedded NUL and Unicode whitespace are not handled; nested list/struct members and DECIMAL targets are unchanged.
+- Numpy-backed pandas routes still raise on a null reaching an integer cast (backlog 445).
+## Unreleased — 2026-12-14 (Decimal round refusal, backlog 441)
+
+### Breaking
+- `round` of a DIRECT Decimal operand on `pandas`, `narwhals-pandas` and `narwhals-pyarrow` with `pyarrow>=26.0.0` now raises `BackendCapabilityError` at compile time, naming Polars and Ibis as the alternatives. A direct operand is a column (also through `.alias`), a typed Decimal literal or an explicit cast to Decimal. Arrow's decimal round kernel loses the overflow status, so `Decimal(2,1)` `[9.5, 1.0].round(0)` silently returned `[0.0, 1.0]`. A valid Decimal round is refused too, since the check is by type, not by value.
+- Migration: round a Decimal on a Polars or Ibis route, or `cast("fp64")` then `round`. `CapabilityPolicy.trusted()` switches the gate off (the native kernel then runs and can return the wrong value).
+
+### Known limits recorded
+- **Computed Decimal expressions are not refused** (owner decision): `(a + b).round(0)`, `abs(d).round(0)` and the like are never inferred, so a computed Decimal that keeps the column's precision can still hit the Arrow carry bug on the three routes. Float and integer `round`, direct or computed, are unchanged.
+
+## Unreleased — 2026-12-12 (bare strings in column positions, backlog 402)
+
+### Breaking
+- A bare Python `str` is now refused with `BareStringArgumentError` in every position where Polars reads a bare string as a column name, instead of being read as a string literal. `ma.when(c).then("A").otherwise("B")` returned `['B', 'A', 'B']` while Polars reads columns `A` and `B`, and `ma.coalesce("s", "A")` returned the literal `'s'` on every row; both now raise, naming `ma.col("A")` for the column and `ma.lit("A")` for the string. The refused positions are the branches and condition of `when`/`then`/`otherwise`, `coalesce`, `greatest`/`least` and the `*_horizontal` functions (functions and methods), the other operand of the arithmetic and logical operators (`- * / // % ** & | ^`, in either order) and `between`/`clip`/`is_close`, `log`/`atan2`, window offsets, and the numeric or column arguments of string, list and datetime methods; see "Bare strings: column or literal" in chapter 4. Literal positions are unchanged (`fill_null("A")`, comparisons, `+`, `is_in`, string patterns and affixes). Numbers, booleans, `None`, dates and decimals are never refused. Several of these returned a silent wrong value before (`ma.sum_horizontal("a", "b")` gave `'ab'`, `col.str.concat("t")` concatenated the literal, `col.atan2("b")` gave NULL). Also new: `"f" & col`, `"f" | col` and `"f" ^ col` now route to the refusal, and `True & col`, `False | col`, `True ^ col` work as in Polars (the reflected logical operators did not exist).
+- Migration: wrap every string value in `ma.lit("A")` and every column name in `ma.col("A")`. `mountainash-rules` already does.
+
+### Added
+- `BareStringArgumentError` in `mountainash.exceptions` (a `MountainashError` and a `TypeError`) with `function`, `argument` and `value`.
+
+### Docs
+- The FAQ divergence list no longer names `remove()` and `sum_horizontal()` (both fixed earlier) and describes the refusal; chapter 4 gains "Bare strings: column or literal".
+
+## Unreleased — 2026-12-11 (result protection outside conform, backlog 408)
+
+### Fixed
+- Invalid XSD duration and partial-date lexicals no longer become NULL silently under the default throw policy when a relation `select` or `with_columns` materialises them. pandas, Narwhals pandas/polars/lazy/pyarrow and Ibis DuckDB now raise `BackendCapabilityError`; Polars keeps its own engine error and Ibis SQLite keeps its declared refusal. `failure_behavior=ma.CaseFailureBehaviour.NULL` still returns NULL, and `CapabilityPolicy.trusted()` switches the check off.
+- `conform` raises the same `BackendCapabilityError` on `narwhals-lazy` and `narwhals-pyarrow`, where it returned a silent NULL (the result-protection declaration now covers both dialects).
+
+### Changed
+- The message for several simultaneous null-emergence residues no longer says "conform"; relation verbs reach it too.
+
+### Known limits recorded
+- A bare `expr.compile(df)`, `Relation.compile()`, `explain()`, `columns` and `schema` do not carry or evaluate the check (no result frame).
+- A row-dropping operation after the verb (`filter`, `remove`, `drop_nulls`, `sort` then `head`, an inner `join`) removes the bad row before the check runs and hides it (backlog 446, strict-xfail pinned). A projection that drops the check column (`with_columns(...).select("x")`) evaluates the intermediate before the projection.
+
+## Unreleased — 2026-12-11 (Polars row frames, backlog 398 part 2)
+
+### Added
+- `.over(rows_between=(lower, upper))` now runs on Polars (eager and lazy), for `sum`, `mean`, `min`, `max`, `count`, `len`, `n_unique`, `std_dev`, `variance`, `product`, `mode`, `all`, `any`, `any_value`, `first_value`, `last_value` and `nth_value`, with every bound shape (preceding, current row, following, unbounded). It is a native `Expr.rolling` over each partition's row positions, so unsorted input, descending and multi-key ordering, no `order_by` (physical order) and no partition all follow the same row order as Ibis. Every aggregate in an expression is framed separately (`col("v") - col("v").mean()` is the deviation from the frame mean). An empty frame is NULL, as in SQL (the counting aggregates give 0); offsets larger than 2**40 rows mean unbounded.
+- A frame whose lower bound is above its upper bound raises `ValueError` when the expression is built (Ibis raised `IbisInputError`).
+
+### Changed
+- The Polars refusal of `.over(rows_between=...)` that part 1 declared is narrowed to what Polars cannot lower: `corr`, `median` and `quantile`, and an aggregate or window function (`lag`, `lead`, ranks, `cum_*`, `diff`, fills, `first_value`/`nth_value`) nested inside the arguments of a frame-sensitive call (SQL rejects it too; the inner call would be evaluated inside each rolling window, silently, or panic). Both stay `BackendCapabilityError` from a declared policy. Narwhals still refuses every frame; its message now says "Use a Polars or Ibis backend".
+- A framed window that mixes a ranking function with an aggregate is applied on Polars (Ibis still refuses it).
+
+### Fixed
+- Polars `nth_value` returns NULL beyond the partition or frame instead of raising `OutOfBoundsError`, and `nth_value(...).over("g")` no longer raises `ShapeError`.
+- A window function nested inside a framed `first_value`/`last_value`/`nth_value` (`col("v").lag().first_value().over(..., rows_between=...)`) now meets the declared nested-call refusal on Polars instead of a `ValueError` ("requires .over()") from the missing-context check.
+
+### Known divergences recorded
+- Polars evaluates a frame with rolling windows: the cost grows with the frame length, so a frame with an unbounded side on a very large partition is slow (300,000 rows in 100 partitions: `(-1, 0)` 0.03 s, `(None, 0)` 1.6 s). Use `cum_*` for running totals.
+- Ibis applies an outer `rows_between` to a `cum_*` sibling in the same expression (`cum_sum(v) + sum(v)` framed `(-1, 0)` counts the frame sum twice), unlike Polars; pre-existing, unchanged.
+- Aggregates over a frame that holds rows but only nulls follow Polars' own rule on Polars (`sum` 0, `product` 1, `all` true, `n_unique` counts the null), exactly as the unframed aggregate does; Ibis gives NULL (and counts no null). `mode` over tied counts follows each engine's own tie rule.
+
+## Unreleased — 2026-12-11 (window null ordering, backlog 398)
+
+### Fixed
+- Null sort keys now order the same way on Polars and Ibis in every window (`cum_sum`, `cum_max` and the other cumulative functions, `lag`, `lead`, `diff`, `first_value`, `last_value`, `nth_value`, and frames): they sort **after** the other values in ascending and descending order, as the window sort field's `nulls_last=True` default says. Polars sorted them first, so `col("v").cum_sum().over("g", order_by="o")` on `o=[2, null, 1, null, 3, null]` gave `[160, 20, 150, 60, 210, 120]` on Polars and `[40, 110, 30, 150, 90, 210]` on Ibis; both now give the Ibis result. An explicit `nulls_last=False` on a window sort field (built on the AST, `.over(order_by=...)` cannot set it) is honoured per key, in either direction, on Polars and Ibis. Rank functions are unchanged (they skip null keys).
+- A window that holds a rank-family function (`percent_rank() + lag(v)` over several order keys) orders every call in it by the rank ordering on Polars and Ibis alike: rows whose keys are all null last, a partially-null row's null key first, in either direction. Polars applied nulls-last to the `lag`/`lead` beside the rank while Ibis used the rank ordering. Composites without a rank keep nulls last.
+
+### Known divergences recorded
+- Narwhals `.over(order_by=)` has no null-placement option, so Narwhals windows sort null keys where the underlying engine does (first on the Polars- and PyArrow-backed routes in the probes), unlike Polars and Ibis. Pinned with strict expectations in `test_window_null_order.py`.
+
+## Unreleased — 2026-12-11 (Decimal round at high scale, #484 follow-up)
+
+### Fixed
+- `round(s, mode=...)` on a Decimal no longer fails or returns a wrong value near the type's limits. Ibis-DuckDB raised `ConversionException`/`OutOfRangeException` for `Decimal(37, 37)` at `s=-1` (the quantum did not fit the comparison type), for `Decimal(38, 37)` `5` at `s=-1` (doubling the remainder overflowed) and for a carry into the saturated source type (`Decimal(38, 38)` `0.5` at `s=0`, `Decimal(38, 37)` `9.5` and `Decimal(38, 38)` `0.95` truncated). Direct Polars overflowed on the same truncations and on the remainder doubling. Ibis-SQLite returned `5` for `5` and `1` for `0.5` (half-to-even) because parity came from the text `"5.0"`/`"1.0"`.
+- Ibis-DuckDB and Polars decide ties from the integer part and an exact remainder, never from a value above `|x|`; the Ibis result of a negative-digit round is `Decimal(min(38, p + 1), 0)` so a carry into a new digit is kept. Ibis-SQLite rounds a decimal column (REAL there) with the float arithmetic and returns the same result types.
+
+### Known divergences recorded (strict, in `test_decimal_round_sweep`)
+- Polars keeps the operand's scale, so a rounded value needing more than `38 - scale` integer digits raises `ComputeError`/`InvalidOperationError` (Narwhals-Polars: same). Ibis-DuckDB raises when a negative-digit result exceeds 38 digits. Ibis-SQLite holds about 16 digits: past 2**52 units of the kept digit `to_zero` returns the value rounded to the result scale.
+- pyarrow routes (pandas, Narwhals-pandas, Narwhals-PyArrow) keep the input precision: a carry that does not fit raises `ArrowInvalid` (or is wrong), `Decimal(p, p)` refuses `s=0`; Narwhals-PyArrow ties stay half away (NW-MATH-11); Narwhals routes refuse `half_away_from_zero`/`to_zero`.
+
+## Unreleased — 2026-12-10 (conform conversions, backlog 432, 350)
+
+### Breaking
+- Conversions that lose fractional digits in `conform` (float to integer, Decimal scale reduction, including native integer declarations, nested children and dtype-only list/struct declarations) now follow a rounding policy instead of failing. The built-in default is `half_to_even`; `FieldDefinition.rounding` sets it per field and the new `TableSchema.rounding` (serialised as `x-mountainash.rounding`) sets a schema-wide default. Precedence: field, then schema, then built-in. Allowed values: `half_to_even`, `half_away_from_zero`, `to_zero`, and `"error"` (the strict form: `FractionalIntegerConversionError` for float to integer, `DecimalConversionRequiredError` for Decimal). **Breaking:** float to integer no longer truncates silently (Polars, pandas, SQLite) or half-even rounds only on DuckDB, it rounds half-to-even everywhere; Decimal scale reduction without a declared rounding no longer raises. Narwhals routes accept `half_to_even` and refuse `half_away_from_zero`/`to_zero` (narwhals#3698); Narwhals-on-PyArrow `half_to_even` ties follow NW-MATH-11. Under `"error"` a per-row check raises the typed error; it travels as a column, so a later row-dropping operation (for example a filter on the converted value) can remove a fractional row before the terminal check (a backlog item covers the redesign). Under a rounding mode no check is compiled. Bare `ma.col(...).cast("i64")` keeps engine semantics. `rounding` is valid on integer fields and round-trips through `x-mountainash.rounding`.
+- Boolean to text in `conform` is `true`/`false` on every route (pandas was `True`/`False`, Ibis-SQLite `1`/`0`); null stays null.
+- A value outside the declared true/false tokens (including an integer such as `2` declared Boolean) raises the new `InvalidBooleanValueError` instead of leaking the engine's sentinel error. Ibis-SQLite's throw-mode refusal is now a declared capability fact (`SQLite CAST leniency`); use `data_type: discard_value` there.
+- Narwhals routes: float list/array elements and struct members declared integer are NOT checked for fractional values (Narwhals has no list-element expression, now a declared information fact); on Narwhals backends nested float to integer conversion keeps the container cast, which truncates fractional values, instead of applying the rounding policy.
+
+### Fixed
+- Ibis-DuckDB bytes to text decodes UTF-8 (it returned the escaped form `\xC3\xA9`); invalid UTF-8 raises, or is null under the null policy.
+- Default-format text to datetime (`YYYY-MM-DDTHH:MM:SS[.f][Z|±HH:MM]`, offsets normalised to UTC) is native on Ibis-DuckDB and all four Narwhals routes (was a `BackendCapabilityError`); Ibis-SQLite remains a declared refusal. Narwhals has no null-on-failure parse, so the null policy stays refused there.
+- Polars default datetime parse keeps nanoseconds on a declared nanosecond field (backlog 350); other fields keep microseconds.
+
+### Known divergences recorded (pre-existing, strict-xfail pinned in the conversion matrix)
+- Text to integer: surrounding whitespace is accepted on pandas, DuckDB and SQLite and rejected elsewhere; `"1.5"` becomes `2` on DuckDB and `1` on SQLite instead of failing. Text to date: SQLite rolls `2026-02-30` over to `2026-03-02`. Number to text spelling (`1` vs `1.0`, `1e-07` vs `1e-7`, SQLite `1.0e-07`) is incidental.
+- Float to integer with `rounding="half_to_even"` on Narwhals-on-PyArrow rounds ties away from zero (NW-MATH-11); `half_away_from_zero`/`to_zero` are refused on Narwhals routes (narwhals#3698).
+
+## Unreleased — 2026-12-11 (native structured values, backlog 249)
+
+### Fixed
+- Native `ARRAY`/`OBJECT` columns keep non-finite numbers, binary members and map values when another column holds JSON text. They were unexpectedly rejected with `ConformTransformError`, nulled or dropped under `discard_value`/`discard_row`, filled a second time, or reshaped. JSON text such as `"[NaN]"` and `"[Infinity]"` is still invalid.
+- Validation no longer fails `type_format` for a native list or struct holding a non-finite number.
+- A `jsonSchema` constraint over a value containing a non-finite number fails that row; it used to stop the check with an error.
+- A GeoJSON value holding a `NaN` or an infinity anywhere (for example in a feature's `properties`) fails the `geojson` check with a `geojson.number` diagnostic at that location. Only non-finite coordinates were reported before. This affects GeoJSON held in a native struct; GeoJSON text was already rejected at `type_format`.
+- A JSON-text `null_fill` (for example `"[1]"`) on a native list or struct column is decoded and applied. It used to raise a cast error, or return the fill text as a string column. An invalid fill fills nothing.
+- Native columns conformed with `discard_value` or `discard_row` can be filtered, sorted and used as keys.
+- Python lists and dicts in a pandas object column may hold infinities and `bytes`.
+
+## Unreleased — 2026-12-10 (structured lineage, backlog 249 F4)
+
+### Fixed
+- Relations conformed separately to the same `ARRAY`/`OBJECT` declaration can be concatenated. `ma.concat([a.conform(spec), b.conform(spec)])` raised `UnsupportedStructuredTransportUse` because the two plans came from different conform nodes.
+- A native list or struct column can be filtered, sorted, de-duplicated, exploded and used as a key after `conform`, as it can before. These raised `UnsupportedStructuredTransportUse`, which is meant for values that decoding can still change. Still rejected: JSON-text and opaque (pandas object) columns, and native columns conformed with an applied `discard_value` or `discard_row` action.
+- Concatenating pandas relations that carry JSON-text structured fields no longer adds an `__index_level_0__` column to the result.
+
+## Unreleased — 2026-12-10 (demand-driven local validation view, backlog 249 F1)
+
+### Changed
+- Validation reads source values into Python only when a check needs them: `ValueRule`s, `required` on a structured (transported) field, foreign keys, and keyed identity on a source with structured fields. Row, scalar and relation checks run in the backend and move only counts and failure rows. All consumers in a run share one read.
+- Keyed identity on plain columns (`RowIdentity("keyed", ...)` with no structured fields) is checked with native aggregate queries using the backend's own key equality. Diagnostics and `IdentityInvalidError` are unchanged.
+- If the shared read fails, only the checks that need local values report `"error"`; other checks run. When keyed identity needs the read, every check reports `"error"`, as a preparation failure does.
+- `ValidationResult._materialized_source` is kept only for a failed datacontract `Validator` run, where `processor.pivot_all_fields()` and `interpolate_messages()` need it; other results no longer retain the source.
+
+### Removed
+- `DAGMaterializationSession.diagnostic_view()` and the `isolate_failures` constructor argument. Neither was used by any execution or validation path (backlog 249 F5).
+
+## Unreleased — 2026-12-10 (schema declarations, backlog 410, 281, sweep 434)
+
+### Fixed
+- `ma.table_schema(columns, **metadata)` forwards every `TableSchema` keyword (`fields_match`, `missing_values`, `unique_keys`, `foreign_keys`, ...); `fields_match="open"` was silently dropped. Unknown keywords raise `TypeError`, as the constructor does
+- `FieldDefinition.type` is normalised through `parse_universal`, so it is always a `UniversalType` after construction. String forms such as `"year"`, `"yearmonth"`, `"geopoint"`, `"array"` and `"list"` with `item_type` now conform exactly like the enum form (they raised `AttributeError` or `ConformTransformError`). `type=None` still means `any`
+- A resource with a `schema` or a `dialect` is tabular: `DataPackage.to_relation_dag()` makes it a relation instead of an asset. The stored descriptor (`type`, `format`) is never rewritten
+
+### Changed
+- Unknown `FieldDefinition.type` names (`"nonsense"`, `"Integer"`) raise `UnknownDtypeError` at construction
+- `to_relation_dag(overrides=...)` raises `OverrideTargetNotTabular` for an override naming a non-tabular resource (it was dropped silently) and `UnknownOverrideTarget` for a name no resource has (message lists the valid names); both raise before anything is built
+- Drift reports now carry four cast-safety categories: `CastSafety.LOSSY` (`I64`/`U64` to `FP64`, `TIMESTAMP` to `DATE`, decimal pairs that only drop scale) and `CastSafety.NARROWING` (decimal pairs that lose integer digits). LOSSY is reported (`TypeDrift.safety == "lossy"`, `action == "coerce"`) and never enforced: the cast proceeds under every `data_type` policy and `freeze` does not raise. An integer column declared `number` now reports one `lossy` drift item (it reported none). NARROWING behaves as UNSAFE. The foreign-key check flags NARROWING and UNSAFE pairs, not LOSSY
+- Behaviour change, decimals: a LOSSY decimal pair such as `Decimal(5,3)` to `Decimal(5,2)` under `data_type="evolve"` or `"freeze"` now casts by the effective rounding policy (default `half_to_even`; policy `"error"` raises `DecimalConversionRequiredError`) instead of keeping the source type or raising `SchemaDriftError`. It is reported as `lossy`
+- Behaviour change, decimals: a lossless decimal widening (`Decimal(5,2)` to `Decimal(6,3)`, `Decimal(38,3)`) is no longer drift, is a plain cast with no rounding, and is accepted under rounding policy `"error"`
+
+## Unreleased — 2026-12-10 (windows and ranks, backlog 398, 376)
+
+### Fixed
+- Ibis `.over(rows_between=...)` frames with preceding bounds: `(-1, 0)` and `(-2, -1)` raised `IbisInputError` and `(-1, 1)` returned a shifted frame. Preceding offsets are now signed as Ibis expects, so every frame shape matches SQL `ROWS BETWEEN` on DuckDB and SQLite (backlog 398 part 1).
+- A row whose sort keys are all null gets a null rank for `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist` and `ntile` on every backend; with several sort keys a partially-null row is ranked with its null keys first. DuckDB and SQLite ranked null keys last, Polars `percent_rank`/`cume_dist` ranked nulls first and treated ties as distinct, `ntile` was 0-based on Ibis and used `floor(i*n/N)` sizes on Polars; it is now 1-based with SQL bucket sizes, over the ranked rows only. Narwhals multi-key ranks order null keys first (they ranked them last). `percent_rank` is `0.0` when one row is ranked (backlog 376).
+
+### Changed
+- `.over(rows_between=...)` is refused with `BackendCapabilityError` on Polars (it silently returned whole-partition results; row-frame lowering is backlog 398 part 2) and on every Narwhals dialect, through a declared GATE/BLOCK policy keyed on the new `__window__.framed` window-shape fact. Ibis (DuckDB, SQLite) refuses one framed `.over()` expression that mixes a rank function with an aggregate, because the rank function drops the frame.
+- `percent_rank`, `cume_dist` and `ntile` on Narwhals raise `BackendCapabilityError` through a declared gate (was a backend-raised `NotImplementedError`).
+## Unreleased — 2026-12-10 (round half-to-even, backlog 244, sweep 434)
+
+### Breaking
+- `round()` ties now go to even on every backend except Narwhals-on-PyArrow floats. Ibis-DuckDB and Ibis-SQLite rounded ties away from zero (`2.5 → 3`, `round(2)` of `0.125 → 0.13`); they now match Polars, pandas and Narwhals (`2.5 → 2`, `0.12`). Float `round(0)` on Ibis returns float64 (was int64) and no longer raises on `inf`/`1e307`. Callers relying on half-away use `round(n, mode="half_away_from_zero")`.
+
+### Fixed
+- `round(-1)` (negative `decimals`) no longer raises `OverflowError` on Polars and Narwhals-Polars, and rounds integers exactly over the whole int64 domain on Polars, Narwhals-Polars and Ibis. Decimal `round` on Ibis-DuckDB is exact (no float intermediate) and honours `mode`.
+
+### Added
+- `round(decimals, mode=)` with `"half_to_even"`, `"half_away_from_zero"`, `"to_zero"`. Narwhals routes accept `"half_to_even"` and refuse the other two through a declared capability policy (narwhals#3698).
+
+### Known divergences (declared, strict-xfail pinned; NW-MATH-11)
+- Narwhals-on-PyArrow rounds float and Decimal ties half away from zero (`round(0)` of `2.5` is `3.0`) and for negative `decimals`: Narwhals' PyArrow `Expr.round` has no mode (narwhals#3698) and no dtype-free Narwhals expression can correct it. It, and PyArrow-backed pandas, raise `ArrowInvalid` when `x * 10**decimals` overflows (`round(1e307, 2)`); both PyArrow routes cannot round int64 to 19 or more negative digits; numpy-backed pandas rounds large int64 through float.
+- Narwhals-on-Polars `round(-k)` on an integer column keeps exact values but widens the dtype when `10**k` exceeds the integer range (Int8 `round(-3)` returns Int16): Narwhals cannot see the operand dtype. Polars and Ibis keep the dtype.
+- PyArrow-backed pandas and Narwhals-on-PyArrow `Decimal` `round` keep the input precision: a carry into a new digit (`Decimal(2,1)` `9.5.round(0)`) overflows silently and negative digits beyond `precision - scale` raise `ArrowInvalid`; native pyarrow float `round` also returns values within one ulp of a representable result unchanged (`round(1.9000000000000001, 1)`).
+- Floats of magnitude 2**52 or more with negative `decimals` can be one ulp inexact on Polars-engine routes (`round(5.4340135638844944e23, -1)`), pinned by `test_large_float_negative_decimals`.
+## Unreleased — 2026-12-10 (relation verbs, backlog 405, 406)
+
+### Fixed
+- `Relation.unique("col", ...)` returns whole rows on every backend; Ibis returned only the key columns. `keep="none"` keeps only keys that occur once everywhere; `keep="any"` returns one whole row per key; an invalid `keep` raises `ValueError`; schema inference reports the full input schema for subset `unique` (backlog 406).
+- `top_k`/`bottom_k` rank nulls after every non-null value on every backend, as Polars does; Polars/pandas/Narwhals ranked them first (backlog 405).
+
+### Added
+- `Relation.sort(..., nulls_last=False)` (`bool` or one bool per column; Narwhals-backed sources refuse mixed values with `BackendCapabilityError`).
+- `Relation.unique(..., maintain_order=False, order_by=None)`. Keyed `keep="first"`/`"last"` and `maintain_order=True` follow input row order on Polars, pandas and Narwhals-eager, and raise `BackendCapabilityError` on Ibis and Narwhals-lazy unless `order_by=` is given; whole-row `unique(keep="first"/"last")` is ordinary DISTINCT everywhere (backlog 406).
+
+### Breaking
+- `sort` puts nulls FIRST by default in both directions on every backend, matching Polars. Polars-backed and Ibis relations previously put nulls last; pandas/Narwhals already put them first. Pass `nulls_last=True` for the old placement. Window `order_by` null placement is unchanged (backlog 405).
+- `unique` on the Ibis Polars backend with columns or `keep` raises `BackendCapabilityError` (it lowers to a window function that backend lacks, IB-REL-01); it returned key columns only before.
+
+## Unreleased — 2026-12-10 (captured-source reuse, backlog 435)
+
+### Changed
+- Validating an untouched `snapshot()` (with `validate_relation`, or as a `RelationDAG` resource) uses the snapshot as the prepared source instead of preparing it again: no second owned copy on Ibis, no second collect on Polars, and no source read unless a check needs local values. Relations derived from a snapshot, runs with a `plan=` or a different `backend=`, and other placements prepare as before.
+
+## Unreleased — 2026-12-10 (ternary semantics, backlog 396, 423, 424)
+
+### Breaking
+- `ma.t_col(name, unknown={...})` sentinels are additive: a null is always UNKNOWN. A set that omitted `None` used to turn a null into FALSE (and, on pandas, `t_ne` into TRUE); it now gives UNKNOWN on every operation and backend. Callers who relied on null → FALSE must `fill_null` first. `{None}` and `set()` are accepted and equal the default (backlog 396).
+
+### Fixed
+- `Relation.filter(ternary_expr)` and `remove(...)` booleanize a non-terminal ternary predicate with `t_is_true` on every backend (Polars and Ibis raised, pandas raised `KeyError`, Narwhals-Polars silently kept UNKNOWN/FALSE rows); a terminal booleanizer such as `t_maybe_true()` is never re-wrapped. `select`, `with_columns` and aggregates keep raw -1/0/1 (backlog 423).
+- A Boolean column or Python `True`/`False` used as an operand of `t_and`/`t_or`/`t_not`/`t_xor`/`t_xor_parity` is read as ternary (True=1, False=-1, null=0) on every backend. Bare columns are coerced at compile time from resolved column metadata, so ternary integer columns (-1/0/1) keep working; a float or text column raises the new `TernaryOperandTypeError`, and a column whose type cannot be read (pandas object dtype, a missing column) or a `ma.native(...)` operand raises `BackendCapabilityError`. `False` used to read as UNKNOWN on Polars and Narwhals and failed with untyped errors on pandas and Ibis (backlog 424).
+
+### Added
+- `TernaryOperandTypeError` in `mountainash.exceptions`.
+
+## Unreleased — 2026-12-10 (GeoJSON residuals, backlog 404)
+
+### Fixed
+- A field declared `type=GEOJSON` with a JSON text source passes through conform unchanged on every backend, as ARRAY and OBJECT text does; the `<field>_type_format` and `<field>_geojson` checks decode it. Compiled contracts now validate on all nine backends (valid passes, invalid fails row-level, null passes) instead of reporting `error` outside Polars. Invalid text no longer throws in conform: it fails `type_format(geojson)`.
+- Nested GEOJSON members and ARRAY elements decode JSON text before the GeoJSON checks (`/shape geojson.object` no longer fails valid text), and struct-typed members and elements are serialized to JSON text in conform, so valid values pass and null-coordinate rows fail row-level instead of erroring with a struct-to-string cast.
+- A decoded object or array reaching a JSON-dtype leaf in structured transport (a GEOJSON member of OBJECT text, a GEOJSON element of ARRAY text) is carried as compact JSON text instead of failing with `BackendCapabilityError: Structured conversion to JSON is unsupported by direct Arrow casting`, so these payloads validate on all nine backends (backlog 404).
+
+### Changed
+- Struct-typed GEOJSON sources, and `parse_geojson`/`serialize_geojson` directly, are refused outside Polars through a declared GATE/BLOCK capability policy (`BackendCapabilityError` with the function key) instead of a raw `NotImplementedError`, on every Narwhals and Ibis dialect.
+
+## Unreleased — 2026-12-09 (correctness sweep P0, backlog 434)
+
+### Fixed
+- `Relation.remove(predicate)` keeps rows whose predicate is NULL, as Polars `remove` does; it dropped them because it was lowered as `filter(~predicate)` (backlog 407).
+- `ValueRule` rejects option keys its validator does not accept with a `CheckDeclarationError` naming the unknown key and the accepted keys, for every `ValueValidatorKey`; a misspelt key such as `alowed` was accepted and ignored (backlog 419).
+- `to_typed_named_tuples` and `to_index_of_typed_named_tuples` annotate every column with the Python type its values have, from the canonical dtype mapping (`datetime.date`, `datetime.datetime`, `datetime.time`, `datetime.timedelta`, `decimal.Decimal`, `bytes`, `list[element]`, `dict` for structs and maps, `Any` where no scalar type exists). Date, timestamp and time columns were annotated `str` while the values were `date`/`datetime`/`time` objects (backlog 411).
+- `to_dataclasses` and `to_pydantic` raise the new `MissingModelFieldsError` (a `ValueError`, importable from `mountainash.exceptions`, carrying `model`, `missing_fields` and `columns`) when a required field has no column, instead of filling it with `None`; a field with a default and no column keeps its default, and `apply_defaults=True` still replaces null values by defaults (backlog 411).
+- `ma.relation([...])` over Pydantic models or named tuples reports its columns (and, for Pydantic, the declared scalar dtypes, like dataclasses) before collect; `.columns` and `.schema` were `[]`/`{}` while `to_dicts()` returned the fields. Pydantic names follow `model_dump`: declared fields not marked `exclude` (under `serialization_alias`/`alias` when `serialize_by_alias` is set), then held `extra="allow"` members, then computed fields, read from declarations without reading any row value. A model with a custom `model_serializer` or an `exclude_if` field has no declarable shape: its `.columns` is empty and `collect_schema()` raises `IncompleteSchemaError` (backlog 425).
+- GeoJSON validation of text: the GEOJSON, GEOJSON_WINDING and TOPOJSON value rules and `TYPE_FORMAT` with `type="geojson"` decode JSON text with conform's strict structured loader, so a field declared `type=GEOJSON` no longer fails `<field>_type_format` and `<field>_geojson` on every non-null row. Valid GeoJSON passes, invalid GeoJSON fails with row-level failure cases, text that does not decode fails `TYPE_FORMAT` and is unknown to the other rules, and an already-decoded mapping is still accepted. Residuals are closed in the entries below (backlog 404).
+- A `typing.Literal` annotation whose values share one exact type (`str`, `int` or `bool`; `bool` is not `int`) normalizes to that scalar type, so dataclass and Pydantic extraction type `Literal["public", "internal"]` as a string instead of `any` plus an "unrecognized type hint" warning. Literals of mixed types, `bytes`, `Enum` members or `None` raise `UnknownDtypeError` (extraction keeps its `any` fallback for them); `bytes` stays out because extraction lowers binary declarations to a string column that ingress refuses for bytes values, which also fails a plain `bytes` field. The allowed values are not retained as a constraint (backlog 339).
+
+### Breaking
+- The `preserve_dates` keyword of `to_typed_named_tuples` and `to_index_of_typed_named_tuples` is removed: annotations always name the value type, so `preserve_dates=False` (the default) existed only to mislabel date, timestamp and time columns as `str` (backlog 411).
+## Unreleased — 2026-12-09 (execution observability, backlog 375)
+
+### Added
+- `ma.observe_executions()` reports the logical backend executions performed inside a block: forced source preparations, terminal result fetches (including `snapshot()`, scoped `capture()` and `fingerprint()`), cross-backend transfers and diagnostic views, on every backend. Ibis `collect()` and `to_ibis()` return the Ibis plan unexecuted and count nothing. One count may be several native statements; schema introspection is not counted. Each event is also logged at DEBUG on `mountainash.relations.execution`.
+- `ValidationResult.execution_counts`: the counts for a `validate_relation` run, and per resource and for the foreign-key pass in `validate_dag`. A run of N row checks of which F fail is one source preparation plus N + F result fetches.
+
+## Unreleased — 2026-12-07 (PyData Arrow boundary, backlog 121, 126, 127, 388)
+
+### Breaking
+- `PydataIngress.convert` (and the factory and every handler) returns an Arrow table for Python values instead of a Polars frame. Dictionaries of existing native Series, native frames and any result holding a column of Python objects Arrow cannot represent (UUID, `Path`, `Enum`, arbitrary objects, timezone-aware `time`) stay Polars frames; those columns are Polars `Object` columns holding the original instances and are Polars-only. `ma.relation(python_data)` keeps its Polars location and its API.
+- Construction no longer samples: undeclared columns are typed from every value, so a late float turns an int column into `double`, sparse row keys and struct fields are never dropped, and an undeclared `Decimal` column is the smallest `decimal(p, s)` instead of `decimal(38, s)`.
+- Construction only represents values. These succeeded before and now raise `PydataConstructionError` (a `ValueError`, importable from `mountainash.exceptions`, naming the column, the offending value's type and its first row): a column mixing text and numbers, Booleans and numbers, bytes and text, naive and aware datetimes, dates and datetimes, several time zones, `Decimal` and float, an int above 2^53 beside floats, an int at or above 2^63; a declared String holding numbers, Booleans, dates or bytes; a declared Integer holding fractional floats or text; a declared Boolean/Date/Datetime holding numbers or text. Convert with `conform` (or a Python custom converter) instead. `Decimal` NaN/Infinity and a 77-digit `Decimal` are errors too.
+- Target conformance of Python data is the shared `Relation.conform` for every input shape. A field with `rename_from` now replaces its source (`raw` → `new` gives `new` plus the untouched columns, not `raw, new`), the target schema's `fields_match` applies (the former augmenting behaviour of list-of-dict, dict-of-list, dataclass and Pydantic input needs `fields_match="open"`), and row filters and failure policies are the shared ones. Python-only custom converters still see the original values once per target, and a column read only by such converters is no longer constructed.
+- Declared columns are exact at every depth: a declared integer accepts integral floats (`[[2.0]]` into `list<int64>`), a declared timestamp/time/duration unit or float width that would drop precision raises, and empty inputs keep their declared typed zero-length columns (`()` and `[{}]` stay one row with no columns).
+- Declared exactness also holds inside `map` and `dictionary` declarations (a fractional float into a declared integer map value or dictionary raises instead of truncating); a declared decimal, fixed-size binary, fixed-size list or nanosecond timestamp/duration that a value overflows names the offending value's type and row; an extended-precision NumPy float (`longdouble`) that a double cannot hold exactly, and a UTC offset that is not whole minutes, raise `PydataConstructionError`.
+- The default ingress handler (scalar dictionaries, NumPy arrays, generators and iterators) builds Arrow like every other handler and reads a generator completely, so a late float no longer truncates earlier integers. Native frames stay Polars frames.
+- Python egress reads map columns as dictionaries, rounds negative nanosecond timestamps down (as Polars rows do), and narrows nanosecond values inside maps and dictionaries. Importing a `decimal256` column nested in a map (or a union) into Polars is a `BackendConversionError`, not a panic.
+- Model annotations of `datetime`/`time` no longer fix the Arrow type of a column that has values (they only type an all-null column), and `categories`-only or duration/year/geo declarations no longer constrain construction.
+- Arrow export of a Polars `Object` column (`to_pyarrow`, `to_pandas`, `to_ibis`, a transfer to another backend, Narwhals over Polars, the logical snapshot) raises `BackendConversionError` instead of producing pointer bytes; importing a `decimal256` column into Polars or Narwhals over Polars raises `BackendConversionError` instead of panicking.
+- Python outputs (`to_dict(s)`, `to_tuples`, `to_named_tuples`, `to_typed_named_tuples`, `to_index_of_*`, `to_dataclasses`, `to_pydantic`) read the result's own Arrow export; Polars-native results are read as Polars so `Object` columns return the original objects. Python values are unchanged (timestamps stay `datetime`, nanoseconds truncated to microseconds). `to_narwhals` keeps a pandas, Polars or Arrow result's native implementation; `to_dict_of_series_pandas` keeps the pandas index.
+- Internal modules removed with no replacement: `EgressFromPolars`/`EgressPydataFromPolars` (now `mountainash.pydata.egress.egress_pydata.EgressPydata`), `DataFrameEgressFactory`, `BaseEgressDataFrame`, `EgressToPythonData`, `apply_hybrid_egress_conversion`, and the Polars-specific ingress helpers `apply_hybrid_conversion*`, `apply_native_conversions_to_dataframe`, `apply_custom_converters_to_dict(s)`.
+
+### Added
+- `PydataConstructionError`.
+
+### Fixed
+- `ma.sum_horizontal` now matches `pl.sum_horizontal` (backlog 397): nulls are skipped (a row of only nulls sums to `0`), it returns the full expression builder so `.alias()` works, and `ignore_nulls=False` restores null propagation. It is a dedicated `FKEY_MOUNTAINASH_SCALAR_ARITHMETIC.SUM_HORIZONTAL` node instead of a nested `+` fold. On Ibis, operand dtypes come from the input table's schema (both option values; Booleans are cast to integers); text and `ma.native(...)` operands, or compiling without an input table, raise `BackendCapabilityError`.
+
+### Changed
+- Known differences from Polars, as strict expected failures with capability facts: Boolean operands return `int64` (not `uint32`) and narrow-integer sums widen on Ibis (DuckDB one step, SQLite to `Int64`); SQLite returns `inf` for `-inf + inf` rows and has no UInt64/decimal/duration; Narwhals has no native `ignore_nulls`, fails on Arrow-backed Booleans (both option values) and (PyArrow) null literals, and treats pandas NaN as null.
+
+### Known limits
+- Conversions `conform` lacks on some backends (text to datetime on Ibis-DuckDB/SQLite and every Narwhals backend, text to Boolean on SQLite, UTF-8 bytes to text on DuckDB, float to int with a chosen rounding mode) raise the existing typed capability error. They are tracked as backlog 432.
+- Pandas destinations keep their NumPy-backed import policy (NaN and null collapse, nullable large ints widen to float).
+
 ## Unreleased
 
 ### Changed

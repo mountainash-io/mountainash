@@ -118,6 +118,24 @@ def assert_prepared_owned_open(prepared: Any) -> None:
             assert_owned_open(node.dataframe)
 
 
+def reusable_snapshot_leaf(node: Any) -> Any | None:
+    """The leaf of an untouched open snapshot, else ``None``.
+
+    The leaf must carry its own owned state (Ibis: its root op), not merely
+    depend on one: a plan over a snapshot still needs evaluating.
+    """
+    from mountainash.relations.core.relation_nodes import ReadRelNode
+
+    if not isinstance(node, ReadRelNode):
+        return None
+    leaf = node.dataframe
+    anchor = leaf.op() if is_ibis_table(leaf) else leaf
+    entry = _states.get(id(anchor))
+    if entry is None or entry[0]() is not anchor or entry[1].closed:
+        return None
+    return leaf
+
+
 def enqueue_owned_drop(connection: Any, owner_thread: int, name: str) -> None:
     """Transfer an unreused identifier to the queue without database calls."""
     with _pending_lock:

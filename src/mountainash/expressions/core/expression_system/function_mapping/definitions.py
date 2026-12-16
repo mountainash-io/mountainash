@@ -922,7 +922,7 @@ def _builtin_function_definitions() -> tuple[ExpressionFunctionDef, ...]:
             substrait_name="parse_datetime_default",
             is_extension=True,
             protocol_method=SubstraitScalarDatetimeExpressionSystemProtocol.parse_datetime_default,
-            options=("failure_behavior",),
+            options=("failure_behavior", "time_unit"),
         ),
         ExpressionFunctionDef(
             function_key=FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_XSD_DURATION,
@@ -1765,6 +1765,15 @@ def _builtin_function_definitions() -> tuple[ExpressionFunctionDef, ...]:
             is_extension=True,
             protocol_method=MountainAshScalarTernaryExpressionSystemProtocol.to_ternary,
         ),
+        ExpressionFunctionDef(
+            function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.TERNARY_OPERAND,
+            projection_rule=PROPAGATE_FIRST,
+            substrait_uri=MountainashExtension.TERNARY,
+            substrait_name="ternary_operand",
+            is_extension=True,
+            protocol_method=MountainAshScalarTernaryExpressionSystemProtocol.ternary_operand,
+            type_arguments=("x",),
+        ),
         # Ternary constants
         ExpressionFunctionDef(
             function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.ALWAYS_TRUE,
@@ -1818,6 +1827,15 @@ def _builtin_function_definitions() -> tuple[ExpressionFunctionDef, ...]:
             is_extension=True,
             protocol_method=MountainAshScalarArithmeticExpressionSystemProtocol.floor_divide,
         ),
+        ExpressionFunctionDef(
+            function_key=FKEY_MOUNTAINASH_SCALAR_ARITHMETIC.SUM_HORIZONTAL,
+            projection_rule=PROPAGATE_FIRST,
+            substrait_uri=MountainashExtension.ARITHMETIC,
+            substrait_name="sum_horizontal",
+            is_extension=True,
+            options=("ignore_nulls",),
+            protocol_method=MountainAshScalarArithmeticExpressionSystemProtocol.sum_horizontal,
+        ),
     ]
 
     # ========================================
@@ -1853,6 +1871,15 @@ def _builtin_function_definitions() -> tuple[ExpressionFunctionDef, ...]:
             is_extension=True,
             options=("precision", "scale", "rounding", "failure_behavior"),
             protocol_method=MountainAshScalarValueExpressionSystemProtocol.decimal_cast,
+        ),
+        ExpressionFunctionDef(
+            function_key=FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_RESCALE_ROUND,
+            projection_rule=PROPAGATE_FIRST,
+            substrait_uri=MountainashExtension.VALUE,
+            substrait_name="decimal_rescale_round",
+            is_extension=True,
+            options=("s", "rounding"),
+            protocol_method=MountainAshScalarValueExpressionSystemProtocol.decimal_rescale_round,
         ),
         ExpressionFunctionDef(
             function_key=FKEY_MOUNTAINASH_SCALAR_VALUE.TEXT_VALUE,

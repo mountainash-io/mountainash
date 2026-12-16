@@ -8,10 +8,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from mountainash.core.constants import CONST_TERNARY_LOGIC_VALUES
+
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_TERNARY
-from mountainash.expressions.core.expression_nodes import ScalarFunctionNode, ExpressionNode
+from mountainash.expressions.core.expression_nodes import (
+    ScalarFunctionNode, ExpressionNode, LiteralNode, FieldReferenceNode,
+)
 from mountainash.expressions.core.expression_protocols.api_builders.extensions_mountainash import MountainAshScalarTernaryAPIBuilderProtocol
 from mountainash.expressions.membership.classify import classify_members
 from mountainash.expressions.membership.encode import encode_membership
@@ -87,6 +91,45 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
                 arguments=[node],
             )
         # Non-ScalarFunctionNode (LiteralNode, FieldReferenceNode) - no coercion
+        return node
+
+    def _ternary_operand(self, value: Any) -> "ExpressionNode":
+        """Build one operand of a ternary logic operator (t_and, t_or, t_not, t_xor, t_xor_parity).
+
+        Applies the namespace coercion (boolean-valued operation results are wrapped with
+        ``to_ternary``) and reads a Python ``bool`` literal as a ternary value (True=1,
+        False=-1), which is known at build time without a schema. Comparison operands do
+        not use this method: ``t_eq(ma.lit(True))`` still compares against ``True``.
+
+        A bare field reference or a ``ma.native(...)`` operand does not carry its type in the
+        AST, so it is wrapped in the ``TERNARY_OPERAND`` marker; the backend reads the
+        operand's resolved metadata at compile time. A native expression has no resolvable
+        metadata, so it raises ``BackendCapabilityError`` (owner decision 424).
+        """
+        node = self._to_substrait_node(value)
+        if isinstance(node, LiteralNode) and not node.is_native and type(node.value) is bool:
+            return LiteralNode(value=int(CONST_TERNARY_LOGIC_VALUES.from_boolean(node.value)))
+        if isinstance(node, FieldReferenceNode) or (isinstance(node, LiteralNode) and node.is_native):
+            return ScalarFunctionNode(
+                function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.TERNARY_OPERAND,
+                arguments=[node],
+            )
+        return node
+
+    def _singleton_operand(self) -> "ExpressionNode":
+        """The operand of a zero-extra-operand logic call (``x.t_and()``).
+
+        A Boolean literal converted to ``1``/``-1`` would leave a bare integer literal, which is not
+        a ternary operation and so escapes booleanization. Keep it a ``to_ternary`` node over the
+        original literal instead.
+        """
+        original = self._to_substrait_node(self._node)
+        node = self._ternary_operand(original)
+        if isinstance(original, LiteralNode) and isinstance(node, LiteralNode) and node is not original:
+            return ScalarFunctionNode(
+                function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.TO_TERNARY,
+                arguments=[original],
+            )
         return node
 
     # ========================================
@@ -236,6 +279,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
     # Ternary Logical Operators
     # ========================================
 
+    @refuse_bare_str("others")
     def t_and(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -250,11 +294,11 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         F ∧ F = F
         """
         if not others:
-            return self._build(self._coerce_if_needed(self._node))
+            return self._build(self._singleton_operand())
 
-        # _to_substrait_node() automatically applies coercion via hook
-        operands = [self._coerce_if_needed(self._node)] + [
-            self._to_substrait_node(o) for o in others
+        # _ternary_operand() coerces boolean results and Boolean literals
+        operands = [self._ternary_operand(self._node)] + [
+            self._ternary_operand(o) for o in others
         ]
         result = operands[0]
         for operand in operands[1:]:
@@ -264,6 +308,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
             )
         return self._build(result)
 
+    @refuse_bare_str("others")
     def t_or(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -278,11 +323,11 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         F ∨ F = F
         """
         if not others:
-            return self._build(self._coerce_if_needed(self._node))
+            return self._build(self._singleton_operand())
 
-        # _to_substrait_node() automatically applies coercion via hook
-        operands = [self._coerce_if_needed(self._node)] + [
-            self._to_substrait_node(o) for o in others
+        # _ternary_operand() coerces boolean results and Boolean literals
+        operands = [self._ternary_operand(self._node)] + [
+            self._ternary_operand(o) for o in others
         ]
         result = operands[0]
         for operand in operands[1:]:
@@ -302,10 +347,11 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         """
         node = ScalarFunctionNode(
             function_key=FKEY_MOUNTAINASH_SCALAR_TERNARY.T_NOT,
-            arguments=[self._coerce_if_needed(self._node)],
+            arguments=[self._ternary_operand(self._node)],
         )
         return self._build(node)
 
+    @refuse_bare_str("others")
     def t_xor(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -316,11 +362,11 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         Automatically coerces boolean expressions to ternary via to_ternary().
         """
         if not others:
-            return self._build(self._coerce_if_needed(self._node))
+            return self._build(self._singleton_operand())
 
-        # _to_substrait_node() automatically applies coercion via hook
-        operands = [self._coerce_if_needed(self._node)] + [
-            self._to_substrait_node(o) for o in others
+        # _ternary_operand() coerces boolean results and Boolean literals
+        operands = [self._ternary_operand(self._node)] + [
+            self._ternary_operand(o) for o in others
         ]
         result = operands[0]
         for operand in operands[1:]:
@@ -330,6 +376,7 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
             )
         return self._build(result)
 
+    @refuse_bare_str("others")
     def t_xor_parity(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -340,11 +387,11 @@ class MountainAshScalarTernaryAPIBuilder(BaseExpressionAPIBuilder, MountainAshSc
         Automatically coerces boolean expressions to ternary via to_ternary().
         """
         if not others:
-            return self._build(self._coerce_if_needed(self._node))
+            return self._build(self._singleton_operand())
 
-        # _to_substrait_node() automatically applies coercion via hook
-        operands = [self._coerce_if_needed(self._node)] + [
-            self._to_substrait_node(o) for o in others
+        # _ternary_operand() coerces boolean results and Boolean literals
+        operands = [self._ternary_operand(self._node)] + [
+            self._ternary_operand(o) for o in others
         ]
         result = operands[0]
         for operand in operands[1:]:

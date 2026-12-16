@@ -45,3 +45,7 @@ class MountainAshPolarsScalarArithmeticExpressionSystem(PolarsBaseExpressionSyst
             Floor of x / y.
         """
         return x // y
+
+    def sum_horizontal(self, *operands: PolarsExpr, ignore_nulls: bool = True) -> PolarsExpr:
+        """Row-wise sum: native ``pl.sum_horizontal`` (all-null row → 0 when ignoring nulls)."""
+        return pl.sum_horizontal(*operands, ignore_nulls=ignore_nulls)

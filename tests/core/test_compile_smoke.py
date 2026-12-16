@@ -164,25 +164,6 @@ _NATIVE_SMOKE_WITNESSES: dict[tuple[str, str], NativeSmokeWitness] = {
     ("FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR", "pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: corr() requires struct/aggregation context. Since 2026-05-20."),
     ("FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: corr() requires struct/aggregation context. Since 2026-05-20."),
     ("FKEY_SUBSTRAIT_SCALAR_AGGREGATE.CORR", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: corr() requires struct/aggregation context. Since 2026-05-20."),
-    # ── Smoke expr builder: newly-exposed backend limitations ──
-    # PERCENT_RANK — Narwhals backend does not implement percent_rank()
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK", "pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: percent_rank() is not supported by the Narwhals backend. Since 2026-05-20."),
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: percent_rank() is not supported by the Narwhals backend. Since 2026-05-20."),
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: percent_rank() is not supported by the Narwhals backend. Since 2026-05-20."),
-    # CUME_DIST — Narwhals backend does not implement cume_dist()
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST", "pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: cume_dist() is not supported by the Narwhals backend. Since 2026-05-20."),
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: cume_dist() is not supported by the Narwhals backend. Since 2026-05-20."),
-    ("SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "NotImplementedError: cume_dist() is not supported by the Narwhals backend. Since 2026-05-20."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON", "pandas"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete parser call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete parser call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete parser call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON", "ibis-duckdb"): NativeSmokeWitness(NotImplementedError, "Ibis GeoJSON compiler is unavailable for this concrete parser call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.PARSE_GEOJSON", "ibis-sqlite"): NativeSmokeWitness(NotImplementedError, "Ibis GeoJSON compiler is unavailable for this concrete parser call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON", "pandas"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete serializer call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON", "narwhals-polars"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete serializer call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON", "narwhals-pandas"): NativeSmokeWitness(NotImplementedError, "Narwhals GeoJSON compiler is unavailable for this concrete serializer call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON", "ibis-duckdb"): NativeSmokeWitness(NotImplementedError, "Ibis GeoJSON compiler is unavailable for this concrete serializer call."),
-    ("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL.SERIALIZE_GEOJSON", "ibis-sqlite"): NativeSmokeWitness(NotImplementedError, "Ibis GeoJSON compiler is unavailable for this concrete serializer call."),
 }
 
 # The public canonical calls match their registered protocols, but concrete
@@ -221,6 +202,12 @@ _intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_VALUE", "DECIMAL_CAST", _NARWHALS_C
 _intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_VALUE", "DECIMAL_CAST", ("ibis-sqlite",),
                     "SQLite has no fixed-precision decimal type.")
 
+# GeoJSON parse/serialize are declared GATE/BLOCK refusals outside Polars (item 404): Narwhals has
+# no JSON text validation or struct-to-JSON operation, the Ibis adapter does not implement them.
+_intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_GEOSPATIAL", "PARSE_GEOJSON SERIALIZE_GEOJSON",
+                    (*_NARWHALS_CASES, *_IBIS_CASES),
+                    "GeoJSON parse and serialize are declared capability refusals outside Polars.")
+
 _intrinsic_refusals("FKEY_SUBSTRAIT_SCALAR_AGGREGATE", "PRODUCT",
                     (*_NARWHALS_CASES, *_IBIS_CASES),
                     "Product is supported only on direct Polars routes.")
@@ -253,8 +240,10 @@ _intrinsic_refusals("FKEY_SUBSTRAIT_SCALAR_DATETIME", "ASSUME_TIMEZONE",
                     (*_NARWHALS_CASES, *_IBIS_CASES), "Timezone assumption is not implemented.")
 _intrinsic_refusals("FKEY_SUBSTRAIT_SCALAR_DATETIME", "LOCAL_TIMESTAMP",
                     _IBIS_CASES, "Ibis cannot implement local timestamp conversion.")
-_intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "PARSE_DEFAULT PARSE_TEMPORAL_ANY",
+_intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "PARSE_TEMPORAL_ANY",
                     (*_NARWHALS_CASES, *_IBIS_CASES), "Flexible temporal parsing is not implemented.")
+_intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "PARSE_DEFAULT",
+                    ("ibis-sqlite",), "SQLite has no native formatted timestamp parse.")
 _intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "IS_DST",
                     _IBIS_CASES, "Ibis cannot implement DST inspection.")
 _intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "EXTRACT_WEEK",
@@ -267,11 +256,12 @@ _intrinsic_refusals("FKEY_MOUNTAINASH_SCALAR_DATETIME", "PARSE_XSD_DURATION PARS
 # Concrete rank methods and expression-level null filling.
 _intrinsic_refusals("FKEY_MOUNTAINASH_WINDOW", "RANK_AVERAGE RANK_MAX FORWARD_FILL BACKWARD_FILL",
                     _IBIS_CASES, "Ibis lacks these rank/fill expression contracts.")
+_intrinsic_refusals("SUBSTRAIT_ARITHMETIC_WINDOW", "PERCENT_RANK CUME_DIST NTILE", _NARWHALS_CASES,
+                    "Narwhals has no percent_rank, cume_dist or ntile: declared gate.")
 for _backend in _NARWHALS_CASES:
-    for _operation in ("NTILE", "NTH_VALUE"):
-        _NATIVE_SMOKE_WITNESSES[
-            (f"SUBSTRAIT_ARITHMETIC_WINDOW.{_operation}", _backend)
-        ] = NativeSmokeWitness(NotImplementedError, "Narwhals window method is not implemented.")
+    _NATIVE_SMOKE_WITNESSES[
+        ("SUBSTRAIT_ARITHMETIC_WINDOW.NTH_VALUE", _backend)
+    ] = NativeSmokeWitness(NotImplementedError, "Narwhals window method is not implemented.")
 
 # The list methods below unconditionally refuse in their respective backend
 # implementations. SQLite's native array construction is a separate boundary.
@@ -342,6 +332,15 @@ _SMOKE_DATA = {
 
 def _smoke_data(fkey):
     data = dict(_SMOKE_DATA)
+    from mountainash.expressions.core.expression_system.function_keys.enums import (
+        FKEY_MOUNTAINASH_SCALAR_TERNARY as _TERN,
+    )
+
+    if fkey in {_TERN.T_AND, _TERN.T_OR, _TERN.T_NOT, _TERN.T_XOR, _TERN.T_XOR_PARITY, _TERN.TERNARY_OPERAND}:
+        # A bare column operand is read from its resolved dtype: it must be Boolean or a
+        # ternary integer, and a None makes a pandas column object-dtype (unresolvable).
+        data["a"] = [1, -1, 0]
+        data["e"] = [True, False, True]
     category = _get_category_for_fkey(fkey)
     if category == "datetime":
         data["a"] = [datetime(2024, 1, 1), datetime(2024, 6, 15), None]

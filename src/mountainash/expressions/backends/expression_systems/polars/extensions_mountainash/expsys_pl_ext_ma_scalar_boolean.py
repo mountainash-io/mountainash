@@ -5,6 +5,8 @@ Implements xor_parity for the Polars backend.
 
 from __future__ import annotations
 
+from mountainash.core.constants import INVALID_BOOLEAN_SENTINEL
+
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -39,7 +41,7 @@ class MountainAshPolarsScalarBooleanExpressionSystem(PolarsBaseExpressionSystem,
             pl.when(text.is_in(true_values)).then(pl.lit(1))
             .when(text.is_in(false_values)).then(pl.lit(0))
             .when(text.is_null()).then(pl.lit(None))
-            .otherwise(pl.lit("__invalid_boolean_token__"))
+            .otherwise(pl.lit(INVALID_BOOLEAN_SENTINEL))
         )
         return mapped.cast(pl.Int8, strict=True).cast(pl.Boolean)
 

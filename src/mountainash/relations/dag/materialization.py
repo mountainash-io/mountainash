@@ -21,7 +21,6 @@ from mountainash.relations.core.materialization import (
     MaterializationPurpose,
     MaterializationScope,
     NativeExecutionValue,
-    diagnostic_polars_view,
     materialize_native,
 )
 from mountainash.relations.core.execution.location import ExecutionLocation
@@ -33,7 +32,6 @@ if TYPE_CHECKING:
     from mountainash.core.capabilities.capture import Environment
     from mountainash.core.capabilities.identity import BackendIdentity
     from mountainash.core.capabilities.policy import CapabilityPolicy, _ExecutionContext
-    from mountainash.relations.core.materialization import DiagnosticFrameView
     from mountainash.relations.core.unified_visitor.relation_visitor import (
         UnifiedRelationVisitor,
     )
@@ -195,10 +193,6 @@ class DAGMaterializationSession:
     canonical identity gets a declared-adapter coercion, memoized so a
     resource consumed by N differently-identified consumers is coerced
     at most once per distinct consumer identity, never once per consumer.
-
-    ``isolate_failures`` is unused by this class directly -- consumed by
-    DAG validation (Task 8), which needs a failed resource to degrade to
-    a typed failure state rather than raising out of the session.
     """
 
     def __init__(
@@ -207,13 +201,11 @@ class DAGMaterializationSession:
         *,
         execution_policy: "CapabilityPolicy",
         target: Any = None,
-        isolate_failures: bool = False,
         node_transforms: "Mapping[str, Callable[[Any], Any]] | None" = None,
         mode: SessionMode = SessionMode.NATIVE_COLLECTION,
     ) -> None:
         self.dag = dag
         self.target = target
-        self.isolate_failures = isolate_failures
         self.mode = mode
         self._node_transforms = dict(node_transforms or {})
         self._execution_policy = execution_policy
@@ -223,9 +215,10 @@ class DAGMaterializationSession:
         self._bound: dict[tuple[str, tuple], tuple[Any, Any]] = {}
         self._resolved: dict[tuple[str, tuple], Any] = {}
         self._coerced: "dict[tuple[str, tuple[CONST_BACKEND, str | None, int], Environment], NativeExecutionValue]" = {}
-        self._diagnostic_views: "dict[str, DiagnosticFrameView]" = {}
         self._visitors: "dict[str, UnifiedRelationVisitor]" = {}
         self._validation_native: "dict[str, NativeExecutionValue]" = {}
+        # Untouched snapshot leaves of resources compiled at their own location.
+        self._snapshot_leaves: dict[str, Any] = {}
         self._scope = MaterializationScope()
         self._closed = False
         self._execution_phase = ExecutionPhase.EXECUTE
@@ -243,12 +236,7 @@ class DAGMaterializationSession:
 
     @property
     def cached_values(self) -> "tuple[Any, ...]":
-        """Every raw native value currently cached (canonical + coerced).
-
-        Never a :class:`~mountainash.relations.core.materialization.DiagnosticFrameView`
-        -- diagnostic views live in a separate mapping the ref resolver
-        can never read (spec 10.4's type-separation guarantee).
-        """
+        """Every raw native value currently cached (canonical + coerced)."""
         values = [entry.native.value for entry in self._canonical.values()]
         values.extend(coerced.value for coerced in self._coerced.values())
         values.extend(envelope.value for envelope, _ in self._bound.values())
@@ -403,7 +391,17 @@ class DAGMaterializationSession:
 
         if name in self._canonical:
             return envelope
-        if is_ibis_table(envelope.value):
+        from mountainash.relations.core.owned_copy import reusable_snapshot_leaf
+
+        if is_ibis_table(envelope.value) and envelope.value is reusable_snapshot_leaf(self._node_for(name)):
+            # An untouched snapshot is already this session's canonical copy.
+            native = NativeExecutionValue(
+                envelope.value, envelope.location.capability_identity,
+                native_identity(envelope.value), ExecutionForm.DEFERRED,
+                target=visitor.execution_context.target,
+            )
+            envelope = replace(envelope, reusable_lowering=True, repeatable_result=True)
+        elif is_ibis_table(envelope.value):
             native = enrich_materialization(
                 visitor.backend,
                 lambda: materialize_native(
@@ -502,7 +500,7 @@ class DAGMaterializationSession:
         from mountainash.relations.core.execution.metadata import MetadataSession
         from mountainash.relations.core.execution.preparation import prepare_execution
         from mountainash.relations.core.execution.transport import TransportSession
-        from mountainash.relations.core.owned_copy import require_copy_idle
+        from mountainash.relations.core.owned_copy import require_copy_idle, reusable_snapshot_leaf
 
         prepared = prepare_execution(
             root, phase=ExecutionPhase.EXPLAIN,
@@ -510,6 +508,9 @@ class DAGMaterializationSession:
             identity_resolver=self._canonical_node,
         )
         placement = prepared.locations[prepared.root_key]
+        snapshot_leaf = (
+            None if prepared.root_key in prepared.transfers else reusable_snapshot_leaf(root)
+        )
         from mountainash.relations.core.owned_copy import assert_prepared_owned_open
         assert_prepared_owned_open(prepared)
         require_copy_idle(placement.connection)
@@ -639,7 +640,13 @@ class DAGMaterializationSession:
         trace = visitor._active_diagnostic_trace()
         was_lazy = is_polars_lazyframe(compiled) or is_narwhals_lazyframe(compiled)
 
-        if is_ibis_table(compiled):
+        if is_ibis_table(compiled) and compiled is snapshot_leaf:
+            # An untouched snapshot is already the canonical owned copy.
+            native = NativeExecutionValue(
+                compiled, compiler_identity, native_identity(compiled),
+                ExecutionForm.DEFERRED, target=execution_context.target,
+            )
+        elif is_ibis_table(compiled):
             # DAG_CANONICAL's whole point (spec 10.2): a shared Ibis
             # resource is forced eager via ONE owned copy, so every
             # later consumer within this session reuses it instead of
@@ -703,6 +710,8 @@ class DAGMaterializationSession:
             structured_field_plans=freeze_structured_field_plans(visitor.structured_field_plans),
         )
         self._canonical[name] = entry
+        if snapshot_leaf is not None:
+            self._snapshot_leaves[name] = snapshot_leaf
         self._visitors[name] = visitor
         return entry
 
@@ -756,7 +765,16 @@ class DAGMaterializationSession:
         """
         native, visitor = self.compile_registered(name)
         if name not in self._validation_native:
-            if native.form is ExecutionForm.LAZY:
+            if native.form is ExecutionForm.LAZY and name in self._snapshot_leaves:
+                from mountainash.core.backend_detection import native_identity
+
+                # The lazy canonical value reads an untouched eager snapshot.
+                leaf = self._snapshot_leaves[name]
+                native = NativeExecutionValue(
+                    leaf, native.compiler_identity, native_identity(leaf),
+                    ExecutionForm.EAGER, target=native.target,
+                )
+            elif native.form is ExecutionForm.LAZY:
                 native = materialize_native(
                     native.value, native.compiler_identity,
                     MaterializationPurpose.VALIDATION_SOURCE,
@@ -848,20 +866,6 @@ class DAGMaterializationSession:
         from mountainash.core.capabilities.identity import BackendIdentity
 
         return BackendIdentity(consumer_family, consumer_dialect)
-
-    def diagnostic_view(self, name: str) -> "DiagnosticFrameView | None":
-        """A read-only Polars view of *name*'s canonical value for result
-        transport only (spec 10.4). Lives in a separate mapping the
-        ``ref_resolver`` can never read -- never returned to execution,
-        stored in a relation leaf, or fed back into ``resolve()``."""
-        if name in self._diagnostic_views:
-            return self._diagnostic_views[name]
-        entry = self._canonical.get(name)
-        if entry is None:
-            return None
-        view = diagnostic_polars_view(entry.native)
-        self._diagnostic_views[name] = view
-        return view
 
     def close(self, release_owned: bool) -> None:
         """Discard the session. *release_owned* controls whether its

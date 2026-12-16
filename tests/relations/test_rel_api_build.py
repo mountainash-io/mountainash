@@ -130,15 +130,15 @@ class TestSort:
         node = r._node
         assert isinstance(node, SortRelNode)
         assert len(node.sort_fields) == 1
-        assert node.sort_fields[0] == SortField(column="age", descending=False)
+        assert node.sort_fields[0] == SortField(column="age", descending=False, nulls_last=False)
 
     def test_multiple_columns_mixed_descending(self, rel: Relation):
         r = rel.sort("a", "b", descending=[False, True])
         node = r._node
         assert isinstance(node, SortRelNode)
         assert len(node.sort_fields) == 2
-        assert node.sort_fields[0] == SortField(column="a", descending=False)
-        assert node.sort_fields[1] == SortField(column="b", descending=True)
+        assert node.sort_fields[0] == SortField(column="a", descending=False, nulls_last=False)
+        assert node.sort_fields[1] == SortField(column="b", descending=True, nulls_last=False)
 
     def test_descending_bool_broadcast(self, rel: Relation):
         r = rel.sort("x", "y", descending=True)

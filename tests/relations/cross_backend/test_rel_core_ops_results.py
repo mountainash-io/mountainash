@@ -77,6 +77,21 @@ class TestRemove:
 
         assert result == [{"a": 1, "b": 10}, {"a": 2, "b": 20}]
 
+    def test_remove_keeps_null_predicate_rows_and_partitions_with_filter(
+        self, backend_name, backend_factory
+    ):
+        # Polars `remove` drops only rows whose predicate is TRUE; a NULL predicate
+        # keeps the row (which `filter` does not keep either), so the two partition.
+        df = backend_factory.create(
+            {"id": [1, 2, 3, 4], "amount": [5.0, None, 7.0, 1.0]}, backend_name
+        )
+        predicate = ma.col("amount").gt(6)
+        kept = [row["id"] for row in ma.relation(df).filter(predicate).to_dicts()]
+        removed = [row["id"] for row in ma.relation(df).remove(predicate).to_dicts()]
+
+        assert removed == [1, 2, 4]
+        assert kept == [3]
+
 
 # ---------------------------------------------------------------------------
 # Select
@@ -240,26 +255,13 @@ class TestSort:
         ]
 
     def test_sort_with_nulls(self, backend_name, backend_factory):
-        """Test null ordering in sort.
-
-        Polars default is nulls_last=True (nulls at end).
-        Narwhals ignores nulls_last — narwhals.sort() has no such parameter.
-        Ibis uses SQL default (typically nulls last for ASC, varies by engine).
-
-        This test verifies that each backend returns nulls somewhere consistent
-        without asserting a specific null position, since the API does not
-        expose nulls_last to the user and backends diverge.
-        """
+        """Nulls come first by default on every backend (Polars semantics, item 405)."""
         df = backend_factory.create(
             {"a": [3, None, 1, None, 2], "b": [30, 90, 10, 80, 20]},
             backend_name,
         )
         result = ma.relation(df).sort("a").to_dicts()
-        non_null_rows = [r for r in result if r["a"] is not None]
-        null_rows = [r for r in result if r["a"] is None]
-        assert len(non_null_rows) == 3
-        assert len(null_rows) == 2
-        assert [r["a"] for r in non_null_rows] == [1, 2, 3]
+        assert [r["a"] for r in result] == [None, None, 1, 2, 3]
 
 
 # ---------------------------------------------------------------------------

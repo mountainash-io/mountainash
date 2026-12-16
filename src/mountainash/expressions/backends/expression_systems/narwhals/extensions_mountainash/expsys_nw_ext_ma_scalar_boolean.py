@@ -5,6 +5,8 @@ Implements xor_parity for the Narwhals backend.
 
 from __future__ import annotations
 
+from mountainash.core.constants import INVALID_BOOLEAN_SENTINEL
+
 from typing import TYPE_CHECKING
 
 import narwhals as nw
@@ -50,14 +52,14 @@ class MountainAshNarwhalsScalarBooleanExpressionSystem(NarwhalsBaseExpressionSys
                 nw.when(text.is_in(true_values)).then(nw.lit("1"))
                 .when(text.is_in(false_values)).then(nw.lit("0"))
                 .when(text.is_null()).then(nw.lit(None, dtype=nw.String))
-                .otherwise(nw.lit("__invalid_boolean_token__"))
+                .otherwise(nw.lit(INVALID_BOOLEAN_SENTINEL))
             )
             return mapped.cast(nw.Int8).cast(nw.Boolean)
         mapped = (
             nw.when(text.is_in(true_values)).then(nw.lit(1))
             .when(text.is_in(false_values)).then(nw.lit(0))
             .when(text.is_null()).then(nw.lit(None))
-            .otherwise(nw.lit("__invalid_boolean_token__"))
+            .otherwise(nw.lit(INVALID_BOOLEAN_SENTINEL))
         )
         if self.dialect == "narwhals-pandas":
             from mountainash.core.lazy_imports import import_pandas

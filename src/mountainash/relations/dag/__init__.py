@@ -20,7 +20,9 @@ __getattr__, __dir__, __all__ = lazy_loader.attach(
         "errors": [
             "DAGError",
             "MissingResourceSchema",
+            "OverrideTargetNotTabular",
             "RelationDAGRequired",
+            "UnknownOverrideTarget",
             "UnknownRelationRef",
             "UnsupportedResourceFormat",
         ],

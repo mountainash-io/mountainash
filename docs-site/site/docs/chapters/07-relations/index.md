@@ -150,7 +150,7 @@ UnresolvedExecutionLocationError Selected execution location at root has unresol
 
 <!-- concept:480 -->
 
-When `ma.relation` receives a list, a dict, a dataclass instance or a Pydantic model instance, it records the data and its detected shape. Compiling the plan converts the data to a Polars `DataFrame`, and from then on the relation runs on Polars like any other Polars source. Column types come from the type annotations of dataclasses and Pydantic models where there are any, and are inferred from the values otherwise:
+When `ma.relation` receives a list, a dict, a dataclass instance or a Pydantic model instance, it records the data and its detected shape. Compiling the plan builds the data as Arrow (a Polars frame only when a column holds Python objects Arrow cannot represent) and imports it into Polars, and from then on the relation runs on Polars like any other Polars source. Column types come from the type annotations of dataclasses and Pydantic models where there are any, and are inferred from the values otherwise:
 
 ```python
 import datetime as dt
@@ -187,7 +187,7 @@ shape: (2, 3)
 
 The `value` field holds Python integers but is annotated `float`, so the column is `f64`. A dict or list of dicts carries no annotations, so the dtypes come from the values.
 
-`ma.PydataIngress` does the conversion. Calling `ma.PydataIngress.convert(data)` directly returns the Polars `DataFrame` itself. Both accept a target schema that renames and casts columns during conversion, covered in [Typed Python data ingress](../10-table-schemas-and-datapackage/index.md#typed-python-data-ingress). The reverse direction, relation rows back to Python objects, is [Python data egress](../08-collecting-results/index.md#egress-formats).
+`ma.PydataIngress` does the conversion. Calling `ma.PydataIngress.convert(data)` directly returns the Arrow table itself (a Polars frame for dictionaries of Series, native frames and Object columns). Both accept a target schema that renames and casts columns during conversion, covered in [Typed Python data ingress](../10-table-schemas-and-datapackage/index.md#typed-python-data-ingress). The reverse direction, relation rows back to Python objects, is [Python data egress](../08-collecting-results/index.md#egress-formats).
 
 <!-- concept:481 -->
 
@@ -278,16 +278,16 @@ print(base.filter(ma.col("amount") > 20, ma.col("customer_id") == 20).to_dicts()
 [{'order_id': 2, 'customer_id': 20, 'amount': 40.0}]
 ```
 
-Booleanize a ternary expression before using it as a filter, for example `ma.t_col("amount").t_gt(20).t_is_true()`, because relations pass ternary results through as integers; see [Booleanization](../06-ternary-logic/index.md#booleanization).
+A ternary predicate (`ma.t_col("amount").t_gt(20)`) keeps only the rows where it is TRUE; write `.t_maybe_true()` to keep unknowns as well. Projections keep raw -1/0/1; see [Booleanization](../06-ternary-logic/index.md#booleanization).
 
-`remove(predicate)` is the inverse of `filter`. mountainash filters on the negated predicate, and the negation of null is null, so `remove` also drops rows where the predicate is null. Polars `remove` keeps those rows:
+`remove(predicate)` is the complement of `filter`: it drops the rows where the predicate is true and keeps the rest, including rows where the predicate is null, as Polars `remove` does. `filter` and `remove` with the same predicate therefore split the relation between them. Order 5 has a null amount, so it survives:
 
 ```python
 print(base.remove(ma.col("amount") > 20).to_dicts())
 ```
 
 ```text
-[{'order_id': 3, 'customer_id': 10, 'amount': 15.5}]
+[{'order_id': 3, 'customer_id': 10, 'amount': 15.5}, {'order_id': 5, 'customer_id': 20, 'amount': None}]
 ```
 
 <!-- concept:363 -->
@@ -310,12 +310,34 @@ print(base.select("^.*_id$").columns)
 
 A string that starts with `^` and ends with `$` is a regular expression over column names, and `"*"` selects every column.
 
-<!-- concept:364 -->
-
-`sort(*columns, descending=False)` orders rows by one or more column names. `descending` is a single flag or one flag per column. Sort keys are column names; to sort by a computed value, add it with `with_columns` first. `head(n)` and `tail(n)` keep the first or last `n` rows (default 5), and `slice(offset, length)` keeps a window. `limit`, `first` and `last` are the Polars aliases for `head(n)`, `head(1)` and `tail(1)`.
+Throw-mode parses that the engine silently turns into NULL (`dt.parse_xsd_duration()` and `dt.parse_xsd_partial_date()` on pandas, the Narwhals routes and Ibis DuckDB) raise `BackendCapabilityError` when `select` or `with_columns` materialises them. Polars keeps its own engine error and Ibis SQLite refuses throw mode. Pass `failure_behavior=ma.CaseFailureBehaviour.NULL` to get NULL on invalid input instead:
 
 ```python
-print(base.sort("customer_id", "amount", descending=[False, True]).head(3).to_dicts())
+import pandas as pd
+from mountainash.exceptions import BackendCapabilityError
+
+codes = ma.relation(pd.DataFrame({"code": ["P1D", "bogus"]}))
+try:
+    codes.with_columns(ma.col("code").dt.parse_xsd_duration(field_name="code").alias("span")).to_dicts()
+except BackendCapabilityError as error:
+    print(type(error).__name__)
+null_span = ma.col("code").dt.parse_xsd_duration(field_name="code", failure_behavior=ma.CaseFailureBehaviour.NULL)
+print(codes.with_columns(null_span.alias("span")).to_dicts())
+```
+
+```text
+BackendCapabilityError
+[{'code': 'P1D', 'span': 'P1D'}, {'code': 'bogus', 'span': None}]
+```
+
+The check runs when the relation executes (`collect`, `to_*`, `RelationDAG.collect`); `compile()`, `explain()`, `columns` and `schema` neither carry nor evaluate it. A later operation that removes the offending row before the result is collected (`filter`, `remove`, `drop_nulls`, a `head` after a `sort`, an inner `join`) also removes the check; backlog item 446 tracks that gap.
+
+<!-- concept:364 -->
+
+`sort(*columns, descending=False, nulls_last=False)` orders rows by one or more column names. `descending` is a single flag or one flag per column. Nulls come first by default in both directions, on every backend, as in Polars; `nulls_last=True` puts them last. `nulls_last` is one flag or one flag per column. Sort keys are column names; to sort by a computed value, add it with `with_columns` first. `head(n)` and `tail(n)` keep the first or last `n` rows (default 5), and `slice(offset, length)` keeps a window. `limit`, `first` and `last` are the Polars aliases for `head(n)`, `head(1)` and `tail(1)`.
+
+```python
+print(base.sort("customer_id", "amount", descending=[False, True], nulls_last=True).head(3).to_dicts())
 print(base.slice(1, 2).to_dicts())
 ```
 
@@ -325,7 +347,7 @@ print(base.slice(1, 2).to_dicts())
 ```
 
 !!! warning "Backend limit"
-    Null placement in `sort` varies by backend. Polars and Ibis sources put nulls last in both directions (Polars itself puts them first by default), while pandas sources put them first. `sort` has no `nulls_last` parameter, so filter or fill nulls before sorting when their position matters.
+    Narwhals-backed sources take one `nulls_last` value for all sort columns; mixed per-column values raise `BackendCapabilityError` (`narwhals/family/substrait/relation.py`). Window `order_by` null placement is a separate setting and is unchanged.
 
     mountainash refuses `slice` with a positive offset on Dask (`narwhals/dialects/narwhals_dask/substrait/relation.py`), because building the offset would evaluate source rows before the terminal.
 
@@ -348,7 +370,7 @@ print(merged.sort("id").to_dicts())
 ```
 
 ```text
-[{'id': 1, 'v': 1, 'key': None, 'v_right': None}, {'id': 2, 'v': 2, 'key': 2, 'v_right': 20}, {'id': None, 'v': None, 'key': 3, 'v_right': 30}]
+[{'id': None, 'v': None, 'key': 3, 'v_right': 30}, {'id': 1, 'v': 1, 'key': None, 'v_right': None}, {'id': 2, 'v': 2, 'key': 2, 'v_right': 20}]
 [{'id': 1, 'v': 1, 'v_right': None}, {'id': 2, 'v': 2, 'v_right': 20}, {'id': 3, 'v': None, 'v_right': 30}]
 ```
 
@@ -475,20 +497,24 @@ The columns a pivot produces depend on the data, so they are known only once the
 
 <!-- concept:369 -->
 
-`unique()` with no arguments keeps one copy of each distinct row. `drop_nulls(subset=None)` removes rows with a null in any column, or in the listed columns. `drop_nans(subset=None)` removes rows with a floating-point NaN, checking only float columns when no subset is given.
+`unique(*columns, subset=None, keep="any", maintain_order=False, order_by=None)` with no arguments keeps one copy of each distinct row. With columns it keeps whole rows, one per distinct key, on every backend; rows with a null key form one group. `keep="none"` keeps only keys that occur once, `keep="any"` an arbitrary row per key, and `keep="first"`/`"last"` the first or last row per key. `order_by` (a column name or a list, ascending, nulls first) defines that order where the source has none, and `maintain_order=True` returns the kept rows in input (or `order_by`) order. An invalid `keep` raises `ValueError`. `drop_nulls(subset=None)` removes rows with a null in any column, or in the listed columns. `drop_nans(subset=None)` removes rows with a floating-point NaN, checking only float columns when no subset is given.
 
 ```python
 print(ma.concat([base, base]).unique().count_rows())
 print(base.drop_nulls().count_rows(), base.drop_nulls(subset=["customer_id"]).count_rows())
+print(base.unique("customer_id", keep="first", order_by="order_id").columns)
+print(base.unique("customer_id", keep="first", order_by="order_id", maintain_order=True).to_dicts())
 ```
 
 ```text
 5
 4 5
+['order_id', 'customer_id', 'amount']
+[{'order_id': 1, 'customer_id': 10, 'amount': 25.0}, {'order_id': 2, 'customer_id': 20, 'amount': 40.0}, {'order_id': 4, 'customer_id': 30, 'amount': 60.0}]
 ```
 
 !!! warning "Backend limit"
-    `unique("col", ...)` with columns gives backend-specific results. Polars and pandas sources return whole rows, one per distinct key, while Ibis sources return only the key columns. The `keep` argument is accepted and has no effect. Select the key columns first and call `unique()` on them, which gives the same result everywhere. `drop_nans` fails on SQLite through Ibis (`tests/relations/cross_backend/test_rel_extension_ops_results.py`).
+    Keyed `keep="first"`/`"last"` and `maintain_order=True` follow the input row order on Polars, pandas and eager Narwhals sources. Ibis and lazy Narwhals sources have no row order, and a preceding `sort` does not define one, so they raise `BackendCapabilityError` unless `order_by=` is given (`ibis/family/substrait/relation.py`, `narwhals/family/substrait/relation.py`). Whole-row `unique(keep="first")`/`"last"` is ordinary DISTINCT everywhere and never refused. Subset `unique` is unsupported on the Ibis Polars backend (it lowers to a window function that backend lacks). `drop_nans` fails on SQLite through Ibis (`tests/relations/cross_backend/test_rel_extension_ops_results.py`).
 
 <!-- concept:371 -->
 
@@ -531,14 +557,14 @@ except ma.MountainashError as exc:
 
 ```text
 2
-[{'order_id': 5, 'customer_id': 20, 'amount': None}, {'order_id': 4, 'customer_id': 30, 'amount': 60.0}]
+[{'order_id': 4, 'customer_id': 30, 'amount': 60.0}, {'order_id': 2, 'customer_id': 20, 'amount': 40.0}]
 InvalidSampleArgumentsError sample() requires exactly one of n or fraction (got n=2, fraction=0.5)
 ```
 
 !!! warning "Backend limit"
     The Ibis capability declarations mark `sample(n=..., seed=...)` unsupported (`ibis/family/extensions_mountainash/relation.py`). The SQL dialects refuse it with a `BackendCapabilityError`, and the Ibis Polars backend fails with an Ibis `OperationNotDefinedError`. Omit the seed or sample by fraction. A seeded fractional sample fails on SQLite.
 
-    `top_k` and `bottom_k` treat nulls differently by backend. On Polars and pandas sources a null in `by` sorts ahead of every value in both directions, so the row with `order_id` 5 (a null amount) appears in the result above; Ibis sources skip it, as Polars' own `top_k` does. Drop nulls in `by` first for a portable result.
+    `top_k` and `bottom_k` never rank a null above a value, on any backend: nulls appear only when fewer than `k` rows have a value in `by`, which is why the row with `order_id` 5 (a null amount) is absent from the result above.
 
 ## Combining relations
 

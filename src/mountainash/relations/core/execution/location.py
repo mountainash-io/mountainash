@@ -106,9 +106,16 @@ def schema_prototype(value: Any) -> Any:
     if isinstance(value, dict) or (
         isinstance(value, (list, tuple)) and all(isinstance(row, dict) for row in value)
     ):
-        import polars as pl
-        # Existing literal ingress, not evaluation or sampling of a lazy source.
-        return pl.DataFrame(value, strict=False).lazy()
+        import pyarrow as pa
+
+        from mountainash.pydata.ingress.arrow_construction import build_table, polars_frame, rows_to_columns
+        # The PyData constructor, not evaluation or sampling of a lazy source.
+        if isinstance(value, dict):
+            columns = {name: list(values) for name, values in value.items()}
+            built = build_table(columns, len(next(iter(columns.values()), ())))
+        else:
+            built = build_table(*rows_to_columns(list(value)))
+        return (polars_frame(built) if isinstance(built, pa.Table) else built).lazy()
 
     if is_polars_dataframe(value):
         return value.lazy()

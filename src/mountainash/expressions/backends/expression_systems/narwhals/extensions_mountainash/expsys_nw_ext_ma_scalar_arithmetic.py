@@ -50,3 +50,16 @@ class MountainAshNarwhalsScalarArithmeticExpressionSystem(NarwhalsBaseExpression
             Floor of x / y.
         """
         return x // y
+
+    def sum_horizontal(self, *operands: NarwhalsExpr, ignore_nulls: bool = True) -> NarwhalsExpr:
+        """Row-wise sum: native ``nw.sum_horizontal`` (always skips nulls).
+
+        Narwhals 2.27 has no ``ignore_nulls`` parameter, so the null-propagating form is
+        a left fold of ``+``.
+        """
+        if ignore_nulls:
+            return nw.sum_horizontal(*operands)
+        result = operands[0]
+        for operand in operands[1:]:
+            result = result + operand
+        return result

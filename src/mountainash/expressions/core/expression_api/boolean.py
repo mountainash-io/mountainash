@@ -217,6 +217,18 @@ class BooleanExpressionAPI(BaseExpressionAPI):
         """Python ^ operator."""
         return self.xor_(other)
 
+    def __rand__(self, other) -> BooleanExpressionAPI:
+        """Python & operator (reversed): other & self."""
+        return self.and_(other)
+
+    def __ror__(self, other) -> BooleanExpressionAPI:
+        """Python | operator (reversed): other | self."""
+        return self.or_(other)
+
+    def __rxor__(self, other) -> BooleanExpressionAPI:
+        """Python ^ operator (reversed): other ^ self."""
+        return self.xor_(other)
+
     def __invert__(self) -> BooleanExpressionAPI:
         """Python ~ operator (logical NOT)."""
         return self.not_()

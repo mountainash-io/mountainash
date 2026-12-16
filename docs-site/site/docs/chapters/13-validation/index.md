@@ -158,7 +158,7 @@ shape: (1, 5)
 └─────────────────────┴───────────────┴─────────────┴───────────┴───────────────────────────────┘
 ```
 
-The `plan=` argument runs a compiled schema: the runner conforms the relation to the schema, which decodes the JSON text into objects, then runs the plan's checks.
+The `plan=` argument runs a compiled schema: the runner conforms the relation to the schema, which passes JSON text through unchanged (the geospatial checks decode it), then runs the plan's checks.
 
 Geospatial values have three validators. `GEOJSON` validates an RFC 7946 GeoJSON object against a vendored GeoJSON schema and adds the rules that schema cannot express, such as closed polygon rings; `GEOJSON_WINDING` reports rings whose winding order differs from the RFC's recommendation; `TOPOJSON` validates a TopoJSON topology and its arc references. A field of type `geojson` compiles to `<field>_geojson` and a `warning`-severity `<field>_geojson_winding`.
 
@@ -186,11 +186,10 @@ shape: (1, 4)
 └──────────────┴────────────────┴─────────────────────┴────────────────────────────┘
 ```
 
-!!! warning "GeoJSON fields declared in a schema"
-    A field declared with `type=UniversalType.GEOJSON` currently conforms to JSON text and stays as text, so the compiled `<field>_type_format` and `<field>_geojson` checks fail on every non-null row, valid or not. Until that is fixed, validate GeoJSON with a `ValueRule` over a column that already holds GeoJSON objects (a struct column, as above), and declare the column in the contract with a type other than `geojson`.
+GeoJSON, GeoJSON winding, TopoJSON and `TYPE_FORMAT` with `type="geojson"` checks accept either a decoded object or JSON text. Text is decoded with the same strict loader conform uses (object root, unique keys, finite numbers): a field declared with `type=UniversalType.GEOJSON` passes JSON text through conform unchanged on every backend, and its compiled `<field>_type_format` and `<field>_geojson` checks decode it. Text that does not decode fails `TYPE_FORMAT` and is unknown to the other geospatial validators; conform itself never rejects it. GEOJSON members of an `OBJECT` and elements of an `ARRAY` follow the same rule, and struct-typed values there are serialized to JSON text first.
 
 !!! warning "Backend limit"
-    Conforming GeoJSON text works on Polars only; on other backends the conform step fails and the GeoJSON checks report `error` (`tests/validation/cross_backend/test_typespec_constraints.py`).
+    A struct-typed GEOJSON source is serialized to JSON text on Polars only. Other backends refuse it through the declared `serialize_geojson` capability gate (`BackendCapabilityError`); Narwhals has no struct-to-JSON operation and Ibis does not implement it, and SQLite has no struct type (`tests/validation/cross_backend/test_geojson_values.py`).
 
 ## Running checks
 

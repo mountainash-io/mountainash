@@ -119,7 +119,7 @@ def test_boolean_throw_preserves_null_and_rejects_invalid_tokens(
             ma.relation(df).conform(spec).to_polars()
         assert raised.value.function_key is FKEY_MOUNTAINASH_SCALAR_BOOLEAN.PARSE_TOKENS
         assert raised.value.backend == "ibis"
-        assert raised.value.limitation is None
+        assert raised.value.limitation is not None
         return
     # Throw mode surfaces the backend's own error: synchronous (eager) backends
     # raise a ConformTransformError at lowering; deferred ones propagate natively.
@@ -178,4 +178,4 @@ def test_ibis_sqlite_throw_mode_refuses_parse_tokens(backend_factory):
         ma.relation(df).conform(spec).to_polars()
     assert raised.value.function_key is FKEY_MOUNTAINASH_SCALAR_BOOLEAN.PARSE_TOKENS
     assert raised.value.backend == "ibis"
-    assert raised.value.limitation is None
+    assert raised.value.limitation is not None

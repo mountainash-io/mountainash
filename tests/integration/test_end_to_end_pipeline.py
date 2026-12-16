@@ -6,6 +6,7 @@ Validates that typespec, conform, pydata, relations, and expressions modules wor
 
 import pytest
 import polars as pl
+import pyarrow as pa
 import mountainash as ma
 from mountainash.typespec.spec import FieldDefinition, TableSchema
 from mountainash.typespec.universal_types import UniversalType
@@ -33,18 +34,18 @@ class TestPydataIngress:
     def test_dict_to_dataframe(self, ingress_factory):
         data = {"col1": [1, 2, 3], "col2": ["a", "b", "c"]}
         result = ingress_factory.convert(data)
-        assert isinstance(result, pl.DataFrame)
-        assert result.shape == (3, 2)
+        assert isinstance(result, pa.Table)
+        assert (result.num_rows, result.num_columns) == (3, 2)
 
     def test_list_of_dicts_to_dataframe(self, ingress_factory, sample_records):
         result = ingress_factory.convert(sample_records)
-        assert isinstance(result, pl.DataFrame)
-        assert result.shape == (4, 3)
-        assert set(result.columns) == {"age", "name", "score"}
+        assert isinstance(result, pa.Table)
+        assert (result.num_rows, result.num_columns) == (4, 3)
+        assert set(result.column_names) == {"age", "name", "score"}
 
     def test_ingress_preserves_string_types(self, ingress_factory, sample_records):
         result = ingress_factory.convert(sample_records)
-        assert result.dtypes == [pl.String, pl.String, pl.String]
+        assert result.schema.types == [pa.string()] * 3
 
 
 class TestConformTransform:
@@ -131,7 +132,7 @@ class TestFullPipeline:
 
     def test_full_pipeline(self, ingress_factory, sample_records):
         df = ingress_factory.convert(sample_records)
-        assert df.dtypes == [pl.String, pl.String, pl.String]
+        assert df.schema.types == [pa.string()] * 3
 
         spec = TableSchema(fields_match="open",
             fields={

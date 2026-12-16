@@ -3,12 +3,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, List, Optional, Union
 import logging
 
-# Runtime imports for actual functionality
-from mountainash.core.lazy_imports import import_polars
-
-
 if TYPE_CHECKING:
     from mountainash.typespec.spec import TableSchema
+    import pyarrow as pa
     from mountainash.core.types import PolarsFrame
 
 from mountainash.core.lowering_reuse import REPEATABLE, declare_lowering
@@ -84,9 +81,9 @@ class DataframeFromIndexedData(BasePydataIngressHandler):
                 table_schema: Optional['TableSchema'] = None,
                 index_column_names: Optional[Union[str, List[str]]] = None, *,
                 source_table_schema: Optional['TableSchema'] = None,
-                inline_conform: bool = True) -> PolarsFrame:
+                inline_conform: bool = True) -> "pa.Table | PolarsFrame":
         """
-        Convert indexed data structure to Polars DataFrame.
+        Convert indexed data structure to an Arrow table.
 
         Args:
             data: Indexed data structure (Dict[key, List[row]])
@@ -98,10 +95,9 @@ class DataframeFromIndexedData(BasePydataIngressHandler):
             inline_conform: Whether to apply table_schema after construction.
 
         Returns:
-            pl.DataFrame: Converted DataFrame with index values as columns
+            Arrow table; a Polars frame only when a column holds Arrow-unrepresentable objects
 
         Raises:
-            ImportError: If polars is not available
             ValueError: If data format is invalid
 
         Examples:
@@ -116,18 +112,17 @@ class DataframeFromIndexedData(BasePydataIngressHandler):
             >>> #         A     | 2     | y
             >>> #         B     | 3     | z
         """
-        from .custom_type_helpers import _source_schema_overrides
-        schema_overrides = _source_schema_overrides(source_table_schema)
-        pl = import_polars()
-        if pl is None:
-            raise ImportError("polars is required for this operation")
+        from .arrow_construction import build_table, rows_to_columns
+        from .custom_type_helpers import _declared_arrow_types, ingest_columns
+
+        declared, fallback = _declared_arrow_types(source_table_schema)
 
         if not isinstance(data, dict):
             raise ValueError("Indexed data must be a dictionary")
 
         if len(data) == 0:
             # Return empty DataFrame
-            return pl.DataFrame()
+            return build_table({}, 0, declared, fallback)
 
         # Collect all rows with their index values
         all_rows = []
@@ -188,13 +183,8 @@ class DataframeFromIndexedData(BasePydataIngressHandler):
 
                 all_rows.append(row_dict)
 
-        # Create DataFrame from all rows
-        df = pl.DataFrame(all_rows, strict=False, schema_overrides=schema_overrides)
-
-        # Apply column transformations if provided
-        if table_schema is not None and inline_conform:
-            from .custom_type_helpers import apply_hybrid_conversion_to_dataframe
-            df = apply_hybrid_conversion_to_dataframe(df, table_schema)
-
-        return df
+        columns, count = rows_to_columns(all_rows)
+        return ingest_columns(
+            columns, count, table_schema, declared=declared, fallback=fallback, inline_conform=inline_conform,
+        )
 declare_lowering(DataframeFromIndexedData.convert.__func__, REPEATABLE)

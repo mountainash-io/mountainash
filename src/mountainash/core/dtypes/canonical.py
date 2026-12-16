@@ -259,6 +259,19 @@ class DecimalDtype:
         return f"decimal({self.precision},{self.scale})"
 
 
+# Half-open float bounds ``lo <= x < hi`` of every integer dtype (used to null out-of-range floats before an integer cast).
+INTEGER_BOUNDS: dict[MountainashDtype, tuple[float, float]] = {
+    **{
+        MountainashDtype(name): (-(2.0 ** (bits - 1)), 2.0 ** (bits - 1))
+        for name, bits in (("i8", 8), ("i16", 16), ("i32", 32), ("i64", 64))
+    },
+    **{
+        MountainashDtype(name): (0.0, 2.0 ** bits)
+        for name, bits in (("u8", 8), ("u16", 16), ("u32", 32), ("u64", 64))
+    },
+}
+INTEGER_DTYPES = frozenset(INTEGER_BOUNDS)
+
 PARAMETERIZED_DTYPES = (
     TimestampDtype, TimeDtype, DurationDtype, ListDtype, ArrayDtype, StructDtype,
 )

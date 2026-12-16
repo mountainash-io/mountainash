@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from mountainash.typespec.spec import TableSchema
+    import pyarrow as pa
     from mountainash.core.types import PolarsFrame
 
 # class PydataInputType(Enum):
@@ -35,9 +36,9 @@ class BasePydataIngressHandler(ABC):
                 *,
                 source_table_schema: Optional['TableSchema'] = None,
                 inline_conform: bool = True,
-    ) -> PolarsFrame:
+    ) -> "pa.Table | PolarsFrame":
         """
-        Convert input data to a Polars DataFrame.
+        Convert input data to Arrow (or a native frame).
 
         Args:
             data: Input data to convert
@@ -46,6 +47,7 @@ class BasePydataIngressHandler(ABC):
             inline_conform: Whether to apply target conversions.
 
         Returns:
-            pl.DataFrame: Converted data
+            Arrow table for Python values; native frame for native Series dictionaries and native
+            frames; Polars frame with ``Object`` columns when a column holds values Arrow cannot represent.
         """
         pass

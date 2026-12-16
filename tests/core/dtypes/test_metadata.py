@@ -111,7 +111,3 @@ def test_fixed_rule_rejects_unknown_type_argument() -> None:
             result_type=FixedResultType("boolean", True),
             type_arguments=("missing",),
         )
-
-
-
-

@@ -104,7 +104,7 @@ IbisTypeError Column '^p.*$' is not found in table. Existing columns: 'price', '
     `"*"` and `"^...$"` selector strings come from Polars selector lowering and are specific to Polars. They work on Polars frames and fail on Ibis tables. Use explicit column names in expressions meant to run on more than one backend (source: `tests/relations/cross_backend/test_rel_projection_names.py`). See [Backend support and known limits](../16-backend-support-and-limits/index.md).
 
 <!-- concept:322 -->
-`ma.lit(value)` wraps a constant. Plain Python values on the other side of an operator or method are wrapped automatically, so `ma.col("qty") + 1` needs no `lit`. Use `lit` when the constant comes first, when a constant column is wanted on its own, or to fix its type with `dtype=`, which accepts any canonical form from [Parsing dtypes](../03-dtypes/index.md#parsing-dtypes) and rejects a native dtype. `ma.lit(None)` is a null literal.
+`ma.lit(value)` wraps a constant. Plain Python values on the other side of an operator or method are wrapped automatically, so `ma.col("qty") + 1` needs no `lit`. A plain *string* is the exception where Polars reads a string as a column name: see [Bare strings: column or literal](#bare-strings-column-or-literal). Use `lit` when the constant comes first, when a constant column is wanted on its own, or to fix its type with `dtype=`, which accepts any canonical form from [Parsing dtypes](../03-dtypes/index.md#parsing-dtypes) and rejects a native dtype. `ma.lit(None)` is a null literal.
 
 ```python
 print(
@@ -127,14 +127,14 @@ shape: (2, 3)
 ```
 
 <!-- concept:323 -->
-`ma.when(condition).then(value)` starts a conditional; further `.when(...).then(...)` pairs add branches, tested in order, and `.otherwise(value)` closes it. Plain values in `then` and `otherwise` are literals, so `then("A")` produces the string `"A"`, where Polars would read it as a reference to a column named `A`. A row whose condition is null takes the next branch, which is why the null score below falls through to `"F"`.
+`ma.when(condition).then(value)` starts a conditional; further `.when(...).then(...)` pairs add branches, tested in order, and `.otherwise(value)` closes it. A plain number, boolean or `None` in `then` and `otherwise` is a literal. A plain string is refused: Polars reads `then("A")` as the column `A`, so mountainash raises `BareStringArgumentError`; write `ma.lit("A")` for the string or `ma.col("A")` for the column. A row whose condition is null takes the next branch, which is why the null score below falls through to `"F"`.
 
 ```python
 scores = pl.DataFrame({"score": [95, 72, None, 40]})
 grade = (
-    ma.when(ma.col("score") >= 90).then("A")
-    .when(ma.col("score") >= 60).then("B")
-    .otherwise("F")
+    ma.when(ma.col("score") >= 90).then(ma.lit("A"))
+    .when(ma.col("score") >= 60).then(ma.lit("B"))
+    .otherwise(ma.lit("F"))
     .alias("grade")
 )
 print(ma.relation(scores).with_columns(grade).to_dict())
@@ -148,7 +148,7 @@ Until `.otherwise()` closes it, the chain is an incomplete builder with no expre
 
 ```python
 try:
-    ma.when(ma.col("score") >= 90).then("A").alias("grade")
+    ma.when(ma.col("score") >= 90).then(ma.lit("A")).alias("grade")
 except AttributeError as exc:
     print(exc)
 ```
@@ -171,6 +171,25 @@ Schema({'run_date': Date, 'run_at': Datetime(time_unit='us', time_zone=None)})
 
 !!! warning "Backend limit"
     The value is fixed once, when the expression is compiled, and every row gets that value. `today()` reads the Python process's local date on every backend. `now()` reads the Python process's clock on Polars and Narwhals, but on Ibis it compiles to the database's own current-time function, so the timestamp comes from the database server's clock (source: `src/mountainash/expressions/backends/expression_systems/ibis/extensions_mountainash/expsys_ib_ext_ma_scalar_datetime.py`).
+
+### Bare strings: column or literal
+
+Polars reads a bare string as a column name in some places and as a value in others. mountainash refuses to guess in the first kind of place: a bare Python `str` there raises `BareStringArgumentError` (a `TypeError` and a `MountainashError`) naming both fixes. Those places are the operands and arguments Polars parses as columns: the branches and condition of `when`/`then`/`otherwise`; `coalesce`, `greatest`, `least` and the `*_horizontal` functions; the other operand of `-`, `*`, `/`, `//`, `%`, `**`, `&`, `|`, `^`, in either order; the bounds of `between` and `clip`; and the numeric or column arguments of string, list and datetime methods (`str.concat`, `str.lpad`, `list.head`, `dt.add_days`, ...). The error message names the method and the parameter.
+
+```python
+try:
+    ma.when(ma.col("score") >= 90).then("A")
+except ma.MountainashError as exc:
+    print(type(exc).__name__, isinstance(exc, TypeError))
+    print(exc)
+```
+
+```text
+BareStringArgumentError True
+then(value=...) received the bare string 'A'. Polars reads a bare string in this position as a column name, and mountainash will not guess which you meant. Write ma.col('A') for the column or ma.lit('A') for the string value.
+```
+
+Where Polars reads a string as a *value*, a bare string stays one: `fill_null("A")`, comparisons (`== "A"`), `+` (`ma.col("a") + "x"` concatenates), the members of `is_in`, and the pattern, affix, fill-character and separator arguments of the string methods. Numbers, booleans, `None`, dates and decimals are never refused. Relation verbs and `over(...)` take column names as strings, as in Polars.
 
 ## Operators
 
@@ -207,6 +226,8 @@ print(
 ```text
 {'left': [7, 8], 'power': [8, 4], 'same_as_left': [7, 8]}
 ```
+
+`&`, `|` and `^` work with a plain Boolean on the left too (`True & ma.col("ok")`). A plain string on either side of any operator except `+` and the comparisons is refused (see [Bare strings: column or literal](#bare-strings-column-or-literal)).
 
 Combine conditions with `&`, `|` and `~`, never with Python's `and`, `or` and `not`. Those keywords call `bool()` on the expression, which is always true for an object, so `a and b` silently evaluates to `b` alone with no error. Wrap each comparison in parentheses, since `&` and `|` bind more tightly than comparisons.
 
@@ -280,7 +301,7 @@ print(
 These are ordinary boolean operations on nullable columns. Mountainash also has explicit ternary operations (`t_and`, `t_gt` and the rest) that treat unknown as a value in its own right and let sentinel values count as unknown; they are described in [Ternary logic](../06-ternary-logic/index.md).
 
 <!-- concept:347 -->
-Rounding methods are `ceil()`, `floor()` and `round(decimals)`, where `decimals` must be a literal `int` (an expression raises `TypeError`). Logarithms are `ln()`, `log10()`, `log2()`, `log1p()` and `log(base)`.
+Rounding methods are `ceil()`, `floor()` and `round(decimals, mode=None)`, where `decimals` must be a literal `int` and `mode` a literal `str` (an expression raises `TypeError`; an unknown mode raises `InvalidOptionValueError`). Logarithms are `ln()`, `log10()`, `log2()`, `log1p()` and `log(base)`.
 
 ```python
 values = pl.DataFrame({"v": [2.345, -1.5, 100.0]})
@@ -311,7 +332,7 @@ shape: (3, 5)
 ```
 
 !!! warning "Backend limit"
-    `round()` uses the backend's tie-breaking rule, and `%` uses the backend's sign convention. Polars rounds halves to even and gives the remainder the divisor's sign; DuckDB through Ibis rounds halves away from zero, returns an integer from `round()`, and gives the remainder the dividend's sign. The cross-backend tests accept either result (source: `tests/expressions/cross_backend/test_edge_cases_numeric.py`). For exact, explicit rounding, cast to a `DecimalDtype` with a `rounding=` mode.
+    `round(decimals)` rounds ties to even on every backend except Narwhals-on-PyArrow floats (`2.5 → 2`). For floats with `decimals >= 0` ties are judged on the IEEE product `x * 10**decimals` (`round(2)` of `2.675` is `2.68`, of `1.005` is `1.0`); with negative `decimals` they are exact on the binary value (floats of magnitude 2**52 or more may be off by a few ulps on Polars-engine routes). Pass `mode="half_away_from_zero"` or `mode="to_zero"` to choose another rule; `mode="half_to_even"` restates the default. Narwhals-backed routes (`narwhals-polars`, `narwhals-lazy`, `narwhals-pandas`, `narwhals-pyarrow`, `pandas`) accept the default and `mode="half_to_even"` and refuse the other two modes with a `BackendCapabilityError` until narwhals#3698 lands. Float input returns float64; integer input with non-negative `decimals` is returned unchanged in every mode; negative `decimals` rounds to tens, hundreds, … and keeps the integer dtype, exact over the whole int64 domain except where the correctly rounded result does not fit int64. `Decimal` operands keep their scale and honour every mode exactly (no float intermediate) on Polars and Ibis, but `round` of a direct `Decimal` operand (a column, a typed literal or a cast; computed Decimal expressions are not gated and can still hit the carry bug) is refused with a `BackendCapabilityError` on `pandas`, `narwhals-pandas` and `narwhals-pyarrow` when `pyarrow>=26.0.0` (Arrow's decimal round loses the overflow status, so `Decimal(2,1)` `[9.5, 1.0].round(0)` returned `[0.0, 1.0]`; even a valid round is refused; use a Polars or Ibis route, or `cast("fp64")` first; mountainash item 441). Known, declared limits: Narwhals-on-PyArrow rounds ties away from zero for floats and negative `decimals` (NW-MATH-11), and raises `ArrowInvalid` when `x * 10**decimals` overflows (`round(1e307, 2)`), as does PyArrow-backed pandas; PyArrow and ArrowDtype pandas cannot round int64 to 19 or more negative digits; numpy-backed pandas rounds large int64 through float. `%` uses the backend's sign convention: Polars gives the remainder the divisor's sign and DuckDB through Ibis gives it the dividend's sign (source: `tests/expressions/cross_backend/test_round_modes.py`). For exact, explicit rounding, cast to a `DecimalDtype` with a `rounding=` mode.
 
     ```python
     edge = pl.DataFrame({"v": [0.5, 1.5, 2.5, -2.5], "a": [-7, 7, -7, 7], "b": [3, -3, -3, 3]})
@@ -321,7 +342,7 @@ shape: (3, 5)
 
     ```text
     {'v': [0.0, 2.0, 2.0, -2.0], 'mod': [2, -2, -1, 1]}
-    {'v': [1, 2, 3, -3], 'mod': [-1, 1, -1, 1]}
+    {'v': [0.0, 2.0, 2.0, -2.0], 'mod': [-1, 1, -1, 1]}
     ```
 
 ## Casting, cast safety and nulls
@@ -456,12 +477,12 @@ shape: (3, 5)
 ## Combining columns
 
 <!-- concept:327 -->
-`ma.coalesce(*exprs)` returns the first non-null value across its arguments, row by row. `ma.greatest(*exprs)` and `ma.least(*exprs)` return the largest and smallest value, ignoring nulls. Each takes two or more expressions or plain values and raises `ValueError` with fewer. The arguments are peers, so these are free functions; `ma.max_horizontal()` and `ma.min_horizontal()` are Polars-named aliases of `greatest` and `least`, alongside the other [horizontal functions](../05-namespaces-aggregates-and-windows/index.md#horizontal-functions).
+`ma.coalesce(*exprs)` returns the first non-null value across its arguments, row by row. `ma.greatest(*exprs)` and `ma.least(*exprs)` return the largest and smallest value, ignoring nulls. Each takes two or more expressions or plain non-string values (wrap a string in `ma.lit(...)`; a bare string is refused) and raises `ValueError` with fewer. The arguments are peers, so these are free functions; `ma.max_horizontal()` and `ma.min_horizontal()` are Polars-named aliases of `greatest` and `least`, alongside the other [horizontal functions](../05-namespaces-aggregates-and-windows/index.md#horizontal-functions).
 
 ```python
 contacts = {"mobile": [None, "555-1", None], "home": ["555-9", None, None], "a": [5, 2, 7], "b": [3, 9, None]}
 combined = [
-    ma.coalesce(ma.col("mobile"), ma.col("home"), "none").alias("phone"),
+    ma.coalesce(ma.col("mobile"), ma.col("home"), ma.lit("none")).alias("phone"),
     ma.greatest(ma.col("a"), ma.col("b")).alias("high"),
     ma.least(ma.col("a"), ma.col("b")).alias("low"),
 ]
@@ -562,6 +583,9 @@ narwhals.expr
 ```
 
 `compile()` also takes `booleanizer=`, which decides how a ternary result becomes a boolean; see [Booleanization](../06-ternary-logic/index.md#booleanization). Relations call `compile()` for every expression they contain, so most code leaves the call to them. Direct compilation mixes mountainash logic into existing native code. The steps inside `compile()` (operation lookup, the visitor, capability gating) are described in [How expressions compile](../18-expression-compilation/index.md).
+
+!!! note "No result protection here"
+    `compile()` returns a native expression with no result frame, so declared result protection (the typed error for a throw-mode parse that the engine silently turns into NULL) is not applied. Relation verbs apply it; see [Filtering, selecting and sorting](../07-relations/index.md#filtering-selecting-and-sorting).
 
 ## Output names
 

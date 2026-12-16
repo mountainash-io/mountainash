@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 from mountainash.expressions.core.expression_protocols.api_builders.extensions_mountainash import MountainAshScalarListAPIBuilderProtocol
 from mountainash.expressions.core.expression_protocols.api_builders.substrait.prtcl_api_bldr_cast import CaseFailureBehaviour
 from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_LIST
@@ -293,6 +293,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("n")
     def head(self, n: int = 5) -> BaseExpressionAPI:
         """Return the first n elements of each list.
 
@@ -306,6 +307,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("n")
     def tail(self, n: int = 5) -> BaseExpressionAPI:
         """Return the last n elements of each list.
 
@@ -319,6 +321,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("offset")
     def slice(self, offset: Union[BaseExpressionAPI, Any], *, length: int | None = None) -> BaseExpressionAPI:
         """Return a slice of each list starting at offset.
 
@@ -337,6 +340,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("indices")
     def gather(self, indices: Union[BaseExpressionAPI, Any], *, null_on_oob: bool = False) -> BaseExpressionAPI:
         """Gather elements at the given indices.
 
@@ -352,6 +356,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("n")
     def gather_every(self, n: Union[BaseExpressionAPI, Any], *, offset: int = 0) -> BaseExpressionAPI:
         """Take every nth element of each list.
 
@@ -367,6 +372,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("n")
     def shift(self, n: Union[BaseExpressionAPI, Any]) -> BaseExpressionAPI:
         """Shift list values by n positions, filling with null.
 
@@ -397,6 +403,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def set_union(self, other: Union[BaseExpressionAPI, Any]) -> BaseExpressionAPI:
         """Union of two lists, returning unique elements from both.
 
@@ -410,6 +417,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def set_intersection(self, other: Union[BaseExpressionAPI, Any]) -> BaseExpressionAPI:
         """Elements common to both lists (deduplicated).
 
@@ -423,6 +431,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def set_difference(self, other: Union[BaseExpressionAPI, Any]) -> BaseExpressionAPI:
         """Elements in self that are not in other (deduplicated).
 
@@ -436,6 +445,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def set_symmetric_difference(self, other: Union[BaseExpressionAPI, Any]) -> BaseExpressionAPI:
         """Elements in either list but not both.
 
@@ -449,6 +459,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def concat(self, other: Union[BaseExpressionAPI, Any]) -> BaseExpressionAPI:
         """Concatenate two list columns element-wise.
 
@@ -531,6 +542,7 @@ class MountainAshScalarListAPIBuilder(BaseExpressionAPIBuilder, MountainAshScala
         )
         return self._build(node)
 
+    @refuse_bare_str("n")
     def sample(self, n: Union[BaseExpressionAPI, Any] = None, *, fraction: float | None = None, with_replacement: bool = False, shuffle: bool = False, seed: int | None = None) -> BaseExpressionAPI:
         """Sample elements from each list.
 

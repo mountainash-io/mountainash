@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol, Sequence, Union
+from typing import Optional, Protocol, Sequence, Union
 
 from mountainash.core.types import ExpressionT, RelationT
 
@@ -19,5 +19,6 @@ class SubstraitAggregateRelationSystemProtocol(Protocol[RelationT, ExpressionT])
     ) -> RelationT: ...
 
     def distinct(
-        self, relation: RelationT, columns: Sequence[Union[ExpressionT, str]], /
+        self, relation: RelationT, columns: Sequence[Union[ExpressionT, str]], /,
+        *, keep: str = "any", order_by: Optional[list[str]] = None, maintain_order: bool = False,
     ) -> RelationT: ...

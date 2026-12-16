@@ -585,6 +585,10 @@ def validate_table_schema_semantics(
     known_names = _validate_field_mapping(schema.fields, path="/fields", issues=issues)
     _validate_missing_values(schema.missing_values, "/missing_values", issues)
 
+    from mountainash.core.constants import CONFORM_ROUNDING_POLICIES
+
+    if schema.rounding is not None and schema.rounding not in CONFORM_ROUNDING_POLICIES:
+        _constraint_issue(issues, "/rounding", "rounding is not a supported policy")
     if schema.fields_match not in {"exact", "equal", "subset", "superset", "partial", "open"}:
         _constraint_issue(issues, "/fields_match", "fields_match is not a supported mode")
     if schema.primary_key is not None:

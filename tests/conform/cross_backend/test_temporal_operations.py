@@ -20,17 +20,17 @@ from tests.fixtures.backend_registry import ALL_BACKENDS
 
 
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_default_datetime_has_an_explicit_public_refusal_off_polars(backend_name: str) -> None:
+def test_default_datetime_parses_natively_except_sqlite(backend_name: str) -> None:
     expr = ma.col("value").dt.parse_default(field_name="value")
     build = lambda: _visitor_for(backend_name).visit(expr._node)
-    if backend_name in {"polars", "polars-lazy"}:
-        frame = BackendDataFrameFactory.create({"value": ["2024-01-02T03:04:05"]}, backend_name)
-        values = BackendResultHelper.select_and_extract(frame, build(), "value", backend_name)
-        assert values[0].year == 2024
+    if backend_name == "ibis-sqlite":
+        with pytest.raises(BackendCapabilityError) as error:
+            build()
+        assert error.value.function_key is FK_DT.PARSE_DEFAULT
         return
-    with pytest.raises(BackendCapabilityError) as error:
-        build()
-    assert error.value.function_key is FK_DT.PARSE_DEFAULT
+    frame = BackendDataFrameFactory.create({"value": ["2024-01-02T03:04:05"]}, backend_name)
+    values = BackendResultHelper.select_and_extract(frame, build(), "value", backend_name)
+    assert values[0].year == 2024
 
 
 _XSD_CASES = (

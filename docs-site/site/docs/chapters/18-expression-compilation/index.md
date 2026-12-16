@@ -226,7 +226,7 @@ TRUNCATE ['FieldReferenceNode'] {'unit': '1mo'}
 ROUND ['FieldReferenceNode'] {'s': 2}
 ```
 
-Option names follow the protocol: `round(2)` stores Substrait's `s`. Builders raise `TypeError` at build time when an option receives an expression. When a parameter is an argument but one engine accepts only a literal there, the backend's own argument preparation takes the literal's raw value and raises `BackendCapabilityError` for anything else; it uses the value the caller wrote and never substitutes a default. pandas through Narwhals searches only for literal patterns:
+Option names follow the protocol: `round(2)` stores Substrait's `s`, and `round(2, mode="to_zero")` stores `s` and `rounding`. Builders raise `TypeError` at build time when an option receives an expression. When a parameter is an argument but one engine accepts only a literal there, the backend's own argument preparation takes the literal's raw value and raises `BackendCapabilityError` for anything else; it uses the value the caller wrote and never substitutes a default. pandas through Narwhals searches only for literal patterns:
 
 ```python
 import polars as pl

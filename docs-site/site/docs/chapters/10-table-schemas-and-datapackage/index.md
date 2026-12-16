@@ -357,7 +357,7 @@ print(inline.to_descriptor())
 {'name': 'inline', 'resources': [{'name': 'customers', 'path': 'customers.csv', 'schema': {'primaryKey': ['customer_id'], 'fields': [{'name': 'customer_id', 'type': 'integer'}, {'name': 'name', 'type': 'string'}, {'name': 'joined', 'type': 'date'}]}}]}
 ```
 
-`package.to_relation_dag()` turns the tabular resources into named relations of a [RelationDAG](../14-relationdag/index.md#resources-and-datapackage), and `resource.to_contract()` compiles a resource's schema into a data contract. `mountainash-files` reads a resource's file, and `mountainash-transport` handles remote paths; see [Where mountainash sits](../02-installation-and-package-surface/index.md#where-mountainash-sits) for the extras that provide them.
+`package.to_relation_dag()` turns the tabular resources (`type: table`, a tabular `format`, a `schema` or a `dialect`) into named relations of a [RelationDAG](../14-relationdag/index.md#resources-and-datapackage), and `resource.to_contract()` compiles a resource's schema into a data contract. An override passed to `to_relation_dag` that names a non-tabular resource raises `OverrideTargetNotTabular`. `mountainash-files` reads a resource's file, and `mountainash-transport` handles remote paths; see [Where mountainash sits](../02-installation-and-package-surface/index.md#where-mountainash-sits) for the extras that provide them.
 
 <!-- concept:406 -->
 `ma.TableDialect` is the Frictionless Table Dialect: how a delimited, structured, spreadsheet or database source is laid out. It covers `delimiter`, `line_terminator`, `quote_char`, `double_quote`, `escape_char`, `null_sequence`, `skip_initial_space`, `header`, `header_rows`, `header_join`, `comment_char`, `comment_rows`, `item_type`, `item_keys`, `property`, `sheet_name`, `sheet_number` and `table`, with camelCase aliases for the descriptor. A resource's dialect draws its properties from one family, and that family must suit the resource's `format`.
@@ -585,15 +585,12 @@ print(ma.PydataIngress.convert([{"country": " au ", "flag": "yes"}, {"country": 
 
 ```text
 ['country_code', 'rich_boolean', 'safe_float', 'safe_int', 'xml_string']
-shape: (2, 2)
-┌─────────┬───────┐
-│ country ┆ flag  │
-│ ---     ┆ ---   │
-│ str     ┆ bool  │
-╞═════════╪═══════╡
-│ AU      ┆ true  │
-│ NZ      ┆ false │
-└─────────┴───────┘
+pyarrow.Table
+country: large_string
+flag: bool
+----
+country: [["AU"],["NZ"]]
+flag: [[true],[false]]
 ```
 
 Custom converters run at the Python boundary, when Python data is converted with a target schema, as [Typed Python data ingress](#typed-python-data-ingress) describes. `relation.conform(schema)` does not apply `custom_cast`. Registering a name twice raises `ValueError`; call `unregister(name)` first to replace a converter. Descriptors carry `custom_cast` under `x-mountainash`, so a consumer reading the descriptor needs the same converter registered. [Extending mountainash](../22-extending-mountainash/index.md) lists this registry among the package's extension points.
@@ -601,7 +598,7 @@ Custom converters run at the Python boundary, when Python data is converted with
 ## Typed Python data ingress
 
 <!-- concept:482 -->
-`ma.PydataIngress.convert(data, table_schema, *, source_table_schema=None)` converts Python data into a Polars frame (see [Relations from Python data](../07-relations/index.md#relations-from-python-data)) and takes two schemas with different jobs. The source schema states what the input columns are, and `convert` builds the frame with those dtypes. The target schema states what they should become, and its conversions (type casts, `null_fill`, `rename_from`, custom converters) run after construction. Only the source schema informs how the input is typed.
+`ma.PydataIngress.convert(data, table_schema, *, source_table_schema=None)` converts Python data into an Arrow table (see [Relations from Python data](../07-relations/index.md#relations-from-python-data)) and takes two schemas with different jobs. The source schema states what the input columns are, and `convert` builds the table with those dtypes. The target schema states what they should become, and its conversions (type casts, `null_fill`, `rename_from`, custom converters) run after construction. Only the source schema informs how the input is typed.
 
 ```python
 rows = [{"id": 1, "code": None}, {"id": 2, "code": None}]
@@ -612,23 +609,22 @@ source = ma.TableSchema(fields={
 })
 target = ma.TableSchema(fields={
     "code": ma.FieldDefinition(dtype=D.STRING, null_fill="NONE"),
-})
+}, fields_match="open")
 print(ma.PydataIngress.convert(rows, source_table_schema=source).schema)
 print(ma.PydataIngress.convert(rows, target, source_table_schema=source))
 ```
 
 ```text
-Schema({'id': Int64, 'code': Null})
-Schema({'id': Int32, 'code': String})
-shape: (2, 2)
-┌─────┬──────┐
-│ id  ┆ code │
-│ --- ┆ ---  │
-│ i32 ┆ str  │
-╞═════╪══════╡
-│ 1   ┆ NONE │
-│ 2   ┆ NONE │
-└─────┴──────┘
+id: int64
+code: null
+id: int32
+code: string
+pyarrow.Table
+id: int32
+code: large_string
+----
+id: [[1],[2]]
+code: [["NONE"],["NONE"]]
 ```
 
-With no source schema, an all-null column gets the Polars `Null` type. `convert` resolves source dtypes per column: the source schema first, then dataclass or Pydantic annotations, then inference from the values. A source field left as `type="any"` with no `dtype` declares nothing. Target conversion adds and replaces columns but keeps the others: a field with `rename_from` adds the renamed column next to its source. Use `ma.relation(data).conform(schema)` when the output must have exactly the declared columns. Pass `inline_conform=False` to apply only the source typing.
+With no source schema, an all-null column gets the Arrow `null` type. `convert` resolves source dtypes per column: the source schema first, then dataclass or Pydantic annotations, then inference from every value. A source field left as `type="any"` with no `dtype` declares nothing. Target conversion is `relation.conform`: a field with `rename_from` replaces its source, and the target's `fields_match` decides what happens to the other columns (`"open"` keeps them). A value construction cannot hold exactly raises `PydataConstructionError`; convert it with `conform`. Pass `inline_conform=False` to apply only the source typing.

@@ -83,28 +83,6 @@ def test_resolve_before_compile_registered_still_memoizes():
     session.close(release_owned=False)
 
 
-def test_diagnostic_view_is_polars_frame_and_not_reused_by_resolve():
-    dag = RelationDAG()
-    dag.add("source", ma.relation(pl.DataFrame({"id": [1, 2]})))
-
-    session = DAGMaterializationSession(dag, execution_policy=CapabilityPolicy.trusted())
-    session.compile_registered("source")
-    view = session.diagnostic_view("source")
-    assert isinstance(view, DiagnosticFrameView)
-    assert view.frame.to_dict(as_series=False) == {"id": [1, 2]}
-    # The ref resolver's own cache never contains a DiagnosticFrameView.
-    assert all(not isinstance(v, DiagnosticFrameView) for v in session.cached_values)
-    session.close(release_owned=False)
-
-
-def test_diagnostic_view_unknown_name_returns_none():
-    dag = RelationDAG()
-    dag.add("source", ma.relation(pl.DataFrame({"id": [1]})))
-    session = DAGMaterializationSession(dag, execution_policy=CapabilityPolicy.trusted())
-    assert session.diagnostic_view("source") is None
-    session.close(release_owned=False)
-
-
 def test_unknown_ref_name_raises():
     dag = RelationDAG()
     policy = CapabilityPolicy.trusted()

@@ -29,3 +29,8 @@ class SortRelNode(RelationNode):
 
     input: RelationNode
     sort_fields: list[SortField]
+
+    @property
+    def mixed_nulls_last(self) -> bool:
+        """Whether sort keys disagree on null placement (gate parameter)."""
+        return len({sf.nulls_last for sf in self.sort_fields}) > 1

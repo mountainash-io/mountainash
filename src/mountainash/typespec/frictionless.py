@@ -808,6 +808,8 @@ def table_schema_to_frictionless(schema: TableSchema) -> Dict[str, Any]:
         schema_ext["fields_match"] = "open"
     if schema.contract:
         schema_ext["contract"] = dict(schema.contract)
+    if schema.rounding is not None:
+        schema_ext["rounding"] = schema.rounding
     if schema_ext:
         descriptor["x-mountainash"] = schema_ext
 
@@ -993,6 +995,7 @@ def table_schema_from_frictionless(data: Mapping[str, Any]) -> TableSchema:
         unique_keys=unique_keys,
         schema_url=descriptor.get("$schema"),
         contract=contract,
+        rounding=schema_ext.get("rounding"),
     )
 
 

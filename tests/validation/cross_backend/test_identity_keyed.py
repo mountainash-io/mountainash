@@ -28,7 +28,8 @@ class TestKeyedValidation:
             prepared = prepare_validation_input(
                 rel, scope=scope, execution_context=execution_context,
             )
-        return prepared.logical_snapshot
+            # The view is read on demand, so read it while the scope owns the source.
+            return prepared.logical_snapshot
 
     def test_valid_key_returns_zero_diagnostics(self, backend_name, backend_factory):
         snapshot = self._snapshot({"id": [1, 2, 3], "v": [10, 20, 30]}, backend_name, backend_factory)

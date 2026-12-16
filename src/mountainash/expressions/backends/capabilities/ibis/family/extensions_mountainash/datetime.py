@@ -24,13 +24,6 @@ SEGMENT = CapabilitySegment(
             applicability=unbounded,
         ),
         CapabilityInformation(
-            key=CapabilityKey(operation=FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_DEFAULT, subject="*"),
-            level=CapabilityLevel.UNSUPPORTED,
-            message="default datetime parsing requires the Polars native parser",
-            layer=InformationLayer.NATIVE,
-            applicability=unbounded,
-        ),
-        CapabilityInformation(
             key=CapabilityKey(
                 operation=FKEY_MOUNTAINASH_SCALAR_DATETIME.IS_DST,
                 subject="timezone",

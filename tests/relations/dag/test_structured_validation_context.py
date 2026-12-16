@@ -9,8 +9,9 @@ Step 2: per-call validation context -- two local validation consumers for
 one resource share exactly one relation compilation, one canonical native
 cache entry, one logical snapshot (one Ibis `.cache()`, one
 `.to_pyarrow()`, one ordinal sequence, one decoded cell per declared
-structured cell), and `DAGValidationContext.prepare(name)` returns the
-same immutable prepared input on repeated calls.
+structured cell), read on first demand (249 F1), and
+`DAGValidationContext.prepare(name)` returns the same immutable prepared
+input on repeated calls.
 """
 from __future__ import annotations
 
@@ -168,6 +169,8 @@ class TestPerCallValidationContext:
         assert first is second
         assert compile_calls == 1
         assert session.canonical_keys == frozenset({"resource"})
+        assert arrow_calls == 0  # the local view is read on demand (249 F1)
+        assert first.logical_snapshot is second.logical_snapshot
         assert arrow_calls == 1
         session.close(release_owned=False)
 

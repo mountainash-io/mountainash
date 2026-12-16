@@ -111,9 +111,9 @@ See [PRINCIPLES.md](../mountainash-central/01.principles/mountainash/PRINCIPLES.
 | Document | Status | Summary |
 |----------|--------|---------|
 | three-valued-semantics.md | ENFORCED | TRUE=1, UNKNOWN=0, FALSE=-1; sentinel integer values, not NULL propagation |
-| booleanization.md | ENFORCED | Ternary expressions auto-booleanize at compile time; six built-in booleanizers |
-| sentinel-values.md | ADOPTED | t_col(name, unknown={...}) treats custom values as UNKNOWN |
-| bidirectional-coercion.md | ADOPTED | Boolean↔ternary coercion happens automatically at the API builder level |
+| booleanization.md | ENFORCED | Ternary expressions auto-booleanize at compile time and at relation `filter`/`remove` predicates; six built-in booleanizers; projections keep raw -1/0/1 |
+| sentinel-values.md | ADOPTED | `t_col(name, unknown={...})` adds values that are UNKNOWN; null is always UNKNOWN |
+| bidirectional-coercion.md | ADOPTED | Boolean↔ternary coercion is automatic: builder-level for results and literals, compile-time metadata-resolved for bare columns |
 
 ### d. Cross-Backend
 

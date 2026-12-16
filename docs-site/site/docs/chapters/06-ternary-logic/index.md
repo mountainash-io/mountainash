@@ -14,7 +14,7 @@ Assumes: [Three-valued logic](../01-what-mountainash-does/index.md#three-valued-
 `ma.t_col(name)` is a column reference for ternary work. With no further arguments it behaves like `ma.col(name)`: in a ternary comparison a null value gives UNKNOWN (0). Any expression can start a ternary chain; use `t_col` when a column has sentinels to declare.
 
 <!-- concept:351 -->
-`ma.t_col(name, unknown={...})` names the values that mean "unknown" in this column. A value in the set gives UNKNOWN in every ternary comparison on that column. The set replaces the default: once `unknown=` is given, null is UNKNOWN only if `None` is in the set, and otherwise a null makes the comparison FALSE.
+`ma.t_col(name, unknown={...})` names the values that mean "unknown" in this column. A value in the set gives UNKNOWN in every ternary comparison on that column. Null is always UNKNOWN on a `t_col`; the set only adds values to it, so `None` in the set is accepted and redundant. To make a null a definite FALSE, `fill_null` the column first.
 
 ```python
 import polars as pl
@@ -29,25 +29,25 @@ print(ma.relation(scores).with_columns(
     ma.col("score").t_gt(70).alias("col"),
     ma.t_col("score").t_gt(70).alias("t_col"),
     ma.t_col("score", unknown={-99999}).t_gt(70).alias("sentinel"),
-    ma.t_col("score", unknown={-99999, None}).t_gt(70).alias("sentinel_null"),
+    ma.t_col("score", unknown={-99999, None}).t_gt(70).alias("sentinel_with_none"),
 ).to_polars())
 ```
 
 ```text
 shape: (4, 6)
-┌────────┬────────┬─────┬───────┬──────────┬───────────────┐
-│ score  ┆ status ┆ col ┆ t_col ┆ sentinel ┆ sentinel_null │
-│ ---    ┆ ---    ┆ --- ┆ ---   ┆ ---      ┆ ---           │
-│ i64    ┆ str    ┆ i32 ┆ i32   ┆ i32      ┆ i32           │
-╞════════╪════════╪═════╪═══════╪══════════╪═══════════════╡
-│ 80     ┆ active ┆ 1   ┆ 1     ┆ 1        ┆ 1             │
-│ -99999 ┆ N/A    ┆ -1  ┆ -1    ┆ 0        ┆ 0             │
-│ 60     ┆ closed ┆ -1  ┆ -1    ┆ -1       ┆ -1            │
-│ null   ┆ null   ┆ 0   ┆ 0     ┆ -1       ┆ 0             │
-└────────┴────────┴─────┴───────┴──────────┴───────────────┘
+┌────────┬────────┬─────┬───────┬──────────┬────────────────────┐
+│ score  ┆ status ┆ col ┆ t_col ┆ sentinel ┆ sentinel_with_none │
+│ ---    ┆ ---    ┆ --- ┆ ---   ┆ ---      ┆ ---                │
+│ i64    ┆ str    ┆ i32 ┆ i32   ┆ i32      ┆ i32                │
+╞════════╪════════╪═════╪═══════╪══════════╪════════════════════╡
+│ 80     ┆ active ┆ 1   ┆ 1     ┆ 1        ┆ 1                  │
+│ -99999 ┆ N/A    ┆ -1  ┆ -1    ┆ 0        ┆ 0                  │
+│ 60     ┆ closed ┆ -1  ┆ -1    ┆ -1       ┆ -1                 │
+│ null   ┆ null   ┆ 0   ┆ 0     ┆ 0        ┆ 0                  │
+└────────┴────────┴─────┴───────┴──────────┴────────────────────┘
 ```
 
-On a plain column, `-99999 > 70` is FALSE. Include `None` in the set (`unknown={-99999, None}`) whenever nulls should stay UNKNOWN. Relation methods return ternary results as raw integers (see [Booleanization](#booleanization)); their integer width depends on the backend (32-bit on Polars, 8-bit on Ibis).
+On a plain column, `-99999 > 70` is FALSE. A sentinel set adds to null, never replaces it, so a null score is UNKNOWN whatever the set holds. Relation methods return ternary results as raw integers (see [Booleanization](#booleanization)); their integer width depends on the backend (32-bit on Polars, 8-bit on Ibis).
 
 <!-- concept:357 -->
 `ma.always_true()`, `ma.always_unknown()` and `ma.always_false()` are constant ternary expressions, 1, 0 and -1 on every row. They are useful as defaults in a `when(...).then(...).otherwise(...)` chain and as neutral starting points when combining a variable number of conditions. They take part in booleanization like any other ternary expression.
@@ -133,7 +133,7 @@ shape: (4, 7)
 ## Booleanization
 
 <!-- concept:354 -->
-Filters and most downstream code expect booleans in place of -1/0/1. A booleanizer maps a ternary result to `true` or `false`. `expr.compile(df)` applies one automatically to a ternary expression, using `"t_is_true"` by default: only definite TRUE becomes `true`. Pass `booleanizer=` to choose another, a callable that takes and returns an expression for a custom rule, or `None` to keep the raw integers. An expression that already ends in a booleanizer compiles as it is.
+Filters and most downstream code expect booleans in place of -1/0/1. A booleanizer maps a ternary result to `true` or `false`. `expr.compile(df)` applies one automatically to a ternary expression, using `"t_is_true"` by default: only definite TRUE becomes `true`. Pass `booleanizer=` to choose another, a callable that takes and returns an expression for a custom rule, or `None` to keep the raw integers. An expression that already ends in a booleanizer compiles as it is. Relation `filter` and `remove` apply the default booleanizer to a ternary predicate; `select`/`with_columns`/aggregates keep the raw integers.
 
 ```python
 passed = score.t_ge(70)
@@ -159,21 +159,25 @@ shape: (4, 4)
 └─────┴─────────┴────────────┴────────────┘
 ```
 
-!!! warning "Relations do not booleanize ternary results"
-    `expr.compile(df)` is the one place that booleanizes automatically. Relation methods compile their expressions as they are, so a ternary expression passed straight to `relation.filter(...)` reaches the engine as an integer column, which the engine rejects. In `with_columns` and `select` the result stays as raw -1/0/1. In relation code, call a booleanizer method explicitly.
+!!! note "Relations booleanize predicates, not projections"
+    `relation.filter(passed)` keeps only the TRUE rows (the `t_is_true` default), and `relation.remove(passed)` drops only the TRUE rows. `select`, `with_columns` and aggregates keep the raw -1/0/1; an explicit `.t_is_true()` or another booleanizer turns a projection into a Boolean. A terminal booleanizer you write yourself is never re-wrapped.
 
 ```python
-try:
-    ma.relation(scores).filter(passed).to_polars()
-except Exception as exc:
-    print(type(exc).__name__, exc)
+print(ma.relation(scores).filter(passed).to_polars())
 ```
 
 ```text
-ComputeError filter predicate must be of type `Boolean`, got `i32`
+shape: (1, 2)
+┌───────┬────────┐
+│ score ┆ status │
+│ ---   ┆ ---    │
+│ i64   ┆ str    │
+╞═══════╪════════╡
+│ 80    ┆ active │
+└───────┴────────┘
 ```
 
-The working pattern names the policy in the plan:
+A terminal booleanizer names another policy in the plan:
 
 ```python
 print(ma.relation(scores).filter(passed.t_maybe_true()).to_polars())
@@ -230,7 +234,7 @@ There are six built-in booleanizers. Each is a method on a ternary expression an
 The choice decides where uncertain rows go. A strict data-quality rule that should pass only rows that clearly satisfy it uses `t_is_true`; a rule that should fail only rows that clearly break it uses `t_maybe_true`; `t_is_unknown` collects the rows to investigate.
 
 <!-- concept:356 -->
-Boolean and ternary expressions convert into each other automatically when they meet. A boolean expression passed to a ternary operator (`t_and`, `t_or`, `t_not`, `t_xor`) is wrapped with `to_ternary()`, which maps `true` to 1, `false` to -1 and null to 0. A ternary expression passed to a boolean operator (`&`, `|`, `and_`, `or_`) is wrapped with `t_is_true()`. The conversion happens while the expression is built, so every operator in the compiled plan receives operands in its own encoding.
+Boolean and ternary expressions convert into each other automatically when they meet. A boolean expression passed to a ternary operator (`t_and`, `t_or`, `t_not`, `t_xor`) is wrapped with `to_ternary()`, which maps `true` to 1, `false` to -1 and null to 0. A ternary expression passed to a boolean operator (`&`, `|`, `and_`, `or_`) is wrapped with `t_is_true()`. Operation results and Python `True`/`False` literals convert while the expression is built; a bare column or `ma.native(...)` operand carries no type in the expression, so it converts at compile time from the operand's resolved metadata (see below). Either way, every operator in the compiled plan receives operands in its own encoding.
 
 ```python
 flags = pl.DataFrame({"active": [True, False, None, True], "score": [80, 90, 75, None]})
@@ -258,8 +262,17 @@ shape: (4, 5)
 
 In the last row, `score > 70` is UNKNOWN, so the boolean `&` sees it as `false` after `t_is_true`.
 
-!!! warning "Bare boolean columns are not converted"
-    Automatic conversion applies to operation results. Plain column references and literals pass through as they are. A boolean column used directly as a ternary operand is read as its storage value, so `false` behaves like UNKNOWN (0) and the results are wrong. Wrap the column with `.to_ternary()`, or compare it (`ma.col("active").eq(True)`), before using it in ternary logic.
+### Boolean and integer columns as ternary operands
+
+A bare column or a Python literal used directly as an operand of `t_and`, `t_or`, `t_not`, `t_xor` or `t_xor_parity` is read as a ternary value:
+
+- A Python `True`/`False` operand is `1`/`-1`.
+- A bare Boolean column is read as `to_ternary()`: true `1`, false `-1`, null `0`.
+- An integer column is used as it is. It is taken to hold `-1/0/1`; the values are not checked.
+- A float or text column raises `TernaryOperandTypeError` (a `TypeError`, importable from `mountainash.exceptions`).
+- A column whose type cannot be read raises `BackendCapabilityError`: a pandas object-dtype column (cast it to a nullable Boolean dtype first), a missing column, or a `ma.native(...)` operand. Write the operand as `ma.col(...)`, or apply `.to_ternary()` natively.
+
+A Boolean column and its explicit `.to_ternary()` agree:
 
 ```python
 print(ma.relation(flags).with_columns(
@@ -276,14 +289,14 @@ shape: (4, 4)
 │ bool   ┆ i64   ┆ i32  ┆ i32     │
 ╞════════╪═══════╪══════╪═════════╡
 │ true   ┆ 80    ┆ 1    ┆ 1       │
-│ false  ┆ 90    ┆ 0    ┆ -1      │
-│ null   ┆ 75    ┆ 1    ┆ 0       │
+│ false  ┆ 90    ┆ -1   ┆ -1      │
+│ null   ┆ 75    ┆ 0    ┆ 0       │
 │ true   ┆ null  ┆ 0    ┆ 0       │
 └────────┴───────┴──────┴─────────┘
 ```
 
 ### Where the semantics are enforced
 
-The ternary operations are ordinary function keys in the Mountainash extension namespace, so they pass through the same build, visit and backend layers as every other operation (see [How expressions compile](../18-expression-compilation/index.md)). Each ternary function key is classified as terminal (the six booleanizers, which return booleans) or non-terminal (comparisons, logical operators, `to_ternary`, `list.t_contains` and the `always_*` constants, which return -1/0/1). Two frozensets in the function-key enums module, `MOUNTAINASH_TERNARY_TERMINAL` and `MOUNTAINASH_TERNARY_NON_TERMINAL`, record that split; `compile()` uses it to decide whether to booleanize, and the API builders use it to decide when to convert between encodings. Sentinel sets travel as options on the comparison node, and each backend's ternary expression system (`expsys_pl_ext_ma_scalar_ternary.py`, `expsys_nw_ext_ma_scalar_ternary.py`, `expsys_ib_ext_ma_scalar_ternary.py`) turns them into a "null or sentinel gives 0" condition in native code. A new ternary operation belongs in one of the two sets, because booleanization and coercion recognise only the operations listed there.
+The ternary operations are ordinary function keys in the Mountainash extension namespace, so they pass through the same build, visit and backend layers as every other operation (see [How expressions compile](../18-expression-compilation/index.md)). Each ternary function key is classified as terminal (the six booleanizers, which return booleans) or non-terminal (comparisons, logical operators, `to_ternary`, the operand marker `ternary_operand`, `list.t_contains` and the `always_*` constants, which return -1/0/1). Two frozensets in the function-key enums module, `MOUNTAINASH_TERNARY_TERMINAL` and `MOUNTAINASH_TERNARY_NON_TERMINAL`, record that split; `compile()` uses it to decide whether to booleanize, and the API builders use it to decide when to convert between encodings. Sentinel sets travel as options on the comparison node, and each backend's ternary expression system (`expsys_pl_ext_ma_scalar_ternary.py`, `expsys_nw_ext_ma_scalar_ternary.py`, `expsys_ib_ext_ma_scalar_ternary.py`) turns them into a "null or sentinel gives 0" condition in native code. A new ternary operation belongs in one of the two sets, because booleanization and coercion recognise only the operations listed there.
 
 [Validation](../13-validation/index.md) builds its rule outcomes on the same ternary expressions and booleanizers.

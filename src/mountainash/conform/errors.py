@@ -166,7 +166,7 @@ class ConformTransformError(ConformError):
 
 
 class DecimalConversionRequiredError(ConformError):
-    """Decimal conversion requires an explicit FieldDefinition rounding instruction."""
+    """A Decimal conversion lost digits while the effective rounding policy is 'error'."""
 
     def __init__(self, field_name: str, declared: Any, actual: Any) -> None:
         self.field_name = field_name
@@ -174,10 +174,63 @@ class DecimalConversionRequiredError(ConformError):
         self.actual = actual
         super().__init__(
             f"field {field_name!r} is declared {declared} but actual column is {actual}; "
-            f"declare FieldDefinition.rounding or convert first with "
+            f"its rounding policy is 'error'; declare a rounding mode (FieldDefinition.rounding or TableSchema.rounding) or convert first with "
             f".cast(DecimalDtype(precision={declared.precision}, "
             f"scale={declared.scale}), rounding=...)"
         )
+
+
+class FractionalIntegerConversionError(ConformError):
+    """A float value with a fractional part was converted to an integer field whose rounding policy is "error"."""
+
+    def __init__(self, field_name: str, target: Any) -> None:
+        from mountainash.core.constants import DECIMAL_ROUNDING_MODES
+
+        self.field_name = field_name
+        self.target = target
+        super().__init__(
+            f"field {field_name!r} is declared {target} but a value has a fractional part and its rounding "
+            f"policy is 'error'; use a rounding mode (one of {', '.join(DECIMAL_ROUNDING_MODES)}) to convert"
+        )
+
+
+class IntegerOverflowConversionError(ConformError):
+    """A value is outside the range of its declared integer width (float, text or wider integer source)."""
+
+    def __init__(self, field_name: str, target: Any) -> None:
+        self.field_name = field_name
+        self.target = target
+        super().__init__(
+            f"field {field_name!r} is declared {target} but a value is outside that integer range; "
+            f"widen the declared width or clean the value"
+        )
+
+
+class InvalidTextConversionError(ConformError):
+    """A text value is not a valid value of its declared integer, number or date field."""
+
+    def __init__(self, field_name: str, target: Any) -> None:
+        self.field_name = field_name
+        self.target = target
+        super().__init__(
+            f"field {field_name!r} is declared {target} but a text value is not a valid {target} "
+            f"(no surrounding whitespace, no fractions, exponents or prefixes for integers)"
+        )
+
+
+class InvalidBooleanValueError(ConformError):
+    """A value is not one of the field's declared true/false values.
+
+    The engine reports the failure without the column, so when several Boolean fields are converted
+    ``field_names`` lists every candidate and ``field_name`` is ``None`` (ambiguous).
+    """
+
+    def __init__(self, field_names: Any) -> None:
+        names = (field_names,) if isinstance(field_names, str) else tuple(field_names)
+        self.field_names = names
+        self.field_name = names[0] if len(names) == 1 else None
+        subject = f"field {names[0]!r}" if len(names) == 1 else f"one of the fields {', '.join(map(repr, names))}"
+        super().__init__(f"{subject} has a value that is not one of its declared true_values/false_values")
 
 
 class SchemaDriftError(ConformError):

@@ -8,7 +8,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional
 
+from mountainash.core.constants import DECIMAL_ROUNDING_MODES
+
 from ..api_builder_base import BaseExpressionAPIBuilder
+from ..extensions_mountainash._operation_options import invalid
 
 from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_SUBSTRAIT_SCALAR_ROUNDING
 from mountainash.expressions.core.expression_nodes import ScalarFunctionNode
@@ -61,35 +64,37 @@ class SubstraitScalarRoundingAPIBuilder(BaseExpressionAPIBuilder, SubstraitScala
         )
         return self._build(node)
 
-    def round(
-        self,
-        decimals: Optional[int] = None,
-    ) -> BaseExpressionAPI:
-        """
-        Round to the specified number of decimal places.
+    def round(self, decimals: Optional[int] = None, mode: Optional[str] = None) -> BaseExpressionAPI:
+        """Round to ``decimals`` places (default 0); ties to even unless ``mode`` says otherwise.
 
         Substrait: round
 
         Args:
-            decimals: Number of decimal places (default: 0).
-
-        Returns:
-            New ExpressionAPI with round node.
+            decimals: Literal int; negative rounds to tens, hundreds, ...
+            mode: ``"half_to_even"`` (default), ``"half_away_from_zero"`` or ``"to_zero"``;
+                raw literal. Narwhals routes refuse the last two (narwhals#3698).
         """
         if decimals is not None and (not isinstance(decimals, int) or isinstance(decimals, bool)):
             raise TypeError(
                 f"round(decimals=...) requires a literal int, got {type(decimals).__name__}. "
                 f"Options must be raw Python values (see principle: arguments-vs-options.md)."
             )
-        if decimals is None:
-            node = ScalarFunctionNode(
-                function_key=FKEY_SUBSTRAIT_SCALAR_ROUNDING.ROUND,
-                arguments=[self._node],
-            )
-        else:
-            node = ScalarFunctionNode(
-                function_key=FKEY_SUBSTRAIT_SCALAR_ROUNDING.ROUND,
-                arguments=[self._node],
-                options={"s": decimals},
-            )
+        if mode is not None:
+            if not isinstance(mode, str):
+                raise TypeError(
+                    f"round(mode=...) requires a literal str, got {type(mode).__name__}. "
+                    f"Options must be raw Python values (see principle: arguments-vs-options.md)."
+                )
+            if mode not in DECIMAL_ROUNDING_MODES:
+                invalid("round", "mode", f"{mode!r} is not one of {', '.join(DECIMAL_ROUNDING_MODES)}")
+        options: dict = {}
+        if decimals is not None or mode is not None:
+            options["s"] = 0 if decimals is None else decimals
+        if mode is not None:
+            options["rounding"] = mode
+        node = ScalarFunctionNode(
+            function_key=FKEY_SUBSTRAIT_SCALAR_ROUNDING.ROUND,
+            arguments=[self._node],
+            **({"options": options} if options else {}),
+        )
         return self._build(node)

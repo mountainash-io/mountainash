@@ -14,6 +14,9 @@ from mountainash.conform.errors import (
     DecimalConversionRequiredError,
     ExactFieldsMismatchError,
     ExtraFieldsError,
+    FractionalIntegerConversionError,
+    IntegerOverflowConversionError,
+    InvalidTextConversionError,
     IncompatibleSourceTypeError,
     MissingFieldsError,
     NoMatchingFieldsError,
@@ -25,9 +28,13 @@ from mountainash.conform.structured_transport import (
     StructuredFieldPlan,
     StructuredFieldPlanMap,
     StructuredRoot,
+    emits_native_container,
     freeze_structured_field_plans,
     freeze_structured_value,
 )
+from mountainash.core.constants import DEFAULT_CONFORM_ROUNDING, ROUNDING_POLICY_ERROR
+from mountainash.core.dtypes import INTEGER_BOUNDS, INTEGER_DTYPES
+from mountainash.typespec.spec import declared_conversion_target
 from mountainash.typespec._fingerprint import declaration_fingerprint, freeze_table_schema
 from mountainash.typespec.source_shape import SourceShape
 
@@ -66,6 +73,7 @@ class MaterializationResidueCheck:
     function_key: Any
     field_name: str
     marker: Any
+    error: Callable[[], ConformError] | None = None
 
 
 @dataclass(frozen=True)
@@ -609,8 +617,9 @@ def resolve_conform_output(
                     str(em.effective_type.value), apply_value_transforms,
                 )
         elif isinstance(em.effective_type, DecimalDtype):
-            # Exact decimals match only equal precision/scale. All other source types
-            # are mismatches resolved by the existing data_type policy below.
+            # Equal precision/scale and lossless (SAFE) widenings are not drift. Every other
+            # source type is a mismatch classified below; LOSSY is reported but coerces,
+            # NARROWING and UNSAFE are resolved by the data_type policy.
             if actual_shapes is not None or actual_dtypes is not None:
                 actual_decimal = (
                     actual_shape.decimal if actual_shape is not None
@@ -626,17 +635,25 @@ def resolve_conform_output(
                         actual_report = actual_dtype
                     else:
                         actual_report = None
-                    mismatch = TypeDrift(
-                        em.output_name,
-                        em.effective_type,
-                        actual_report,
-                        "unknown" if actual_report is None else "unsafe",
-                        None,
-                        "unknown" if actual_report is None else "representation",
-                        None if actual_report is None else str(actual_report),
-                        str(em.effective_type),
-                        apply_value_transforms,
-                    )
+                    if actual_report is None:
+                        decimal_safety = None
+                    elif isinstance(actual_report, (MountainashDtype, DecimalDtype)):
+                        decimal_safety = classify_cast(actual_report, em.effective_type)
+                    else:
+                        decimal_safety = CastSafety.UNSAFE
+                    # A lossless widening needs no rounding and no policy action.
+                    if decimal_safety is not CastSafety.SAFE:
+                        mismatch = TypeDrift(
+                            em.output_name,
+                            em.effective_type,
+                            actual_report,
+                            "unknown" if decimal_safety is None else decimal_safety.value,
+                            None,
+                            "unknown" if actual_report is None else "representation",
+                            None if actual_report is None else str(actual_report),
+                            str(em.effective_type),
+                            apply_value_transforms,
+                        )
             declared = None  # skip the canonical comparisons below
         if declared is not None and actual_shapes is not None:
             expected_shape = _expected_shape(em.effective_type)
@@ -702,12 +719,12 @@ def resolve_conform_output(
                     requirement,
                     apply_value_transforms,
                 )
-            elif classify_cast(actual_dtype, declared) is not CastSafety.SAFE:
+            elif (safety := classify_cast(actual_dtype, declared)) is not CastSafety.SAFE:
                 mismatch = TypeDrift(
                     em.output_name,
                     declared,
                     actual_dtype,
-                    "unsafe",
+                    safety.value,
                     None,
                     "cast_safety",
                     str(actual_dtype),
@@ -718,6 +735,11 @@ def resolve_conform_output(
             resolved.append(em)
             continue
         reported_action = contract.data_type
+        if mismatch.safety == "lossy":
+            # LOSSY is reported and never enforced: the cast proceeds whatever
+            # the contract's data_type says, so the report must not claim
+            # evolve/discard/freeze enforcement.
+            reported_action = "coerce"
         action = reported_action if apply_value_transforms else None
         applied = bool(
             apply_value_transforms
@@ -726,8 +748,8 @@ def resolve_conform_output(
         mismatch = dataclasses.replace(mismatch, action=reported_action, applied=applied)
         type_mismatches.append(mismatch)
         if (
-            isinstance(em.effective_type, DecimalDtype)
-            and em.field.rounding is None
+            isinstance(_decoded(em.effective_type), DecimalDtype)
+            and (em.field.rounding or spec.rounding or DEFAULT_CONFORM_ROUNDING) == ROUNDING_POLICY_ERROR
             and apply_value_transforms
             and action in {"coerce", "discard_value", "discard_row"}
             and (raise_on_freeze or mismatch.reason != "unknown")
@@ -735,7 +757,7 @@ def resolve_conform_output(
             # Unknown inference evidence does not prove conversion is required.
             # Concrete mismatches and terminal resolution still require rounding.
             raise DecimalConversionRequiredError(
-                em.output_name, em.effective_type, mismatch.actual or "an unknown type"
+                em.output_name, _decoded(em.effective_type), mismatch.actual or "an unknown type"
             )
         if action == "evolve":
             em = dataclasses.replace(em, type_action="evolve", effective_type=mismatch.actual)
@@ -749,7 +771,7 @@ def resolve_conform_output(
         and contract.data_type == "freeze"
         and (
             has_non_native_structured_representation
-            or any(item.reason != "unknown" for item in type_mismatches)
+            or any(item.reason != "unknown" and item.safety != "lossy" for item in type_mismatches)
         )
         and raise_on_freeze
     ):
@@ -780,7 +802,12 @@ def resolve_conform_output(
                 child = emitted_by_name.get(local)
                 child_type = child.effective_type if child and child.effective_type is not None else (child.declared_type if child else None)
                 parent_type = parent.get(remote)
-                if isinstance(child_type, MountainashDtype) and isinstance(parent_type, MountainashDtype) and classify_cast(child_type, parent_type) is CastSafety.UNSAFE:
+                comparable = (
+                    isinstance(child_type, MountainashDtype) and isinstance(parent_type, MountainashDtype)
+                ) or (
+                    isinstance(child_type, DecimalDtype) and isinstance(parent_type, DecimalDtype)
+                )
+                if comparable and classify_cast(child_type, parent_type) in (CastSafety.UNSAFE, CastSafety.NARROWING):
                     key_changes.append(KeyDrift("fk_type_mismatch", [local], target, declared=parent_type, actual=child_type, action=contract.keys))
         if contract.keys == "freeze" and key_changes and raise_on_freeze:
             _raise_drift(key_changes=key_changes, node_identity=node_identity)
@@ -816,6 +843,8 @@ def _build_field_expr(
     type_action: str,
     schema_missing_values: Sequence[Any],
     data_type_action: str | None = None,
+    nested_float_check: bool = True,
+    default_rounding: str = DEFAULT_CONFORM_ROUNDING,
 ) -> FieldBuildResult:
     """Convert source and fill independently, selecting by original missingness."""
     import mountainash as ma
@@ -838,6 +867,8 @@ def _build_field_expr(
         source_shape=source_shape, effective_type=effective_type,
         type_action=type_action, schema_missing_values=schema_missing_values,
         data_type_action=data_type_action,
+        nested_float_check=nested_float_check,
+        default_rounding=default_rounding,
     )
     if (
         definition.null_fill is None or type_action == "null_fill"
@@ -858,13 +889,35 @@ def _build_field_expr(
         values = categorical_values(list(sentinels))
         if values:
             missing = missing | source_expr.is_in(*values)
+    fill = definition.null_fill
+    if (
+        isinstance(fill, str)
+        and definition.type in {UniversalType.ARRAY, UniversalType.OBJECT}
+        and emits_native_container(effective_type)
+    ):
+        # A string fill for a native structured column is JSON text. Decode
+        # it once here; an invalid fill fills nothing.
+        from mountainash.conform.structured_transport import (
+            INVALID_STRUCTURED_VALUE,
+            decode_structured_value,
+        )
+
+        fill = decode_structured_value(
+            fill,
+            expected_root=(
+                StructuredRoot.ARRAY if definition.type is UniversalType.ARRAY
+                else StructuredRoot.OBJECT
+            ),
+        )
+        if fill is INVALID_STRUCTURED_VALUE or fill is None:
+            return result
     # Guard before conversion so an invalid unused fill never reaches a cast.
-    fill_expr = ma.when(missing).then(ma.lit(definition.null_fill)).otherwise(ma.lit(None))
+    fill_expr = ma.when(missing).then(ma.lit(fill)).otherwise(ma.lit(None))
     fill_shape = source_shape if (
         _is_null_shape(source_shape)
         and definition.type in {UniversalType.ARRAY, UniversalType.OBJECT}
     ) else shape_from_dtype(
-        registry.from_native(type(definition.null_fill), target=TypeTarget.PYTHON),
+        registry.from_native(type(fill), target=TypeTarget.PYTHON),
     )
     fill_action = data_type_action or type_action
     if fill_action not in {"discard_value", "discard_row"}:
@@ -874,6 +927,8 @@ def _build_field_expr(
         source_shape=fill_shape, effective_type=effective_type,
         type_action=fill_action, schema_missing_values=(),
         data_type_action=data_type_action,
+        nested_float_check=nested_float_check,
+        default_rounding=default_rounding,
     )
     output = ma.when(missing).then(fill_result.output).otherwise(result.output)
     return FieldBuildResult(
@@ -881,6 +936,395 @@ def _build_field_expr(
         result.discard_row_filter,
         result.residue_checks + fill_result.residue_checks,
     )
+
+
+def _integer_target(target: Any) -> "MountainashDtype | None":
+    """The canonical integer dtype of a conversion target (decoding a native one), else None."""
+    from mountainash.core.dtypes import NativeDtype, registry
+
+    if isinstance(target, NativeDtype):
+        target = registry.from_native(target.value, target=target.target)
+    return target if target in INTEGER_DTYPES else None
+
+
+def _decoded(target: Any) -> Any:
+    from mountainash.core.dtypes import NativeDtype, registry
+
+    return registry.from_native(target.value, target=target.target) if isinstance(target, NativeDtype) else target
+
+
+def _lossy_reaches(target: Any, shape: SourceShape | None, *, integers: bool = True) -> bool:
+    """Whether a conversion that can lose fractional digits sits in a (possibly nested) dtype target.
+
+    A float source under an integer member, or a float/other-scale decimal source under a decimal member.
+    """
+    from mountainash.core.dtypes import ArrayDtype, DecimalDtype, ListDtype, MountainashDtype, StructDtype
+
+    if shape is None:
+        return False
+    target = _decoded(target)
+    if _integer_target(target) is not None:
+        return integers and shape.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+    if isinstance(target, DecimalDtype):
+        return shape.decimal != target and (
+            shape.decimal is not None or shape.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+        )
+    if isinstance(target, (ListDtype, ArrayDtype)):
+        leaf = shape.item_shape
+        if isinstance(target, ArrayDtype) and isinstance(target.dimensions, tuple):
+            for _ in target.dimensions[1:]:
+                leaf = leaf.item_shape if leaf is not None else None
+        return _lossy_reaches(target.element, leaf, integers=integers)
+    if isinstance(target, StructDtype) and isinstance(target.fields, tuple):
+        members = dict(shape.struct_fields)
+        return any(_lossy_reaches(member, members.get(name), integers=integers) for name, member in target.fields)
+    return False
+
+
+def _derived_integer_children(
+    fld: "FieldDefinition", target: Any, shape: SourceShape, *, integers: bool,
+) -> tuple[Any, Any, bool]:
+    """``(element, fields, derived)``: the child declarations, completed from a dtype-only target.
+
+    ``FieldDefinition(dtype=ListDtype(I64))`` declares integer elements without a child field; the
+    float members are still a scale-0 rescale, so they take the same child conversion (and check).
+    A container member is derived as a dtype-only child, which derives its own children when lowered.
+    """
+    from mountainash.core.dtypes import ArrayDtype, ListDtype, StructDtype
+    from mountainash.typespec.spec import FieldDefinition
+    from mountainash.typespec.universal_types import UniversalType
+
+    target = _decoded(target)
+    if fld.type is UniversalType.ARRAY and fld.element is None and isinstance(target, (ListDtype, ArrayDtype)):
+        if _lossy_reaches(target, shape, integers=integers):
+            return FieldDefinition(dtype=target.element), fld.fields, True
+    if fld.type is UniversalType.OBJECT and fld.fields is None and isinstance(target, StructDtype) and isinstance(target.fields, tuple):
+        members = dict(shape.struct_fields)
+        derived = {
+            name: FieldDefinition(dtype=member)
+            for name, member in target.fields
+            if _lossy_reaches(member, members.get(name), integers=integers)
+        }
+        if derived:
+            return fld.element, derived, True
+    return fld.element, fld.fields, False
+
+
+def _lower_float_to_integer(
+    expr: Any,
+    fld: "FieldDefinition",
+    *,
+    output_name: str,
+    effective_type: Any,
+    integer_type: "MountainashDtype",
+    rounding: str,
+    type_action: str,
+    failure: Any,
+    residue: list[MaterializationResidueCheck],
+) -> Any:
+    """Float to integer is a scale-0 rescale: declared rounding, else a fractional value fails.
+
+    The fractional test ``(x - x == 0) & (x != x.round(0))`` is route-neutral and
+    excludes NaN/inf (which keep the engine cast behaviour) and nulls. ``effective_type`` is the
+    cast target (possibly native); ``integer_type`` its canonical integer dtype (for bounds).
+    """
+    import mountainash as ma
+
+    error_policy = rounding == ROUNDING_POLICY_ERROR
+    base = expr if error_policy else expr.round(0, mode=rounding)
+    fractional = None
+    if error_policy:
+        fractional = ma.when(((expr - expr) == 0) & (expr != expr.round(0))).then(ma.lit(True)).otherwise(ma.lit(False))
+    from mountainash.conform.integer_checks import integer_range_violation
+
+    out_of_range = integer_range_violation(base, integer_type)
+    if type_action in {"discard_value", "discard_row"}:
+        # Narwhals has no null-on-failure cast: null every failing value first,
+        # so the strict cast below cannot fail.
+        # Not ``~out_of_range``: NaN is neither above nor below the bounds, so it must fail ``valid`` here.
+        lo, hi = INTEGER_BOUNDS[integer_type]
+        valid = base.ge(ma.lit(lo)) & base.lt(ma.lit(hi))
+        if fractional is not None:
+            valid = valid & ~fractional
+        return ma.when(valid).then(base).otherwise(ma.lit(None)).cast(effective_type)
+    if type_action != "coerce":
+        return base.cast(effective_type, failure_behavior=failure)
+    # The marker reports the failing value; an in-range stand-in keeps a strict engine cast (Arrow-backed pandas
+    # raises on truncation, saturating engines would hide the overflow) from failing first, and keeps the row
+    # visible to a later filter so the terminal marker still sees it.
+    standin = base
+    if fractional is not None:
+        standin = ma.when(fractional).then(expr.round(0)).otherwise(base)
+    converted = ma.when(out_of_range).then(ma.lit(0.0)).otherwise(standin).cast(effective_type, failure_behavior=failure)
+    key = converted.node.function_key
+    if fractional is not None:
+        residue.append(MaterializationResidueCheck(
+            key, output_name, fractional,
+            error=lambda: FractionalIntegerConversionError(output_name, integer_type.value),
+        ))
+    residue.append(MaterializationResidueCheck(
+        key, output_name, out_of_range,
+        error=lambda: IntegerOverflowConversionError(output_name, integer_type.value),
+    ))
+    return converted
+
+
+def _lower_integer_to_integer(
+    expr: Any,
+    *,
+    output_name: str,
+    effective_type: Any,
+    integer_type: "MountainashDtype",
+    source_type: "MountainashDtype",
+    type_action: str,
+    failure: Any,
+    residue: list[MaterializationResidueCheck],
+) -> Any:
+    """Integer to a narrower (or sign-changing) integer width: out-of-range values fail typed, never wrap."""
+    import mountainash as ma
+
+    from mountainash.conform.integer_checks import integer_range_violation
+
+    out_of_range = integer_range_violation(expr, integer_type, source_type=source_type)
+    if out_of_range is None:
+        return expr.cast(effective_type, failure_behavior=failure)
+    if type_action in {"discard_value", "discard_row"}:
+        return ma.when(~out_of_range).then(expr).otherwise(ma.lit(None)).cast(effective_type)
+    if type_action != "coerce":
+        return expr.cast(effective_type, failure_behavior=failure)
+    # The stand-in is typed as the source for the same reason as the bounds in ``integer_range_violation``.
+    standin = ma.lit(0).cast(source_type)
+    converted = ma.when(out_of_range).then(standin).otherwise(expr).cast(effective_type, failure_behavior=failure)
+    residue.append(MaterializationResidueCheck(
+        converted.node.function_key, output_name, out_of_range,
+        error=lambda: IntegerOverflowConversionError(output_name, integer_type.value),
+    ))
+    return converted
+
+
+def _lower_text_to_integer(
+    expr: Any,
+    *,
+    source: Any,
+    output_name: str,
+    effective_type: Any,
+    integer_type: "MountainashDtype",
+    type_action: str,
+    failure: Any,
+    residue: list[MaterializationResidueCheck],
+) -> Any:
+    """Text to integer is a lexical integer within the target range, checked before the cast (guard-first).
+
+    ``source`` is the text the guards read: ``expr`` without the missing-value wrapper, which is much smaller and is
+    repeated dozens of times by the guards. For every row that is not a sentinel the two are equal, and the sentinel
+    rows are nulls in ``expr``, so ``expr.is_not_null()`` is the only place the wrapper is read.
+
+    ``rounding`` does not apply to text. Under ``coerce`` a failing value gets an in-range stand-in plus typed
+    residue checks; under the discard policies it is nulled before the cast, so routes without a null-on-failure
+    cast behave like those with one.
+    """
+    import mountainash as ma
+
+    from mountainash.conform.integer_checks import text_integer_checks, text_integer_numeral
+
+    lexical, in_range = text_integer_checks(source, integer_type)
+    present = expr.is_not_null()
+    valid = present & lexical & in_range
+    numeral = text_integer_numeral(source, integer_type)
+    if type_action in {"discard_value", "discard_row"}:
+        return ma.when(valid).then(numeral).otherwise(ma.lit(None)).cast(effective_type)
+    if type_action != "coerce":
+        return expr.cast(effective_type, failure_behavior=failure)
+    standin = ma.when(valid).then(numeral).otherwise(ma.when(present).then(ma.lit("0")).otherwise(ma.lit(None)))
+    converted = standin.cast(effective_type, failure_behavior=failure)
+    key = converted.node.function_key
+    residue.append(MaterializationResidueCheck(
+        key, output_name, present & ~lexical,
+        error=lambda: InvalidTextConversionError(output_name, integer_type.value),
+    ))
+    residue.append(MaterializationResidueCheck(
+        key, output_name, present & ~in_range,  # the invalid-text check above fires first for non-lexical text
+        error=lambda: IntegerOverflowConversionError(output_name, integer_type.value),
+    ))
+    return converted
+
+
+def _lower_text_to_number(
+    expr: Any,
+    *,
+    output_name: str,
+    effective_type: Any,
+    type_action: str,
+    failure: Any,
+    residue: list[MaterializationResidueCheck],
+) -> Any:
+    """Text to a float rejects text with surrounding ASCII whitespace before the cast.
+
+    The cast keeps ``failure_behavior=failure`` exactly as before, so engine handling of other invalid numerals
+    (and which routes support null-on-failure) is unchanged.
+    """
+    import mountainash as ma
+
+    from mountainash.conform.integer_checks import has_whitespace
+
+    bad = expr.is_not_null() & has_whitespace(expr)
+    if type_action in {"discard_value", "discard_row"}:
+        return ma.when(bad).then(ma.lit(None)).otherwise(expr).cast(effective_type, failure_behavior=failure)
+    if type_action != "coerce":
+        return expr.cast(effective_type, failure_behavior=failure)
+    converted = ma.when(bad).then(ma.lit("0")).otherwise(expr).cast(effective_type, failure_behavior=failure)
+    residue.append(MaterializationResidueCheck(
+        converted.node.function_key, output_name, bad,
+        error=lambda: InvalidTextConversionError(output_name, "number"),
+    ))
+    return converted
+
+
+def _lower_text_to_date(
+    expr: Any,
+    *,
+    source: Any,
+    output_name: str,
+    effective_type: Any,
+    type_action: str,
+    failure: Any,
+    residue: list[MaterializationResidueCheck],
+) -> Any:
+    """Default-format text to date: strict ``YYYY-MM-DD``, calendar-valid, checked before the cast.
+
+    ``source`` is ``expr`` without the missing-value wrapper (see ``_lower_text_to_integer``).
+    """
+    import mountainash as ma
+
+    from mountainash.conform.integer_checks import iso_date_valid
+
+    present = expr.is_not_null()
+    format_valid = iso_date_valid(source)
+    valid = present & format_valid
+    if type_action in {"discard_value", "discard_row"}:
+        return ma.when(valid).then(source).otherwise(ma.lit(None)).cast(effective_type)
+    if type_action != "coerce":
+        return expr.cast(effective_type, failure_behavior=failure)
+    standin = ma.when(valid).then(source).otherwise(
+        ma.when(present).then(ma.lit("1970-01-01")).otherwise(ma.lit(None))
+    )
+    converted = standin.cast(effective_type, failure_behavior=failure)
+    residue.append(MaterializationResidueCheck(
+        converted.node.function_key, output_name, present & ~format_valid,
+        error=lambda: InvalidTextConversionError(output_name, "date"),
+    ))
+    return converted
+
+
+def _rescale_round(value: Any, scale: int, mode: str) -> Any:
+    """Round a Decimal operand for a conform rescale; the carry cannot overflow (widened or guarded operand).
+
+    Built on the internal ``DECIMAL_RESCALE_ROUND`` rather than the public ``round``, which is refused for a
+    direct Decimal operand on the Arrow routes (item 441); the Narwhals rounding-mode refusals still apply.
+    """
+    from mountainash.expressions.core.expression_nodes import ScalarFunctionNode
+    from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_VALUE
+
+    return value.create(ScalarFunctionNode(
+        function_key=FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_RESCALE_ROUND,
+        arguments=[value._node], options={"s": scale, "rounding": mode},
+    ))
+
+
+def _rescale_decimal(expr: Any, source: Any, target: Any, rounding: str, failure: Any) -> Any:
+    """Native decimal rescale ``source -> target`` by ``rounding``, exact up to precision 38.
+
+    Rounding carries one digit past the source's integer width, so a source below precision 38 is widened
+    by one digit first. A 38-digit source has no wider type: the values within half a target unit of its
+    maximum (the only ones whose carry would overflow) take their exact result directly instead.
+    """
+    import mountainash as ma
+
+    from mountainash.core.dtypes import DecimalDtype
+    from mountainash.expressions.core.expression_nodes import CastNode
+
+    def cast(value, dtype):
+        return value.create(CastNode(input=value._node, target_type=dtype, failure_behavior=failure.value))
+
+    source_type = DecimalDtype(source.precision, source.scale)
+
+    def literal_text(text: str, dtype: Any) -> Any:
+        # Through text: a large Decimal literal can compile as a float on some engines.
+        return cast(ma.lit(text), dtype)
+
+    if target.scale >= source.scale:
+        return cast(expr, target)
+    if source.precision < 38:
+        return cast(_rescale_round(cast(expr, DecimalDtype(source.precision + 1, source.scale)), target.scale, rounding), target)
+    digits = 38 - source.scale  # integer digits of the source's range
+    scale = target.scale
+    capacity = target.precision - scale  # integer digits of the target's range
+    # The boundary result is 10**digits (one more integer digit) for the half modes, 10**digits - 1 ulp for to_zero.
+    # If the target cannot represent it, no value that takes the branch fits either: the ordinary path then raises
+    # natively. An out-of-range literal is never cast into the target type.
+    carries = rounding != "to_zero"
+    if digits + (1 if carries else 0) > capacity:
+        return cast(_rescale_round(expr, scale, rounding), target)
+    if digits == 0 and scale == 0:
+        # |x| < 1 and a whole-number target: the result is 0 or +-1 by comparison alone (PyArrow cannot round a
+        # (38, 38) decimal to 0 digits). The tie at 0.5 stays 0 under half_to_even, where 0 is the even neighbour.
+        half = literal_text("0.5", source_type)
+        one, zero = literal_text("1", target), literal_text("0", target)
+        if rounding == "to_zero":
+            carried_up = carried_down = None
+        else:
+            carried_up = expr.gt(half) if rounding == "half_to_even" else expr.ge(half)
+            carried_down = expr.lt(literal_text("-0.5", source_type)) if rounding == "half_to_even" else expr.le(
+                literal_text("-0.5", source_type)
+            )
+        ordinary = ma.when(expr.is_null()).then(ma.lit(None)).otherwise(zero)
+        if carried_up is None:
+            return ordinary
+        return ma.when(carried_up).then(one).otherwise(
+            ma.when(carried_down).then(literal_text("-1", target)).otherwise(ordinary)
+        )
+    fraction = "9" * scale
+    threshold = f"{10 ** digits - 1}.{fraction}5"
+    if carries:
+        carried = str(10 ** digits)
+    else:
+        carried = f"{10 ** digits - 1}.{fraction}" if scale else str(10 ** digits - 1)
+
+    literal = literal_text
+
+    upper = expr.ge(literal(threshold, source_type))
+    lower = expr.le(literal(f"-{threshold}", source_type))
+    guarded = ma.when(upper | lower).then(literal("0", source_type)).otherwise(expr)
+    ordinary = cast(_rescale_round(guarded, scale, rounding), target)
+    near_maximum = ma.when(upper).then(literal(carried, target)).otherwise(
+        ma.when(lower).then(literal(f"-{carried}", target)).otherwise(ordinary)
+    )
+    return near_maximum
+
+
+def _lower_decimal(
+    expr: Any, *, output_name: str, target: Any, shape: SourceShape, rounding: str, failure: Any,
+) -> Any:
+    """Convert to a Decimal by the effective rounding policy.
+
+    A decimal source is rescaled natively (``round(scale, mode)`` then a plain cast), which holds up to
+    precision 38; any other source goes through the exact text-parsing ``DECIMAL_CAST`` (precision <= 16).
+    Policy ``"error"`` refuses a conversion that is not already the declared decimal.
+    """
+    from mountainash.core.dtypes import CastSafety, classify_cast
+
+    if rounding == ROUNDING_POLICY_ERROR:
+        if shape.decimal == target:
+            return expr
+        if shape.decimal is not None and classify_cast(shape.decimal, target) is CastSafety.SAFE:
+            # Lossless widening drops no digit: a plain cast, no rounding policy involved.
+            return _rescale_decimal(expr, shape.decimal, target, rounding, failure)
+        raise DecimalConversionRequiredError(
+            output_name, target, shape.detailed_dtype or shape.canonical_type or "an unknown type"
+        )
+    if shape.decimal is not None:
+        return _rescale_decimal(expr, shape.decimal, target, rounding, failure)
+    return expr.cast(target, rounding=rounding, failure_behavior=failure)
 
 
 def _lower_field_value(
@@ -894,6 +1338,8 @@ def _lower_field_value(
     source_shape: SourceShape | None = None,
     effective_type: Any,
     data_type_action: str | None = None,
+    nested_float_check: bool = True,
+    default_rounding: str = DEFAULT_CONFORM_ROUNDING,
 ) -> FieldBuildResult:
     """Lower conversion without filling; missingness selects fill separately."""
 
@@ -928,6 +1374,11 @@ def _lower_field_value(
     shape_known = source_shape is not None
     shape = source_shape or SourceShape(None)
     canonical = shape.canonical_type
+    element_decl, fields_decl, derived_children = (
+        _derived_integer_children(fld, effective_type, shape, integers=nested_float_check)
+        if type_action != "evolve"
+        else (fld.element, fld.fields, False)
+    )
     null_container_target = None
     if (
         fld.type in {UniversalType.ARRAY, UniversalType.OBJECT}
@@ -1019,7 +1470,7 @@ def _lower_field_value(
         }
         integer = numeric - {MountainashDtype.FP32, MountainashDtype.FP64}
         temporal_fields = {
-            UniversalType.DATE: {MountainashDtype.DATE, MountainashDtype.STRING},
+            UniversalType.DATE: {MountainashDtype.DATE, MountainashDtype.TIMESTAMP, MountainashDtype.STRING},
             UniversalType.TIME: {MountainashDtype.TIME, MountainashDtype.STRING},
             UniversalType.DATETIME: {MountainashDtype.TIMESTAMP, MountainashDtype.STRING},
             UniversalType.DURATION: {
@@ -1106,6 +1557,7 @@ def _lower_field_value(
     sentinels = fld.missing_values if fld.missing_values is not None else schema_missing_values
     from mountainash.typespec._categorical import categorical_values
     sentinel_values = categorical_values(list(sentinels))
+    unmarked = expr
     if sentinel_values and (fld.type in scalar_types or canonical is MountainashDtype.STRING) and lexical:
         if fld.type == UniversalType.BOOLEAN:
             true_values = fld.true_values or ["true", "True", "TRUE", "1"]
@@ -1113,8 +1565,14 @@ def _lower_field_value(
             overlap = set(sentinel_values) & (set(true_values) | set(false_values))
             if overlap:
                 warnings.warn(f"Field {output_name!r}: missingValues overlap boolean values", UserWarning, stacklevel=3)
-        expr = ma.when(expr.is_in(*sentinel_values)).then(ma.lit(None)).otherwise(expr)
+        # An OR of equalities, not ``is_in``: ``is_in`` compiles to a null-guarding CASE that repeats its operand, and
+        # the text guards below repeat this expression dozens of times.
+        is_sentinel = expr == ma.lit(sentinel_values[0])
+        for sentinel in sentinel_values[1:]:
+            is_sentinel = is_sentinel | (expr == ma.lit(sentinel))
+        expr = ma.when(is_sentinel).then(ma.lit(None)).otherwise(expr)
 
+    post_sentinel = expr
     if lexical and fld.type in (UniversalType.NUMBER, UniversalType.INTEGER):
         if fld.bare_number is False:
             expr = expr.str.regexp_replace(r"^[^\d\-+.]+", "").str.regexp_replace(r"[^\d.]+$", "")
@@ -1124,6 +1582,8 @@ def _lower_field_value(
             expr = expr.str.replace(fld.decimal_char, ".")
     post_missing = expr
     transform_input = expr
+    # The text the guards read: the field's own column unless a text transform rewrote it.
+    text_source = unmarked if expr is post_sentinel else expr
     failure = CaseFailureBehaviour.THROW if type_action == "coerce" else CaseFailureBehaviour.NULL
     if incompatible_source:
         if type_action == "coerce":
@@ -1175,6 +1635,8 @@ def _lower_field_value(
                 schema_missing_values=schema_missing_values,
                 type_action="discard_row" if type_action in {"discard_value", "discard_row"} else type_action,
                 data_type_action=data_type_action,
+                nested_float_check=nested_float_check,
+                default_rounding=default_rounding,
                 source_shape=source_children.get(source_name),
                 effective_type=target,
             )
@@ -1188,10 +1650,29 @@ def _lower_field_value(
         source_children = dict(source.struct_fields) if source else {}
         semantic_text = child.type in {
             UniversalType.BOOLEAN, UniversalType.LIST, UniversalType.DURATION,
-            UniversalType.YEAR, UniversalType.YEARMONTH, UniversalType.GEOJSON,
+            UniversalType.YEAR, UniversalType.YEARMONTH,
         } and (source is None or source.canonical_type in {None, MountainashDtype.STRING})
+        semantic_text = semantic_text or (
+            child.type is UniversalType.GEOJSON
+            and (
+                source is None
+                or source.canonical_type in {None, MountainashDtype.STRING, MountainashDtype.STRUCT}
+            )
+        )
+        target = declared_conversion_target(child)
+        float_source = source is not None and source.canonical_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+        # The Narwhals container-cast divergence covers float -> integer only: Decimal children always follow the policy.
+        float_to_integer = nested_float_check and float_source and (
+            child.type is UniversalType.INTEGER or target in INTEGER_DTYPES
+        )
+        lossy_dtype = (
+            target is not None and child.element is None and child.fields is None
+            and _lossy_reaches(target, source, integers=nested_float_check)
+        )
         return bool(
             semantic_text
+            or float_to_integer
+            or lossy_dtype
             or child.format not in (None, "default")
             or child.null_fill is not None
             or child.missing_values is not None
@@ -1200,7 +1681,7 @@ def _lower_field_value(
             or child.bare_number is False
             or child.true_values is not None
             or child.false_values is not None
-            or child.rounding is not None
+            or child.rounding not in (None, ROUNDING_POLICY_ERROR)
             or child.categories is not None
             or child.rename_from is not None
             or (
@@ -1226,8 +1707,53 @@ def _lower_field_value(
         return FieldBuildResult(expr.name.alias(output_name))
     if null_container_target is not None:
         expr = expr.cast(null_container_target, failure_behavior=failure)
-    elif isinstance(effective_type, DecimalDtype):
-        expr = expr.cast(effective_type, rounding=fld.rounding, failure_behavior=failure)
+    elif isinstance(_decoded(effective_type), DecimalDtype):
+        expr = _lower_decimal(
+            expr, output_name=output_name, target=_decoded(effective_type), shape=shape,
+            rounding=fld.rounding or default_rounding, failure=failure,
+        )
+        target_applied = True
+    elif (
+        canonical in {MountainashDtype.FP32, MountainashDtype.FP64}
+        and _integer_target(effective_type) is not None
+    ):
+        expr = _lower_float_to_integer(
+            expr, fld, output_name=output_name, effective_type=effective_type,
+            integer_type=_integer_target(effective_type),
+            rounding=fld.rounding or default_rounding,
+            type_action=type_action, failure=failure, residue=residue,
+        )
+        target_applied = True
+    elif (
+        canonical in INTEGER_DTYPES
+        and _integer_target(effective_type) is not None
+    ):
+        expr = _lower_integer_to_integer(
+            expr, output_name=output_name, effective_type=effective_type,
+            integer_type=_integer_target(effective_type), source_type=canonical,
+            type_action=type_action, failure=failure, residue=residue,
+        )
+        target_applied = True
+    elif (
+        canonical is MountainashDtype.STRING
+        and lexical
+        and _integer_target(effective_type) is not None
+    ):
+        expr = _lower_text_to_integer(
+            expr, source=text_source, output_name=output_name, effective_type=effective_type,
+            integer_type=_integer_target(effective_type),
+            type_action=type_action, failure=failure, residue=residue,
+        )
+        target_applied = True
+    elif (
+        canonical is MountainashDtype.BOOL
+        and fld.type is UniversalType.STRING
+        and effective_type is MountainashDtype.STRING
+    ):
+        # Canonical lowercase text on every route (engines spell it True/False or 1/0 otherwise).
+        text = ma.when(expr).then(ma.lit("true")).otherwise(ma.lit("false"))
+        expr = ma.when(expr.is_null()).then(ma.lit(None)).otherwise(text).cast(MountainashDtype.STRING)
+        target_applied = True
     elif fld.type == UniversalType.LIST and lexical:
         expr = expr.str.parse_list(
             item_type=fld.item_type or "string",
@@ -1251,7 +1777,7 @@ def _lower_field_value(
         if isinstance(dimensions, tuple):
             for _ in dimensions[1:]:
                 leaf_shape = leaf_shape.item_shape if leaf_shape is not None else None
-        if isinstance(fld.element, FieldDefinition) and _needs_child_conversion(fld.element, leaf_shape):
+        if isinstance(element_decl, FieldDefinition) and _needs_child_conversion(element_decl, leaf_shape):
             def convert_items(collection, target, source, item_path):
                 remaining = target.dimensions[1:] if (
                     isinstance(target, ArrayDtype) and isinstance(target.dimensions, tuple)
@@ -1261,19 +1787,32 @@ def _lower_field_value(
                 if source is not None and isinstance(source.detailed_dtype, ArrayDtype):
                     collection = collection.cast(ListDtype(item_shape.detailed_dtype))
                 if remaining:
+                    first_new = len(residue)
                     nested_output, nested_valid = convert_items(
                         collection.list.element(), item_target, item_shape, item_path + (None,),
+                    )
+                    # The inner checks are per inner list: lift them through this dimension too.
+                    inner = residue[first_new:]
+                    del residue[first_new:]
+                    residue.extend(
+                        MaterializationResidueCheck(
+                            check.function_key, check.field_name,
+                            collection.list.agg(check.marker).list.any(), check.error,
+                        )
+                        for check in inner
                     )
                     output = collection.list.agg(nested_output)
                     valid = collection.list.agg(nested_valid).list.all() if nested_valid is not None else None
                 else:
                     built = _build_field_expr(
-                        fld.element, output_name=output_name, source_expr=collection.list.element(),
+                        element_decl, output_name=output_name, source_expr=collection.list.element(),
                         path=item_path + (None,), source_shape=item_shape,
                         effective_type=item_target,
                         type_action="discard_row" if type_action in {"discard_value", "discard_row"} else type_action,
                         schema_missing_values=schema_missing_values,
                         data_type_action=data_type_action,
+                        nested_float_check=nested_float_check,
+                        default_rounding=default_rounding,
                     )
                     output = collection.list.agg(built.output)
                     valid = (
@@ -1284,6 +1823,7 @@ def _lower_field_value(
                         residue.append(MaterializationResidueCheck(
                             check.function_key, check.field_name,
                             collection.list.agg(check.marker).list.any(),
+                            check.error,
                         ))
                 if valid is not None:
                     output = ma.when(valid).then(output).otherwise(ma.lit(None))
@@ -1306,8 +1846,8 @@ def _lower_field_value(
         )
     elif fld.type == UniversalType.OBJECT and isinstance(child_shape_type, StructDtype) and not lexical:
         converted_fields, converted_validity = (
-            _converted_child_fields(fld.fields, expr, shape, child_shape_type, path)
-            if isinstance(fld.fields, Mapping) and _needs_child_conversion(fld, shape)
+            _converted_child_fields(fields_decl, expr, shape, child_shape_type, path)
+            if isinstance(fields_decl, Mapping) and (derived_children or _needs_child_conversion(fld, shape))
             else ((), None)
         )
         expr = expr.struct.cast(
@@ -1344,8 +1884,9 @@ def _lower_field_value(
         fmt = fld.format if fld.format in {"default", "topojson"} else "default"
         expr = expr.geo.serialize_geojson(format=fmt, field_name=output_name)
     elif fld.type == UniversalType.GEOJSON and lexical:
-        fmt = fld.format if fld.format in {"default", "topojson"} else "default"
-        expr = expr.geo.parse_geojson(format=fmt, field_name=output_name, failure_behavior=failure)
+        # JSON text passes through unchanged, as ARRAY/OBJECT text does; the
+        # type_format and geojson checks decode it, so invalid text fails row-level.
+        pass
     elif fld.type == UniversalType.YEAR and canonical in {
         MountainashDtype.I8, MountainashDtype.I16, MountainashDtype.I32, MountainashDtype.I64,
         MountainashDtype.U8, MountainashDtype.U16, MountainashDtype.U32, MountainashDtype.U64,
@@ -1378,7 +1919,34 @@ def _lower_field_value(
         method = {UniversalType.DATE: expr.str.to_date, UniversalType.DATETIME: expr.str.to_datetime, UniversalType.TIME: expr.str.to_time}[fld.type]
         expr = method(fld.format, field_name=output_name, failure_behavior=failure)
     elif fld.type == UniversalType.DATETIME and fld.format == "default" and lexical:
-        expr = expr.dt.parse_default(field_name=output_name, failure_behavior=failure)
+        from mountainash.core.dtypes import TimestampDtype
+
+        nanoseconds = isinstance(effective_type, TimestampDtype) and effective_type.precision == 9
+        expr = expr.dt.parse_default(
+            field_name=output_name, failure_behavior=failure, time_unit="ns" if nanoseconds else "us",
+        )
+    elif (
+        canonical is MountainashDtype.STRING
+        and lexical
+        and effective_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+    ):
+        expr = _lower_text_to_number(
+            expr, output_name=output_name, effective_type=effective_type,
+            type_action=type_action, failure=failure, residue=residue,
+        )
+        target_applied = True
+    elif (
+        fld.type is UniversalType.DATE
+        and fld.format in ("default", None)
+        and canonical is MountainashDtype.STRING
+        and lexical
+        and effective_type is MountainashDtype.DATE
+    ):
+        expr = _lower_text_to_date(
+            expr, source=text_source, output_name=output_name, effective_type=effective_type,
+            type_action=type_action, failure=failure, residue=residue,
+        )
+        target_applied = True
     elif fld.type and fld.type is not UniversalType.ANY and fld.dtype is None and not isinstance(effective_type, NativeDtype):
         target = to_canonical(fld.type)
         if target is not None:
@@ -1414,8 +1982,10 @@ def _build_conform_exprs(
     apply_value_transforms: bool = True,
     type_target: Any = None,
     raise_on_freeze: bool = True,
+    nested_float_check: bool = True,
 ) -> ConformResult:
     schema_missing_values = spec.missing_values or []
+    default_rounding = spec.rounding or DEFAULT_CONFORM_ROUNDING
     resolved_contract = contract or resolve_contract(spec.fields_match)
     output_contract = resolve_conform_output(
         spec,
@@ -1481,6 +2051,8 @@ def _build_conform_exprs(
             schema_missing_values=schema_missing_values,
             type_action=emitted.type_action,
             data_type_action=resolved_contract.data_type,
+            nested_float_check=nested_float_check,
+            default_rounding=default_rounding,
             source_shape=emitted.source_shape,
             effective_type=emitted.effective_type,
         )

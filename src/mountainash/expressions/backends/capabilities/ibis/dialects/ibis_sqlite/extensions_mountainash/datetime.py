@@ -6,16 +6,33 @@ from mountainash.core.capabilities.applicability import unbounded
 from mountainash.core.capabilities.declarations import (
     CapabilityInformation,
     CapabilityKey,
+    CapabilityPolicyRule,
     CapabilitySegment,
     Domain,
+    QualifiedInformationKey,
     Selector,
 )
-from mountainash.core.capabilities.schema import CapabilityLevel, InformationLayer, ValueClass
+from mountainash.core.capabilities.identity import Dialect, Scope
+from mountainash.core.capabilities.schema import (
+    CapabilityLevel, InformationLayer, PolicyAction, PolicyConsumer, ValueClass,
+)
+from mountainash.core.constants import CONST_BACKEND
 from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_MOUNTAINASH_SCALAR_DATETIME
+
+_SCOPE = Scope(CONST_BACKEND.IBIS, Dialect("ibis-sqlite"))
+_PARSE_DEFAULT = CapabilityKey(operation=FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_DEFAULT, subject="*")
+_PARSE_DEFAULT_MESSAGE = "SQLite has no native formatted timestamp parse (default datetime parsing is unavailable)."
 
 SEGMENT = CapabilitySegment(
     domain=Domain.DATETIME,
     information=(
+        CapabilityInformation(
+            key=_PARSE_DEFAULT,
+            level=CapabilityLevel.UNSUPPORTED,
+            message=_PARSE_DEFAULT_MESSAGE,
+            layer=InformationLayer.NATIVE,
+            applicability=unbounded,
+        ),
         CapabilityInformation(
             key=CapabilityKey(
                 operation=FKEY_MOUNTAINASH_SCALAR_DATETIME.TRUNCATE,
@@ -611,6 +628,16 @@ SEGMENT = CapabilitySegment(
             layer=InformationLayer.NATIVE,
             level=CapabilityLevel.EXPR_CAPABLE,
             message="SQLite supports UTC timezone casts and already-matching timezone no-ops; other non-UTC casts raise its native unsupported-operation error. Actual UTC conversions may lose sub-millisecond precision.",
+            applicability=unbounded,
+        ),
+    ),    policies=(
+        CapabilityPolicyRule(
+            key=_PARSE_DEFAULT,
+            level=CapabilityLevel.UNSUPPORTED,
+            message=_PARSE_DEFAULT_MESSAGE,
+            consumer=PolicyConsumer.GATE,
+            action=PolicyAction.BLOCK,
+            information=QualifiedInformationKey(_SCOPE, _PARSE_DEFAULT, InformationLayer.NATIVE),
             applicability=unbounded,
         ),
     ),

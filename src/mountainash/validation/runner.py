@@ -3,8 +3,8 @@
 Execution mechanics (OutcomeProjection): the raw rule result is projected
 as a temporary column via with_columns — never a bare filter, so boolean
 NULLs cannot vanish as filter-mask drops. Non-terminal ternary expressions
-reach the backend as raw -1/0/1 sentinels because the relation visitor's
-compile_expression() applies no booleanization; boolean expressions keep
+reach the backend as raw -1/0/1 sentinels because projection bindings apply no
+booleanization (only ``filter``/``remove`` predicates do); boolean expressions keep
 their NULLs. The outcome column ('pass'|'fail'|'unknown') is derived from
 the raw column, counts aggregate through the relation API on the source
 backend, and only small results materialise to Polars.
@@ -21,7 +21,11 @@ import polars as pl
 from mountainash.expressions.core.expression_nodes import ScalarFunctionNode
 from mountainash.validation.checks import VERDICT_PASSING, check_kind
 from mountainash.validation.errors import IdentityInvalidError, UnknownCheckTypeError
-from mountainash.validation.identity import RowIdentity, validate_keyed_identity
+from mountainash.validation.identity import (
+    RowIdentity,
+    validate_keyed_identity,
+    validate_keyed_identity_natively,
+)
 from mountainash.validation.result import (
     CheckSummary,
     DAGValidationResult,
@@ -96,17 +100,23 @@ class ValidationRunner:
         validator_name: str = "",
         datacontract_name: str | None = None,
         fk_resolver: Any = None,
+        _retain_source_on_failure: bool = False,
     ) -> ValidationResult:
         from mountainash.core.capabilities.policy import _resolve_policy
+        from mountainash.relations.core.execution.observation import observe_executions
 
-        return self._validate_relation(
-            relation, checks, plan=plan, apply_value_transforms=apply_value_transforms,
-            conform_contract=conform_contract, identity=identity,
-            allow_imperfect_key=allow_imperfect_key, context=context, fail_fast=fail_fast,
-            failure_sample=failure_sample, backend=backend, validator_name=validator_name,
-            datacontract_name=datacontract_name, fk_resolver=fk_resolver,
-            execution_policy=_resolve_policy(),
-        )
+        with observe_executions() as observed:
+            result = self._validate_relation(
+                relation, checks, plan=plan, apply_value_transforms=apply_value_transforms,
+                conform_contract=conform_contract, identity=identity,
+                allow_imperfect_key=allow_imperfect_key, context=context, fail_fast=fail_fast,
+                failure_sample=failure_sample, backend=backend, validator_name=validator_name,
+                datacontract_name=datacontract_name, fk_resolver=fk_resolver,
+                execution_policy=_resolve_policy(),
+                retain_source_on_failure=_retain_source_on_failure,
+            )
+        result.execution_counts = observed.counts
+        return result
 
     def _validate_relation(
         self,
@@ -126,6 +136,7 @@ class ValidationRunner:
         datacontract_name: str | None = None,
         fk_resolver: Any = None,
         execution_policy: Any,
+        retain_source_on_failure: bool = False,
     ) -> ValidationResult:
         """Prepare *relation* exactly once, then run *checks* against it.
 
@@ -195,18 +206,9 @@ class ValidationRunner:
             )
         except Exception as exc:  # noqa: BLE001 — isolation is the contract
             scope.close()
-            summaries = [
-                self._error_summary(check, check_kind(check), exc) for check in checks
-            ]
-            return ValidationResult(
-                passes=passes_from_summaries(summaries),
-                validator_name=validator_name,
-                datacontract_name=datacontract_name,
-                context=dict(context or {}),
-                check_summaries=summaries_frame(summaries),
-                failure_cases=combine_failure_frames([], identity),
-                identity=identity,
-                identity_diagnostics={},
+            return self._error_result(
+                checks, exc, identity=identity, context=context,
+                validator_name=validator_name, datacontract_name=datacontract_name,
             )
         try:
             return self._validate_prepared_relation(
@@ -220,6 +222,7 @@ class ValidationRunner:
                 validator_name=validator_name,
                 datacontract_name=datacontract_name,
                 fk_resolver=fk_resolver,
+                retain_source_on_failure=retain_source_on_failure,
             )
         finally:
             scope.close()
@@ -237,29 +240,43 @@ class ValidationRunner:
         validator_name: str,
         datacontract_name: str | None,
         fk_resolver: Any,
+        retain_source_on_failure: bool = False,
     ) -> ValidationResult:
         """Run *checks* against an already-prepared, already-materialized
         source (spec section 6). Rule queries stay native on
         ``prepared.relation``; only small counts and selected failure rows
-        convert to Polars per check (spec section 6.2's outcome model)."""
+        convert to Polars per check (spec section 6.2's outcome model).
+        Local values are read only if a check or identity needs them (249 F1)."""
         rel = prepared.relation
-        from mountainash.relations.core.logical_snapshot import resolved_snapshot_to_polars
-
-        materialized_source = resolved_snapshot_to_polars(prepared.logical_snapshot)
-        self._materialized_value_frame = materialized_source
-        self._logical_snapshot = prepared.logical_snapshot
+        self._prepared = prepared
+        self._value_frame = None
+        self._value_frame_row_index = identity.kind == "row_number"
         self._structured_field_plans = prepared.structured_field_plans
         identity_diagnostics: dict[str, Any] = {}
         if identity.kind == "keyed":
-            identity_diagnostics = validate_keyed_identity(
-                prepared.logical_snapshot, identity, allow_imperfect_key=allow_imperfect_key
-            )
+            try:
+                if prepared.structured_field_plans:
+                    # Structured transport decides values and the retained
+                    # rows (`discard_row`): only the local view has them.
+                    identity_diagnostics = validate_keyed_identity(
+                        prepared.logical_snapshot, identity,
+                        allow_imperfect_key=allow_imperfect_key,
+                    )
+                else:
+                    identity_diagnostics = validate_keyed_identity_natively(
+                        rel, identity, allow_imperfect_key=allow_imperfect_key,
+                        execution_context=prepared.execution_context,
+                    )
+            except IdentityInvalidError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — a preparation failure, isolated as one
+                return self._error_result(
+                    checks, exc, identity=identity, context=context,
+                    validator_name=validator_name, datacontract_name=datacontract_name,
+                    identity_failed=True,
+                )
         elif identity.kind == "row_number":
             rel = rel.with_row_index(name=ROW_ORDINAL)
-            if self._materialized_value_frame is not None:
-                self._materialized_value_frame = self._materialized_value_frame.with_row_index(
-                    name=ROW_ORDINAL
-                )
 
         summaries: list[CheckSummary] = []
         failure_frames: list[pl.DataFrame] = []
@@ -276,8 +293,15 @@ class ValidationRunner:
                 break  # same definition passes_from_summaries penalises (spec §8:
                        # error always blocks; failed blocks only at blocking severity)
 
+        passes = passes_from_summaries(summaries)
+        source = None
+        if retain_source_on_failure and not passes:
+            try:
+                source = self._retained_source()
+            except Exception:  # noqa: BLE001 — diagnostics source only; the result stands
+                source = None
         return ValidationResult(
-            passes=passes_from_summaries(summaries),
+            passes=passes,
             validator_name=validator_name,
             datacontract_name=datacontract_name,
             context=dict(context or {}),
@@ -285,8 +309,59 @@ class ValidationRunner:
             failure_cases=combine_failure_frames(failure_frames, identity),
             identity=identity,
             identity_diagnostics=identity_diagnostics,
-            _materialized_source=materialized_source,
+            _materialized_source=source,
         )
+
+    def _error_result(
+        self, checks: Sequence[Any], exc: BaseException, *, identity: RowIdentity,
+        context: dict[str, Any] | None, validator_name: str, datacontract_name: str | None,
+        identity_failed: bool = False,
+    ) -> ValidationResult:
+        """Every check as ``"error"``: the source could not be prepared for the run.
+
+        An identity precondition that could not run adds a blocking
+        ``"__identity__"`` summary, so the run fails even with no checks.
+        """
+        summaries = [self._error_summary(check, check_kind(check), exc) for check in checks]
+        if identity_failed:
+            summaries.insert(0, CheckSummary(
+                check_id="__identity__", check_kind=None, status="error",
+                severity="blocking", error=f"{type(exc).__name__}: {exc}",
+            ))
+        return ValidationResult(
+            passes=passes_from_summaries(summaries),
+            validator_name=validator_name,
+            datacontract_name=datacontract_name,
+            context=dict(context or {}),
+            check_summaries=summaries_frame(summaries),
+            failure_cases=combine_failure_frames([], identity),
+            identity=identity,
+            identity_diagnostics={},
+        )
+
+    def _retained_source(self) -> "pl.DataFrame":
+        """The whole source for a failed run's diagnostics (datacontract ``Validator``)."""
+        from mountainash.relations.core.logical_snapshot import resolved_snapshot_to_polars
+
+        if not self._value_frame_row_index:
+            return self._materialized_value_frame
+        return resolved_snapshot_to_polars(self._prepared.logical_snapshot)
+
+    @property
+    def _logical_snapshot(self) -> Any:
+        return self._prepared.logical_snapshot
+
+    @property
+    def _materialized_value_frame(self) -> "pl.DataFrame":
+        """The run's local Polars frame, built from the shared view on first use."""
+        if self._value_frame is None:
+            from mountainash.relations.core.logical_snapshot import resolved_snapshot_to_polars
+
+            frame = resolved_snapshot_to_polars(self._prepared.logical_snapshot)
+            if self._value_frame_row_index:
+                frame = frame.with_row_index(name=ROW_ORDINAL)
+            self._value_frame = frame
+        return self._value_frame
 
     # -- dispatch -----------------------------------------------------------
 
@@ -573,11 +648,7 @@ class ValidationRunner:
 
         if not check.fields:
             raise ValueError(f"{check.validator.name.lower()} rules require one or more fields")
-        frame = (
-            self._materialized_value_frame
-            if self._materialized_value_frame is not None
-            else rel._to_polars(execution_context=execution_context)
-        )
+        frame = self._materialized_value_frame
         missing_fields = set(check.fields) - set(frame.columns)
         if missing_fields:
             raise ValueError(
@@ -592,6 +663,10 @@ class ValidationRunner:
             )
         elif len(check.fields) == 1:
             values = frame[check.fields[0]].to_list()
+            if check.validator.name in {"GEOJSON", "GEOJSON_WINDING", "TOPOJSON"}:
+                from mountainash.validation.value import decode_geo_text
+
+                values = [decode_geo_text(value) for value in values]
             if check.validator.name in {
                 "JSON_SCHEMA",
                 "GEOJSON",
@@ -944,6 +1019,7 @@ class ValidationRunner:
         from mountainash.relations.dag.validation_context import DAGValidationContext
         from mountainash.validation.checks import ForeignKeyRule
         from mountainash.validation.plan import thaw_table_schema
+        from mountainash.relations.core.execution.observation import KINDS, observe_executions
 
         identity_by_resource = identity_by_resource or {}
         plans_by_resource = plans_by_resource or {}
@@ -958,7 +1034,6 @@ class ValidationRunner:
             dag,
             execution_policy=execution_policy,
             target=backend,
-            isolate_failures=True,
             node_transforms={
                 name: _plan_transform(plan) for name, plan in plans_by_resource.items()
             },
@@ -977,107 +1052,105 @@ class ValidationRunner:
         results: dict[str, ValidationResult] = {}
         fk_rules: list[Any] = []
 
+        def _resource_result(name: str, checks: Any) -> ValidationResult:
+            plan = plans_by_resource.get(name)
+            local_checks = [
+                *(plan.checks if plan is not None else ()),
+                *checks,
+            ]
+            intra = [c for c in local_checks if not isinstance(c, ForeignKeyRule)]
+            fk_rules.extend(c for c in local_checks if isinstance(c, ForeignKeyRule))
+            resource_identity = identity_by_resource.get(name) or RowIdentity("none")
+            try:
+                prepared = validation_context.prepare(name)
+            except Exception as exc:  # noqa: BLE001 — isolation is the contract
+                # A resource's own preparation failure (most commonly a
+                # conform cast failure) isolates to that resource's own
+                # failing result, same as validate_relation()'s
+                # equivalent plan-level isolation (Task 6) — it must not
+                # abort unrelated resources in this batch.
+                summaries = [
+                    self._error_summary(c, check_kind(c), exc) for c in local_checks
+                ]
+                return ValidationResult(
+                    passes=passes_from_summaries(summaries),
+                    validator_name=name,
+                    datacontract_name=None,
+                    context=dict(context or {}),
+                    check_summaries=summaries_frame(summaries),
+                    failure_cases=combine_failure_frames([], resource_identity),
+                    identity=resource_identity,
+                    identity_diagnostics={},
+                )
+            try:
+                return self._validate_prepared_relation(
+                    prepared,
+                    intra,
+                    identity=resource_identity,
+                    allow_imperfect_key=allow_imperfect_key,
+                    context=context,
+                    fail_fast=fail_fast,
+                    failure_sample=failure_sample,
+                    validator_name=name,
+                    datacontract_name=None,
+                    fk_resolver=_resolver,
+                )
+            except IdentityInvalidError as exc:
+                # spec item 8j §3.2: a resource's invalid keyed identity never
+                # aborts the batch — isolate it into that resource's own failing
+                # result, same as a preparation failure above. "__identity__"
+                # mirrors the existing "__fk__" synthetic-result naming.
+                summary = CheckSummary(
+                    check_id="__identity__",
+                    check_kind=None,
+                    status="error",
+                    severity="blocking",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+                return ValidationResult(
+                    passes=False,
+                    validator_name=name,
+                    datacontract_name=None,
+                    context=dict(context or {}),
+                    check_summaries=summaries_frame([summary]),
+                    failure_cases=combine_failure_frames([], resource_identity),
+                    identity=resource_identity,
+                    identity_diagnostics={},
+                )
+
         try:
             for name, checks in checks_by_resource.items():
-                plan = plans_by_resource.get(name)
-                local_checks = [
-                    *(plan.checks if plan is not None else ()),
-                    *checks,
-                ]
-                intra = [c for c in local_checks if not isinstance(c, ForeignKeyRule)]
-                fk_rules.extend(c for c in local_checks if isinstance(c, ForeignKeyRule))
-                resource_identity = identity_by_resource.get(name) or RowIdentity("none")
-                try:
-                    prepared = validation_context.prepare(name)
-                except Exception as exc:  # noqa: BLE001 — isolation is the contract
-                    # A resource's own preparation failure (most commonly a
-                    # conform cast failure) isolates to that resource's own
-                    # failing result, same as validate_relation()'s
-                    # equivalent plan-level isolation (Task 6) — it must not
-                    # abort unrelated resources in this batch.
-                    summaries = [
-                        self._error_summary(c, check_kind(c), exc) for c in local_checks
-                    ]
-                    result = ValidationResult(
-                        passes=passes_from_summaries(summaries),
-                        validator_name=name,
-                        datacontract_name=None,
-                        context=dict(context or {}),
-                        check_summaries=summaries_frame(summaries),
-                        failure_cases=combine_failure_frames([], resource_identity),
-                        identity=resource_identity,
-                        identity_diagnostics={},
-                    )
-                    results[name] = result
-                    if fail_fast and not result.passes:
-                        return DAGValidationResult(
-                            passes=False,
-                            results=results,
-                            fk_result=ValidationResult(
-                                passes=True, validator_name="__fk__", context=dict(context or {})
-                            ),
-                        )
-                    continue
-
-                try:
-                    result = self._validate_prepared_relation(
-                        prepared,
-                        intra,
-                        identity=resource_identity,
-                        allow_imperfect_key=allow_imperfect_key,
-                        context=context,
-                        fail_fast=fail_fast,
-                        failure_sample=failure_sample,
-                        validator_name=name,
-                        datacontract_name=None,
-                        fk_resolver=_resolver,
-                    )
-                except IdentityInvalidError as exc:
-                    # spec item 8j §3.2: a resource's invalid keyed identity never
-                    # aborts the batch — isolate it into that resource's own failing
-                    # result, same as a preparation failure above. "__identity__"
-                    # mirrors the existing "__fk__" synthetic-result naming.
-                    summary = CheckSummary(
-                        check_id="__identity__",
-                        check_kind=None,
-                        status="error",
-                        severity="blocking",
-                        error=f"{type(exc).__name__}: {exc}",
-                    )
-                    result = ValidationResult(
-                        passes=False,
-                        validator_name=name,
-                        datacontract_name=None,
-                        context=dict(context or {}),
-                        check_summaries=summaries_frame([summary]),
-                        failure_cases=combine_failure_frames([], resource_identity),
-                        identity=resource_identity,
-                        identity_diagnostics={},
-                    )
+                # Per-resource counts: what this resource's validation executed.
+                # A dependency already materialized by an earlier resource in the
+                # shared session is reused, so it is counted where it ran.
+                with observe_executions() as observed:
+                    result = _resource_result(name, checks)
+                result.execution_counts = observed.counts
                 results[name] = result
                 if fail_fast and not result.passes:
                     return DAGValidationResult(
                         passes=False,
                         results=results,
                         fk_result=ValidationResult(
-                            passes=True, validator_name="__fk__", context=dict(context or {})
+                            passes=True, validator_name="__fk__", context=dict(context or {}),
+                            execution_counts=dict.fromkeys(KINDS, 0),
                         ),
                     )
-
 
             identity = RowIdentity("none")
             fk_summaries: list[CheckSummary] = list(fk_error_summaries or [])
             fk_frames: list[pl.DataFrame] = []
-            for fk in fk_rules:
-                summary, failures = self._guarded(
-                    functools.partial(self._run_foreign_key_rule, fk_resolver=_resolver),
-                    None, fk, "foreign_key", identity, failure_sample,
-                )
-                fk_summaries.append(summary)
-                if failures.height:
-                    fk_frames.append(failures)
-                if fail_fast and is_blocking(summary):
-                    break  # same definition passes_from_summaries penalises (spec §8)
+            with observe_executions() as observed:
+                for fk in fk_rules:
+                    summary, failures = self._guarded(
+                        functools.partial(self._run_foreign_key_rule, fk_resolver=_resolver),
+                        None, fk, "foreign_key", identity, failure_sample,
+                    )
+                    fk_summaries.append(summary)
+                    if failures.height:
+                        fk_frames.append(failures)
+                    if fail_fast and is_blocking(summary):
+                        break  # same definition passes_from_summaries penalises (spec §8)
 
             fk_result = ValidationResult(
                 passes=passes_from_summaries(fk_summaries),
@@ -1086,6 +1159,7 @@ class ValidationRunner:
                 check_summaries=summaries_frame(fk_summaries),
                 failure_cases=combine_failure_frames(fk_frames, identity),
                 identity=identity,
+                execution_counts=observed.counts,
             )
             passes = all(r.passes for r in results.values()) and fk_result.passes
             return DAGValidationResult(passes=passes, results=results, fk_result=fk_result)

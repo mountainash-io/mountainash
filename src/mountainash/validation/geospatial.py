@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from mountainash.validation.jsonschema import compile_json_schema
+from mountainash.validation.jsonschema import _json_pointer, _non_finite_paths, compile_json_schema
 
 
 _SCHEMA_PATH = Path(__file__).with_name("schemas") / "GeoJSON.json"
@@ -140,6 +140,13 @@ def validate_geojson(value: Any) -> tuple[GeospatialDiagnostic, ...]:
         for item in _geojson_schema().validate(value)
     ]
     _validate_geojson_object(value, "", diagnostics)
+    # GeoJSON is JSON, which has no NaN or infinity. A position reports its
+    # own non-finite elements, so those are not repeated here.
+    positions = [item.instance_path for item in diagnostics if item.validator == "geojson.position"]
+    for path in _non_finite_paths(value):
+        pointer = _json_pointer(path)
+        if not any(pointer.startswith(position + "/") for position in positions):
+            diagnostics.append(_diagnostic(pointer, "geojson.number", "GeoJSON numbers must be finite"))
     return tuple(sorted(diagnostics, key=lambda item: (item.instance_path, item.validator, item.message)))
 
 

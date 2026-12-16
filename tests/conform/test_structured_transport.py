@@ -47,6 +47,8 @@ def make_plan(
         (' { "\\u006eame" : "caf\\u00e9" } ', StructuredRoot.OBJECT, {"name": "café"}),
         (("item", {"nested": [1, 2]}), StructuredRoot.ARRAY, ["item", {"nested": [1, 2]}]),
         ({"item": (1, 2)}, StructuredRoot.OBJECT, {"item": [1, 2]}),
+        ([math.inf], StructuredRoot.ARRAY, [math.inf]),
+        ({"b": b"x"}, StructuredRoot.OBJECT, {"b": b"x"}),
     ],
 )
 def test_decode_structured_value_normalizes_accepted_values(value, root, expected):
@@ -70,13 +72,12 @@ def test_decode_structured_value_normalizes_accepted_values(value, root, expecte
         ('{"value": 1e400}', StructuredRoot.OBJECT),
         ('{"nested": {"values": [1e400]}}', StructuredRoot.OBJECT),
         ({1: "not-a-string-key"}, StructuredRoot.OBJECT),
-        ([math.nan], StructuredRoot.ARRAY),
-        ([math.inf], StructuredRoot.ARRAY),
+        ({1, 2}, StructuredRoot.ARRAY),
         (object(), StructuredRoot.ARRAY),
     ],
 )
 def test_decode_structured_value_returns_identity_sentinel_for_invalid_values(value, root):
-    """Malformed, ambiguous, and non-finite values are never parsed permissively."""
+    """Malformed and ambiguous values, and non-finite numbers in JSON text, are never parsed permissively."""
     assert decode_structured_value(value, expected_root=root) is INVALID_STRUCTURED_VALUE
 
 class _ExplosiveEquality:
@@ -210,3 +211,8 @@ def test_opaque_backend_null_scalars_use_structured_null_fill(
 
     assert resolution.post_missing_is_null is True
     assert resolution.logical_value == [99]
+
+
+def test_decode_structured_value_keeps_a_native_nan():
+    decoded = decode_structured_value([math.nan], expected_root=StructuredRoot.ARRAY)
+    assert isinstance(decoded, list) and math.isnan(decoded[0])

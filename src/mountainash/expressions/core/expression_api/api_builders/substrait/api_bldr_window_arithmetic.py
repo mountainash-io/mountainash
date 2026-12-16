@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_protocols.api_builders.substrait import SubstraitWindowArithmeticAPIBuilderProtocol
 from mountainash.expressions.core.expression_system.function_keys.enums import (
@@ -196,6 +196,7 @@ class SubstraitWindowArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitWin
         )
         return self._build(node)
 
+    @refuse_bare_str("offset")
     def lead(
         self,
         offset: Union[BaseExpressionAPI, int] = 1,
@@ -222,6 +223,7 @@ class SubstraitWindowArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitWin
         )
         return self._build(node)
 
+    @refuse_bare_str("offset")
     def lag(
         self,
         offset: Union[BaseExpressionAPI, int] = 1,
@@ -280,6 +282,7 @@ class SubstraitWindowArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitWin
         )
         return self._build(node)
 
+    @refuse_bare_str("n")
     def nth_value(self, n: Union[BaseExpressionAPI, int] = 1) -> BaseExpressionAPI:
         """Nth value in the window frame (1-based).
 
@@ -410,6 +413,7 @@ class SubstraitWindowArithmeticAPIBuilder(BaseExpressionAPIBuilder, SubstraitWin
         )
         return self._build(node)
 
+    @refuse_bare_str("n")
     def shift(
         self,
         n: Union[BaseExpressionAPI, int] = 1,

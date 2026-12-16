@@ -117,6 +117,22 @@ class TestDiscardRowExclusion:
         assert result.identity_diagnostics["unknown_key_rows"] == 0
         assert result.identity_diagnostics["duplicate_key_tuples"] == 0
 
+    def test_key_duplicated_only_in_discarded_row_is_not_a_duplicate(self):
+        """Identity sees the retained rows even when the key is a plain
+        column: another field's `discard_row` decides the row universe."""
+        rel = _structured_relation(
+            {"id": [1, 1], "meta": ['{"a":1}', "{broken"]}, action="discard_row",
+        )
+        result = ValidationRunner().validate_relation(rel, identity=RowIdentity("keyed", ("id",)))
+        assert result.identity_diagnostics["duplicate_key_tuples"] == 0
+
+    def test_key_null_only_in_discarded_row_is_not_a_null_key(self):
+        rel = _structured_relation(
+            {"id": [1, None], "meta": ['{"a":1}', "{broken"]}, action="discard_row",
+        )
+        result = ValidationRunner().validate_relation(rel, identity=RowIdentity("keyed", ("id",)))
+        assert result.identity_diagnostics["null_key_rows"] == 0
+
 
 class TestCompositeStructuredKey:
     def test_composite_key_mixes_scalar_array_and_object_fields(self):

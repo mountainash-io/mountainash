@@ -17,12 +17,5 @@ SEGMENT = CapabilitySegment(
             message="temporal-any parsing requires a row-wise native parser",
             applicability=unbounded,
         ),
-        CapabilityInformation(
-            key=CapabilityKey(operation=FKEY_MOUNTAINASH_SCALAR_DATETIME.PARSE_DEFAULT, subject="*"),
-            layer=InformationLayer.NATIVE,
-            level=CapabilityLevel.UNSUPPORTED,
-            message="default datetime parsing requires the Polars native parser",
-            applicability=unbounded,
-        ),
     ),
 )

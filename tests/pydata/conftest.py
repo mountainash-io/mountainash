@@ -64,3 +64,28 @@ def sample_named_tuples():
 @pytest.fixture
 def sample_polars_df():
     return pl.DataFrame(SAMPLE_DICT_OF_LISTS)
+
+
+from mountainash.typespec.custom_types import CustomTypeRegistry
+
+
+@pytest.fixture
+def tagging_converter():
+    """A Python-only converter whose real invocations are observable."""
+    name = "_test_python_only_tag_"
+    calls: list = []
+
+    def _tag(value, *, field_name=None, **kwargs):
+        calls.append(value)
+        return f"<{value}>"
+
+    CustomTypeRegistry.register(
+        name=name,
+        target_universal_type="string",
+        python_converter=_tag,
+        description="Test Python-only converter recording each invocation",
+    )
+    try:
+        yield name, calls
+    finally:
+        CustomTypeRegistry.unregister(name)

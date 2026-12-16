@@ -23,7 +23,12 @@ def _is_row_scalar(expression: pl.Expr) -> bool:
         )
     if children:
         return all(_is_row_scalar(child) for child in children) and metadata.is_row_separable()
-    return metadata.is_scalar() and metadata.is_row_separable()
+    try:
+        return metadata.is_scalar() and metadata.is_row_separable()
+    except pl.exceptions.ColumnNotFoundError:
+        # Schema-dependent leaves (``pl.dtype_of(col)`` dtype expressions) cannot be classified
+        # without a schema; not provably row-scalar, so Polars broadcasts them itself.
+        return False
 
 
 def _broadcast_scalar(expression: pl.Expr) -> pl.Expr:

@@ -30,7 +30,13 @@ from ..expression_nodes import (
     OverNode,
 )
 from ..expression_system.function_mapping.registry import ExpressionFunctionRegistry as FunctionRegistry
-from mountainash.core.capabilities.predicates import WINDOW_ROOT, is_window_operation
+from mountainash.core.capabilities.predicates import (
+    WINDOW_ROOT,
+    frame_empty_is_null,
+    is_frame_sensitive_operation,
+    is_rank_family_operation,
+    is_window_operation,
+)
 from mountainash.core.capabilities.schema import PolicyConsumer
 from .type_context import TypeContext
 from mountainash.core.lowering_reuse import (
@@ -133,6 +139,21 @@ class _CallOperandResolver:
             return argument.value
         return self.native(index)
 
+    def resolved_type(self, index: int) -> Any:
+        """Resolve one operand's metadata in the active input scope.
+
+        Metadata only (item 67): the scope-bound ``TypeContext`` reads native schema /
+        expression types, never rows. Raises ``BackendCapabilityError`` when no input
+        scope is bound, when the operand has no metadata-only resolution, or when the
+        argument is not an AST node.
+        """
+        argument = self._arguments[index]
+        if not isinstance(argument, ExpressionNode):
+            raise self._visitor.type_context._unresolved(
+                self._function_key, f"operand {index} is a native value with no AST metadata"
+            )
+        return self._visitor.type_context.resolve_native(argument)
+
     def raw_literal(self, index: int, message: str) -> Any:
         """Require a raw literal for a backend intrinsic scalar parameter."""
         argument = self._arguments[index]
@@ -197,6 +218,9 @@ class UnifiedExpressionVisitor:
         self._input_data = input_data
         self.type_context = TypeContext(expression_system, self.visit)
         self._over_window_spec = None
+        self._rank_family_seen = False
+        self._rank_frame_mix = False
+        self._frame_leaf_depth = 0
         self.reusable_lowering = True
         self.repeatable_result = True
         # Discovery is the execution context factory's job (T06): every
@@ -462,6 +486,11 @@ class UnifiedExpressionVisitor:
                 "multi_key": len(keys) > 1,
                 "partitioned": bool(effective_window is not None and effective_window.partition_by),
                 "any_descending": any(sf.descending for sf in keys),
+                "framed": effective_window is not None and (
+                    effective_window.lower_bound is not None or effective_window.upper_bound is not None
+                ),
+                "rank_framed_mix": bool(self._rank_frame_mix),
+                "nested_framed": self._frame_leaf_depth > 0,
             }})
         from mountainash.core.capabilities import CapabilityRegistry
 
@@ -552,6 +581,7 @@ class UnifiedExpressionVisitor:
     ) -> dict[str, Any]:
         """Resolve function-declared and capability metadata operands."""
         required = func_def.type_arguments
+        direct_only: frozenset = frozenset()
         if gate_enabled:
             from mountainash.core.capabilities import CapabilityRegistry
 
@@ -562,20 +592,28 @@ class UnifiedExpressionVisitor:
                 execution_context=self.execution_context,
             )
             if capability_names:
+                # A capability predicate reads only a DIRECT operand (a column, a typed literal or a cast);
+                # a computed operand is never inferred for it (item 441: computed expressions are not gated).
+                direct_only = capability_names.difference(func_def.type_arguments)
                 required = capability_names if not required else capability_names.union(required)
         if not required:
             return {}
+
+        def resolve(name: str, argument: ExpressionNode) -> Any:
+            if name in direct_only:
+                return self._direct_operand_type(argument)
+            return self.type_context.resolve(argument)
 
         resolved: dict[str, Any] = {}
         for index, argument in enumerate(arguments):
             name = _param_name_for(_protocol_sig_params(protocol_method), index)
             if name is not None and name in required and isinstance(argument, ExpressionNode):
-                resolved[name] = self.type_context.resolve(argument)
+                resolved[name] = resolve(name, argument)
         if options:
             for name in required:
                 argument = options.get(name)
                 if name not in resolved and isinstance(argument, ExpressionNode):
-                    resolved[name] = self.type_context.resolve(argument)
+                    resolved[name] = resolve(name, argument)
         missing = set(required).difference(resolved)
         if missing:
             raise self.type_context._unresolved(
@@ -583,6 +621,37 @@ class UnifiedExpressionVisitor:
                 f"required operands are not bound: {', '.join(sorted(missing))}",
             )
         return resolved
+
+    def _direct_operand_type(self, argument: ExpressionNode) -> Any:
+        """Declared metadata of a direct operand; a computed or unresolvable operand is a neutral ``other``.
+
+        Direct: a field reference (through an alias), a literal, or a cast (classified by its declared target). Nothing is inferred for any other
+        node, so a capability predicate on metadata never gates (or refuses) a computed expression.
+        """
+        from mountainash.core.dtypes.metadata import OperandType
+        from mountainash.core.types import BackendCapabilityError
+        from ..expression_system.function_keys.enums import FKEY_MOUNTAINASH_NAME
+        from ..expression_nodes import CastNode, FieldReferenceNode, LiteralNode
+
+        node = argument
+        while (
+            isinstance(node, ScalarFunctionNode)
+            and isinstance(node.function_key, FKEY_MOUNTAINASH_NAME)
+            and node.arguments
+        ):
+            node = node.arguments[0]
+        if isinstance(node, CastNode):
+            # Declared target only: the cast's input is never resolved or inferred.
+            from mountainash.core.dtypes import DecimalDtype
+
+            kind = "decimal" if isinstance(node.target_type, DecimalDtype) else "other"
+            return OperandType(kind, "native", None)
+        if isinstance(node, (FieldReferenceNode, LiteralNode)):
+            try:
+                return self.type_context.resolve(node)
+            except BackendCapabilityError:
+                pass
+        return OperandType("other", "native", None)
 
     def visit_scalar_function(self, node: ScalarFunctionNode) -> SupportedExpressions:
         """Compile a scalar function call to backend expression.
@@ -618,9 +687,10 @@ class UnifiedExpressionVisitor:
         operand_types = self._required_operand_types(
             func_def, protocol_method, node.arguments, gate_enabled=gate_enabled,
         )
-        args = self._gate_and_resolve_args(
-            node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
-        )
+        with self._frame_leaf_arguments(node.function_key):
+            args = self._gate_and_resolve_args(
+                node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
+            )
         from ..expression_system.function_keys.enums import (
             FKEY_SUBSTRAIT_SCALAR_COMPARISON,
         )
@@ -656,9 +726,8 @@ class UnifiedExpressionVisitor:
             )
         try:
             with self.backend.operand_types(operand_types):
-                if options:
-                    return method(*args, **options)
-                return method(*args)
+                result = method(*args, **options) if options else method(*args)
+            return self._frame_leaf(node.function_key, result)
         except Exception:
             self.raising_diagnostic = diagnostic
             raise
@@ -934,7 +1003,12 @@ class UnifiedExpressionVisitor:
         method_name = protocol_method.__name__
 
         options = dict(node.options) if node.options else {}
-        takes_order_by = any(p.name == "order_by" for p in _protocol_sig_params(protocol_method))
+        protocol_params = _protocol_sig_params(protocol_method)
+        takes_order_by = any(p.name == "order_by" for p in protocol_params)
+        takes_partition_by = any(p.name == "partition_by" for p in protocol_params)
+        rank_family = is_rank_family_operation(node.function_key)
+        if rank_family:
+            self._rank_family_seen = True
 
         gate_enabled = self._gate_enabled(node.function_key)
         bound = self._bound_call(
@@ -946,9 +1020,10 @@ class UnifiedExpressionVisitor:
         operand_types = self._required_operand_types(
             func_def, protocol_method, node.arguments, options, gate_enabled=gate_enabled,
         )
-        compiled_args = self._gate_and_resolve_args(
-            node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
-        )
+        with self._frame_leaf_arguments(node.function_key, window_spec):
+            compiled_args = self._gate_and_resolve_args(
+                node.function_key, node.arguments, protocol_method, method_name=method_name, gate_enabled=gate_enabled,
+            )
         self._gate_predicate_violations(bound, phase="complete", operand_types=operand_types)
         self._gate_options(node.function_key, options, gate_enabled=gate_enabled)
 
@@ -960,16 +1035,19 @@ class UnifiedExpressionVisitor:
                 (self.visit(FieldReferenceNode(field=sf.column)), sf.descending)
                 for sf in window_spec.order_by
             )
+        if takes_partition_by:
+            call_kwargs["partition_by"] = tuple(self._resolve_partition_by(window_spec))
 
         method = getattr(self.backend, method_name)
         with self.backend.operand_types(operand_types):
             result = method(*compiled_args, **call_kwargs) if call_kwargs else method(*compiled_args)
         fold_lowering(self, selected_lowering(method, func_def.lowering))
+        result = self._frame_leaf(node.function_key, result, window_spec)
         # An enclosing OverNode applies its window to the composed expression.
         # Applying it here too would create a nested native window.
         if node.window_spec is None:
             return result
-        return self._apply_window_spec(result, window_spec)
+        return self._apply_window_spec(result, window_spec, nulls_last=rank_family)
 
     def visit_over(self, node: OverNode) -> SupportedExpressions:
         """Compile an OverNode — wraps any expression with window context.
@@ -982,29 +1060,88 @@ class UnifiedExpressionVisitor:
         Returns:
             Backend expression with window context applied.
         """
-        previous_spec = self._over_window_spec
-        self._over_window_spec = node.window_spec
+        previous = (self._over_window_spec, self._rank_family_seen, self._rank_frame_mix)
+        self._over_window_spec, self._rank_family_seen = node.window_spec, False
+        self._rank_frame_mix = self._rank_framed_mix(node.expression, node.window_spec)
         try:
             inner_result = self.visit(node.expression)
+            nulls_last = self._rank_family_seen
         finally:
-            self._over_window_spec = previous_spec
-        return self._apply_window_spec(inner_result, node.window_spec)
+            self._over_window_spec, self._rank_family_seen, self._rank_frame_mix = previous
+        return self._apply_window_spec(inner_result, node.window_spec, nulls_last=nulls_last)
 
-    def _apply_window_spec(self, expr: Any, window_spec: Any) -> SupportedExpressions:
-        """Apply a WindowSpec to a native backend expression.
+    @staticmethod
+    def _descendant_function_keys(node: Any) -> list[Any]:
+        keys: list[Any] = []
 
-        Resolves partition_by and order_by columns, then delegates to
-        the backend's apply_window method.
+        def walk(value: Any) -> None:
+            if isinstance(value, ExpressionNode):
+                if getattr(value, "function_key", None) is not None:
+                    keys.append(value.function_key)
+                for name in type(value).model_fields:
+                    walk(getattr(value, name))
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    walk(item)
 
-        Args:
-            expr: Native backend expression to apply window context to.
-            window_spec: WindowSpec with partition_by, order_by, and bounds.
+        walk(node)
+        return keys
 
-        Returns:
-            Backend expression with window context applied.
+    def _rank_framed_mix(self, expression: Any, window_spec: Any) -> bool:
+        """A framed window whose expression holds both a rank function and a frame-sensitive one."""
+        if window_spec.lower_bound is None and window_spec.upper_bound is None:
+            return False
+        keys = self._descendant_function_keys(expression)
+        return any(map(is_rank_family_operation, keys)) and any(map(is_frame_sensitive_operation, keys))
+
+    @contextmanager
+    def _frame_leaf_arguments(self, function_key: Any, window_spec: Any = None) -> Iterator[None]:
+        """Mark the arguments of a frame-sensitive call under a row frame as nested.
+
+        A frame-sensitive call compiled inside them binds ``__window__.nested_framed``, and sees the window
+        as its context when the call carries its own window spec.
         """
-        # Resolve partition_by expressions
-        partition_by = []
+        spec = window_spec or self._over_window_spec
+        framed = spec is not None and (spec.lower_bound is not None or spec.upper_bound is not None)
+        if not (framed and is_frame_sensitive_operation(function_key)):
+            yield
+            return
+        # A call with its own window spec (first_value().over(...)) has no enclosing OverNode, so its arguments
+        # would fail the missing-context check before the nested-call refusal could see them.
+        previous = self._over_window_spec
+        if previous is None:
+            self._over_window_spec = spec
+        self._frame_leaf_depth += 1
+        try:
+            yield
+        finally:
+            self._frame_leaf_depth -= 1
+            self._over_window_spec = previous
+
+    def _frame_leaf(self, function_key: Any, expression: Any, window_spec: Any = None) -> Any:
+        """Let a backend that frames each call (Polars) apply the row frame to one frame-sensitive call.
+
+        The window's partitioning and ordering are still applied to the finished expression by ``apply_window``.
+        """
+        spec = window_spec or self._over_window_spec
+        if not (
+            self.backend.lowers_row_frames_at_leaf
+            and spec is not None
+            and (spec.lower_bound is not None or spec.upper_bound is not None)
+            and is_frame_sensitive_operation(function_key)
+        ):
+            return expression
+        method = self.backend.apply_row_frame
+        fold_lowering(self, selected_lowering(method))
+        return method(
+            expression,
+            lower_bound=spec.lower_bound,
+            upper_bound=spec.upper_bound,
+            empty_frame_null=frame_empty_is_null(function_key),
+        )
+
+    def _resolve_partition_by(self, window_spec: Any) -> list[Any]:
+        partition_by: list[Any] = []
         for p in window_spec.partition_by:
             if isinstance(p, ExpressionNode):
                 partition_by.append(self.visit(p))
@@ -1014,6 +1151,23 @@ class UnifiedExpressionVisitor:
                 partition_by.append(p)
                 if self._is_backend_expression(p):
                     fold_lowering(self, DEFERRED_ONLY)
+        return partition_by
+
+    def _apply_window_spec(self, expr: Any, window_spec: Any, *, nulls_last: bool = False) -> SupportedExpressions:
+        """Apply a WindowSpec to a native backend expression.
+
+        Resolves partition_by and order_by columns, then delegates to
+        the backend's apply_window method.
+
+        Args:
+            expr: Native backend expression to apply window context to.
+            window_spec: WindowSpec with partition_by, order_by, and bounds.
+            nulls_last: The windowed expression contains a rank-family function (null sort keys are unranked).
+
+        Returns:
+            Backend expression with window context applied.
+        """
+        partition_by = self._resolve_partition_by(window_spec)
 
         # Resolve order_by expressions
         order_by = []
@@ -1029,4 +1183,6 @@ class UnifiedExpressionVisitor:
             order_by=order_by,
             lower_bound=window_spec.lower_bound,
             upper_bound=window_spec.upper_bound,
+            nulls_last=nulls_last,
+            order_nulls_last=tuple(sf.nulls_last for sf in window_spec.order_by),
         )

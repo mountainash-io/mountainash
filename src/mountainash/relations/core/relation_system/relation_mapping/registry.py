@@ -34,6 +34,13 @@ class ArgKind(Enum):
 class ArgBinding:
     field: str
     kind: ArgKind
+    # EXPRESSION only: a predicate position. A non-terminal ternary predicate is
+    # wrapped in the default booleanizer (t_is_true) before compilation.
+    booleanize: bool = False
+
+    def __post_init__(self) -> None:
+        if self.booleanize and self.kind is not ArgKind.EXPRESSION:
+            raise ValueError("booleanize is valid only on an ArgKind.EXPRESSION binding")
 
 
 @dataclass(frozen=True)

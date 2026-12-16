@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-import pyarrow as pa
-
 from mountainash.conform.diagnostics import OperationDiagnosticTrace
 from mountainash.core.capabilities.policy import (
     _prepare_capability_context, _resolve_policy,
@@ -17,10 +15,14 @@ from mountainash.core.errors import BackendConversionError
 from mountainash.relations.core.errors import UnsupportedRelationTransportError
 from mountainash.relations.core.execution.location import ExecutionLocation, LocationResolver
 from mountainash.relations.core.execution.metadata import CompilationMetadata, CompiledSubtree, Imported
-from mountainash.relations.core.materialization import ExecutionForm, MaterializationScope, rows_to_arrow
+from mountainash.relations.core.materialization import (
+    ExecutionForm, MaterializationScope, columns_to_arrow, rows_to_arrow,
+)
 from mountainash.relations.core.relation_protocols.relsys_base import get_relation_system
 
 if TYPE_CHECKING:
+    import pyarrow as pa
+
     from mountainash.relations.core.execution.location import IdentityTokens
     from mountainash.relations.core.execution.preparation import TransferRequirement
 
@@ -175,6 +177,10 @@ class TransportSession:
             source = replace(
                 source, source_token=self.tokens.token(object()), reusable_lowering=False,
             )
+        from mountainash.relations.core.execution.observation import record
+
+        # Materializing the owning source before a parent drops its markers (item 375).
+        record("source_prepare", source.location.family, source.location.dialect)
         if source.location.family is CONST_BACKEND.IBIS:
             from mountainash.relations.core.owned_copy import owned_ibis_table
 
@@ -229,22 +235,35 @@ class TransportSession:
         """Whether the value itself, not merely its prepared label, lives on a connection."""
         return LocationResolver(self.tokens)._read(source.value).binding == "bound"
 
+    @staticmethod
+    def _observe_transfer(source: CompiledSubtree) -> None:
+        """Record a move's evaluation of its source as ``transfer``; a terminal
+        egress move is the terminal's ``result_fetch`` instead (item 375)."""
+        from mountainash.relations.core.execution.observation import in_terminal_egress, record
+
+        if not in_terminal_egress():
+            record("transfer", source.location.family, source.location.dialect)
+
     def _move(self, source: CompiledSubtree, requirement: TransferRequirement) -> Imported:
         src, destination, value = source.location, requirement.destination, source.value
         if _is_raw(value):
-            arrow = rows_to_arrow(list(value)) if isinstance(value, (list, tuple)) else pa.table(value)
+            arrow = rows_to_arrow(list(value)) if isinstance(value, (list, tuple)) else columns_to_arrow(value)
         elif (not requirement.owned and src.key == destination.key
                 and not source.metadata.owned_checks and self._physically_bound(source)):
             return Imported(value)
         elif not requirement.owned and _same_implementation(src, destination):
             if source.metadata.owned_checks or source.metadata.diagnostic_records:
+                self._observe_transfer(source)
                 # Source-owned residue is evaluated on the rows before its markers
                 # are removed, as on the Arrow path; the data stays native.
                 value = self._source_export(
                     source, lambda: value.collect() if hasattr(value, "collect") else value,
                 )
+            if destination.form is not ExecutionForm.LAZY and hasattr(value, "collect"):
+                self._observe_transfer(source)  # _native_move collects into an eager form
             return Imported(_native_move(value, destination))
         else:
+            self._observe_transfer(source)
             arrow = self._export(source)
         try:
             return get_relation_system(destination.family)().import_into(

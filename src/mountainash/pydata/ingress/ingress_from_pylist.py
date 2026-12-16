@@ -3,11 +3,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Optional
 import logging
 
-# Runtime imports for actual functionality
-from mountainash.core.lazy_imports import import_polars
-
 if TYPE_CHECKING:
     from mountainash.typespec.spec import TableSchema
+    import pyarrow as pa
     from mountainash.core.types import PolarsFrame
 
 from .base_pydata_ingress_handler import BasePydataIngressHandler
@@ -31,15 +29,12 @@ class DataframeFromPylist(BasePydataIngressHandler):
                 *,
                 source_table_schema: Optional['TableSchema'] = None,
                 inline_conform: bool = True,
-    ) -> PolarsFrame:
+    ) -> "pa.Table | PolarsFrame":
         """
-        Convert list of dictionaries to Polars DataFrame.
+        Convert list of dictionaries to an Arrow table.
 
-        Uses HYBRID STRATEGY for optimal performance:
-        - Custom converters: Apply at EDGES (Python layer, before DataFrame)
-        - Native conversions: Apply in CENTER (DataFrame layer, vectorized)
-
-        This is ~10x faster than applying custom conversions in DataFrame!
+        Every key any row carries becomes a column (first-seen order). Python-only custom
+        converters run on the raw values; everything else is the shared ``Relation.conform``.
 
         Args:
             data: List of dictionaries (row format)
@@ -49,18 +44,14 @@ class DataframeFromPylist(BasePydataIngressHandler):
             inline_conform: Whether to apply target conversions.
 
         Returns:
-            Polars DataFrame with hybrid conversions applied
+            Arrow table; a Polars frame only when a column holds Arrow-unrepresentable objects
         """
-        pl = import_polars()
-        if pl is None:
-            raise ImportError("polars is required for this operation")
+        from .arrow_construction import rows_to_columns
+        from .custom_type_helpers import _declared_arrow_types, ingest_columns
 
-        from .custom_type_helpers import _source_schema_overrides, apply_hybrid_conversion
-
-        df = apply_hybrid_conversion(
-            data, table_schema, schema_overrides=_source_schema_overrides(source_table_schema),
-            inline_conform=inline_conform,
+        columns, count = rows_to_columns(data)
+        declared, fallback = _declared_arrow_types(source_table_schema)
+        return ingest_columns(
+            columns, count, table_schema, declared=declared, fallback=fallback, inline_conform=inline_conform,
         )
-
-        return df
 declare_lowering(DataframeFromPylist.convert.__func__, REPEATABLE)

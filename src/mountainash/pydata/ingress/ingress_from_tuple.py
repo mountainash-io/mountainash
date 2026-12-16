@@ -3,12 +3,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, List, Optional
 import logging
 
-# Runtime imports for actual functionality
-from mountainash.core.lazy_imports import import_polars
-
-
 if TYPE_CHECKING:
     from mountainash.typespec.spec import TableSchema
+    import pyarrow as pa
     from mountainash.core.types import PolarsFrame
 
 from mountainash.core.lowering_reuse import REPEATABLE, declare_lowering
@@ -48,9 +45,9 @@ class DataframeFromTuple(BasePydataIngressHandler):
                 table_schema: Optional['TableSchema'] = None,
                 column_names: Optional[List[str]] = None, *,
                 source_table_schema: Optional['TableSchema'] = None,
-                inline_conform: bool = True) -> PolarsFrame:
+                inline_conform: bool = True) -> "pa.Table | PolarsFrame":
         """
-        Convert plain tuple(s) to Polars DataFrame.
+        Convert plain tuple(s) to an Arrow table.
 
         Args:
             data: Single tuple or sequence of tuples
@@ -60,10 +57,9 @@ class DataframeFromTuple(BasePydataIngressHandler):
             inline_conform: Whether to apply table_schema after construction.
 
         Returns:
-            pl.DataFrame: Converted DataFrame
+            Arrow table; a Polars frame only when a column holds Arrow-unrepresentable objects
 
         Raises:
-            ImportError: If polars is not available
             ValueError: If data format is invalid or column count mismatch
 
         Examples:
@@ -75,11 +71,10 @@ class DataframeFromTuple(BasePydataIngressHandler):
             >>> data = (1, 'Alice', 30)
             >>> df = DataframeFromTuple.convert(data)  # Columns: col_0, col_1, col_2
         """
-        pl = import_polars()
-        if pl is None:
-            raise ImportError("polars is required for this operation")
-        from .custom_type_helpers import _source_schema_overrides
-        schema_overrides = _source_schema_overrides(source_table_schema)
+        from .arrow_construction import rows_to_columns
+        from .custom_type_helpers import _declared_arrow_types, ingest_columns
+
+        declared, fallback = _declared_arrow_types(source_table_schema)
 
         # Handle single tuple - convert to list
         if isinstance(data, tuple) and not isinstance(data[0] if data else None, tuple):
@@ -131,13 +126,8 @@ class DataframeFromTuple(BasePydataIngressHandler):
         for item in data:
             dict_data.append(dict(zip(column_names, item)))
 
-        # Create DataFrame from list of dictionaries
-        df = pl.DataFrame(dict_data, strict=False, schema_overrides=schema_overrides)
-
-        # Apply column transformations if provided
-        if table_schema is not None and inline_conform:
-            from .custom_type_helpers import apply_hybrid_conversion_to_dataframe
-            df = apply_hybrid_conversion_to_dataframe(df, table_schema)
-
-        return df
+        columns, count = rows_to_columns(dict_data)
+        return ingest_columns(
+            columns, count, table_schema, declared=declared, fallback=fallback, inline_conform=inline_conform,
+        )
 declare_lowering(DataframeFromTuple.convert.__func__, REPEATABLE)

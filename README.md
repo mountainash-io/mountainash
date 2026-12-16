@@ -131,12 +131,13 @@ schema = ma.table_schema({"name": "string", "age": "integer"})
 result = ma.relation({"name": ["Ada"], "age": ["37"]}).conform(schema).collect()
 ```
 
-Python ingress resolves source dtypes per column: explicit `source_table_schema`, then
-dataclass/Pydantic scalar annotations, then native inference. Unrefined `ANY`
-leaves the next source of evidence in control. Declared nullable columns retain
-their types even when all values are null or the first non-null value is late.
-Undeclared row input still uses Polars' 100-row inference limit; ingress does not
-scan farther or retry on failure.
+Conversions are uniform across routes or declared. A float declared `integer`, or a Decimal whose scale shrinks, is
+rounded: `FieldDefinition.rounding` (`half_to_even`, `half_away_from_zero`, `to_zero`) per field, or
+`TableSchema.rounding` schema-wide, with `half_to_even` as the built-in default; `"error"` fails instead
+(`FractionalIntegerConversionError` / `DecimalConversionRequiredError`). Boolean
+becomes the text `true`/`false`, and a value outside a Boolean field's `true_values`/`false_values` raises
+`InvalidBooleanValueError`. Where a backend cannot convert (for example SQLite default-format datetimes) the
+refusal is a typed `BackendCapabilityError`.
 
 `table_schema` describes a conversion target, not the source representation:
 
@@ -153,11 +154,11 @@ raw = PydataIngress.convert(
 dates = ma.relation(raw).conform(ma.table_schema({"raw": "date"})).to_polars()
 ```
 
-`inline_conform` defaults to `True`. Setting it to `False` suppresses target
-transforms, including custom converters, but not constructor typing/coercion.
-Source declarations do not perform renaming, null filling, or validation.
-Python-only custom converters retain their existing pre-construction behavior;
-their output uses bounded inference rather than stale source-type overrides.
+`inline_conform` defaults to `True`. Setting it to `False` suppresses target transforms, including
+custom converters, but not source typing. Source declarations do not perform renaming, null filling,
+or validation. Target conformance is the shared `Relation.conform`: a renamed source is replaced,
+and the target schema's `fields_match` applies (use `"open"` to keep unrelated columns). Python-only
+custom converters run on the original values before construction.
 
 Use `.compile()` for the backend-native result. Lazy backends return an unexecuted plan, but eager backends can return materialized data. Use `.collect()` when you require eager materialization. Use `.to_polars()`, `.to_pandas()`, `.to_dict()`, or `.to_dicts()` when you need a specific output form.
 

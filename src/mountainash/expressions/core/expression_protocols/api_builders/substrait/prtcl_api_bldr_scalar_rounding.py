@@ -40,9 +40,12 @@ class SubstraitScalarRoundingAPIBuilderProtocol(Protocol):
     def round(
         self,
         decimals: Optional[int] = None,
+        mode: Optional[str] = None,
     ) -> BaseExpressionAPI:
-        """Round to the specified number of decimal places.
+        """Round to the specified number of decimal places (ties to even by default).
 
         Substrait: round
+
+        ``mode``: "half_to_even" (default), "half_away_from_zero" or "to_zero".
         """
         ...

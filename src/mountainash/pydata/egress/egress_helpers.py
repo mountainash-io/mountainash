@@ -29,51 +29,45 @@ from mountainash.pydata.ingress.custom_type_helpers import separate_conversions
 logger = logging.getLogger(__name__)
 
 
+def _python_source_of(source: Any) -> Any:
+    """An Arrow table or Polars frame as is; any other frame through its relation terminal."""
+    import polars as pl
+    import pyarrow as pa
+
+    if isinstance(source, (pa.Table, pl.DataFrame)):
+        return source
+    import mountainash as ma
+
+    return ma.relation(source)._python_source()
+
+
 def apply_native_conversions_for_egress(
-    df: 'SupportedDataFrames',
+    source: 'SupportedDataFrames',
     spec: Optional['TableSchema'] = None
 ) -> tuple:
     """
-    Apply NATIVE conversions in DataFrame before extraction (TIER 1).
+    Apply NATIVE conversions with the shared ``Relation.conform`` before extraction (TIER 1).
 
-    This applies only native type conversions that can be done efficiently
-    in the DataFrame using vectorized operations. Custom converters are
-    skipped here and will be applied after extraction.
+    Custom converters are skipped here and run after extraction. The result is what the Python
+    collection terminals read: an Arrow table, or a Polars frame when the result is Polars-native.
 
     Args:
-        df: Input DataFrame (any backend)
+        source: Input frame (any backend)
         spec: TableSchema configuration with field definitions
 
     Returns:
-        Tuple of (df, python_only_custom) where python_only_custom is a
+        Tuple of (python source, python_only_custom) where python_only_custom is a
         dict[str, FieldDefinition], keyed by target name, of fields that need
-        Python-layer conversion.
-
-    Example:
-        >>> spec = TableSchema(fields={
-        ...     "id": FieldDefinition(type=UniversalType.INTEGER),   # Native
-        ...     # custom_cast takes routing precedence over type (here ANY):
-        ...     "amount": FieldDefinition(type=UniversalType.ANY, custom_cast="safe_float"),
-        ... })
-        >>> df, python_only = apply_native_conversions_for_egress(df, spec)
-        >>> # Only 'id' cast applied in DataFrame, 'amount' left for post-extraction
+        Python-layer conversion (Python-only and Narwhals-vectorized converters both).
     """
-    import polars as pl
-
     if spec is None:
-        if not isinstance(df, pl.DataFrame):
-            import mountainash as ma
-            df = ma.relation(df).to_polars()
-        return df, {}
+        return _python_source_of(source), {}
 
-    # Separate conversions into three tiers
     python_only, narwhals_custom, native = separate_conversions(spec)
-
-    # For egress, both python_only and narwhals_custom are deferred to Python layer
     python_only_custom = {**python_only, **narwhals_custom}
 
     logger.info(
-        f"Egress hybrid: {len(native)} native conversions in DataFrame, "
+        f"Egress hybrid: {len(native)} native conversions through conform, "
         f"{len(python_only_custom)} custom conversions deferred to Python layer "
         f"(Python-only: {len(python_only)}, Narwhals: {len(narwhals_custom)})"
     )
@@ -87,23 +81,15 @@ def apply_native_conversions_for_egress(
         )
         for name, definition in spec.fields.items()
     }
+    if not conform_fields:
+        return _python_source_of(source), python_only_custom
 
-    if conform_fields:
-        # Egress conform casts/renames the native fields and keeps any unmapped
-        # columns — the permissive "open" mode (the model default is now the
-        # strict "exact", which would enforce column-shape here).
-        conform_spec = TableSchema(fields=conform_fields, fields_match="open")
-        import mountainash as ma
-        df = ma.relation(df).conform(conform_spec).to_polars()
-    elif not isinstance(df, pl.DataFrame):
-        import mountainash as ma
-        df = ma.relation(df).to_polars()
-    else:
-        # No conform needed; but custom fields whose source is their own name are already
-        # correctly named — nothing to do.
-        pass
+    # Egress conform casts/renames the native fields and keeps any unmapped
+    # columns: the permissive "open" mode (the model default is the strict "exact").
+    import mountainash as ma
 
-    return df, python_only_custom
+    conform_spec = TableSchema(fields=conform_fields, fields_match="open")
+    return ma.relation(source).conform(conform_spec)._python_source(), python_only_custom
 
 
 def apply_custom_converters_to_python_data(
@@ -274,80 +260,7 @@ def _apply_custom_to_namedtuples(
     return converted_data
 
 
-def apply_hybrid_egress_conversion(
-    df: 'SupportedDataFrames',
-    spec: Optional['TableSchema'] = None,
-    extract_func: Optional[Any] = None,
-    data_format: str = "dict"
-) -> List[Any]:
-    """
-    Apply complete hybrid egress conversion strategy.
-
-    Implements the THREE-TIER HYBRID ARCHITECTURE:
-
-    TIER 1 (DataFrame Layer - CENTER):
-        - Apply NATIVE conversions (string→int, vectorized!)
-        - Keep DataFrame operations fast
-
-    TIER 2 (Extraction - BOUNDARY):
-        - Efficient bulk extraction from DataFrame
-        - Convert to Python data structures
-
-    TIER 3 (Python Layer - EDGES):
-        - Apply CUSTOM converters (safe_float, xml_string, etc.)
-        - Semantic transformations in Python
-
-    This is ~10x faster than applying custom conversions in DataFrame!
-
-    Args:
-        df: Input DataFrame (any backend)
-        spec: Optional TableSchema configuration
-        extract_func: Function to extract data from DataFrame
-                     Should return List[Dict] or List[NamedTuple]
-        data_format: Format of extracted data - "dict" or "namedtuple"
-
-    Returns:
-        List of Python data structures with all conversions applied
-
-    Example:
-        >>> spec = TableSchema(fields={
-        ...     "id": FieldDefinition(type=UniversalType.INTEGER),   # Native
-        ...     # custom_cast takes routing precedence over type (here ANY):
-        ...     "amount": FieldDefinition(type=UniversalType.ANY, custom_cast="safe_float"),
-        ... })
-        >>> result = apply_hybrid_egress_conversion(
-        ...     df, spec, extract_func=lambda d: d.to_dicts(), data_format="dict"
-        ... )
-    """
-    if spec is None:
-        # No conversions - just extract
-        if extract_func:
-            return extract_func(df)
-        else:
-            raise ValueError("Must provide either spec or extract_func")
-
-    if extract_func is None:
-        raise ValueError("extract_func is required for hybrid egress conversion")
-
-    # STEP 1: Apply NATIVE conversions in DataFrame (TIER 1, vectorized!)
-    df, python_only_custom = apply_native_conversions_for_egress(df, spec)
-
-    # STEP 2: Extract data from DataFrame (TIER 2)
-    data = extract_func(df)
-
-    if not data:
-        return data
-
-    # STEP 3: Apply CUSTOM converters to Python data (TIER 3)
-    if python_only_custom:
-        data = apply_custom_converters_to_python_data(data, python_only_custom, data_format)
-        logger.debug(f"Applied custom converters to {len(data)} records")
-
-    return data
-
-
 __all__ = [
     "apply_native_conversions_for_egress",
     "apply_custom_converters_to_python_data",
-    "apply_hybrid_egress_conversion",
 ]

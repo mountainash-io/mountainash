@@ -772,8 +772,9 @@ def _dag_constraint_edge(
     """Return the tabular DAG edge for one validated foreign key.
 
     Package validation guarantees that an explicit target names a package
-    resource.  DAG extraction adds the stronger requirement that both
-    endpoints are tabular relations rather than assets.
+    resource.  DAG extraction adds the stronger requirement that the target is
+    a tabular relation rather than an asset (the child carries the schema, so it
+    is tabular by definition).
     """
     child = resource.name
     target = foreign_key.reference.resource or child
@@ -782,19 +783,6 @@ def _dag_constraint_edge(
         if isinstance(resource.table_schema, str)
         else resource._invariant_location.reference
     )
-    if child not in relation_names:
-        raise InvalidDescriptorRelationship(
-            "foreign key between tabular package resources",
-            descriptor_kind="schema",
-            descriptor_path=(
-                f"{resource._invariant_location.descriptor_path}"
-                f".schema.foreignKeys[{index}]"
-            ),
-            resource_name=child,
-            reference=schema_reference,
-            rejected_value=child,
-            required_form="foreign key between tabular package resources",
-        )
     if target not in relation_names:
         raise InvalidDescriptorRelationship(
             "foreign key between tabular package resources",
@@ -1428,18 +1416,43 @@ class DataPackage(BaseModel):
         """Build a RelationDAG from this package's resources.
 
         Tabular resources become named relations wrapping a ResourceReadRelNode.
-        Non-tabular resources become asset entries on the DAG. Foreign keys
-        populate ``dag.constraint_edges`` (NOT ``dependency_edges``).
+        A resource is tabular when it has ``type: table``, a tabular ``format``,
+        a ``schema`` or a ``dialect``. Non-tabular resources become asset
+        entries on the DAG. Foreign keys populate ``dag.constraint_edges``
+        (NOT ``dependency_edges``).
 
         The ``overrides`` mapping replaces a resource's data with an in-memory
         DataFrame, useful for testing or for substituting trusted local data.
+
+        Raises:
+            UnknownOverrideTarget: an override names no resource in the package
+                (the message lists the valid names).
+            OverrideTargetNotTabular: an override names a non-tabular resource.
+        Both are raised before anything is built.
         """
         from mountainash.core.resource_ref import ResourceRef
         from mountainash.relations.dag.dag import RelationDAG
+        from mountainash.relations.dag.errors import (
+            OverrideTargetNotTabular,
+            UnknownOverrideTarget,
+        )
         from mountainash.relations.dag.packaging import resource_to_relation
         import mountainash as ma
 
         overrides = overrides or {}
+        by_name = {r.name: r for r in self.resources}
+        unknown = [name for name in overrides if name not in by_name]
+        if unknown:
+            raise UnknownOverrideTarget(
+                f"override(s) for unknown resource(s) {sorted(unknown)!r}; "
+                f"valid resource names: {sorted(by_name)!r}"
+            )
+        for r in self.resources:
+            if r.name in overrides and not ResourceRef(r).is_tabular:
+                raise OverrideTargetNotTabular(
+                    f"override for resource {r.name!r}: resource is not tabular "
+                    "(no type 'table', tabular format, schema or dialect)"
+                )
         dag = RelationDAG()
 
         for r in self.resources:

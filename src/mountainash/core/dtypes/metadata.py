@@ -10,6 +10,7 @@ LogicalKind = Literal[
     "integer",
     "float",
     "text",
+    "decimal",
     "null",
     "other",
     "unknown",

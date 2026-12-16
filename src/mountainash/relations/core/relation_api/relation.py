@@ -73,25 +73,57 @@ def _normalize_execution_target(value: Any) -> ExecutionTarget | None:
     raise ValueError("execute_on must be None, 'left', 'right', or ExecutionTarget")
 
 
+def _broadcast_sort_flags(name: str, value: Union[bool, Sequence[bool]], count: int) -> list[bool]:
+    if isinstance(value, bool):
+        return [value] * count
+    flags = list(value)
+    if len(flags) != count:
+        raise ValueError(
+            f"Length of {name} ({len(flags)}) does not match "
+            f"number of sort columns ({count})"
+        )
+    return flags
+
+
 def _normalize_sort_fields(
     columns: tuple[Any, ...],
-    descending: Union[bool, list[bool]],
+    descending: Union[bool, Sequence[bool]],
+    nulls_last: Union[bool, Sequence[bool]] = False,
 ) -> list[SortField]:
-    """Convert column names and descending flags to SortField objects."""
+    """Convert column names and flags to SortField objects.
+
+    Null placement is decided here (default nulls first, as Polars), NOT in
+    SortField's own default, which window ``order_by`` shares.
+    """
     cols = list(columns)
-    if isinstance(descending, bool):
-        desc_list = [descending] * len(cols)
-    else:
-        desc_list = list(descending)
-        if len(desc_list) != len(cols):
-            raise ValueError(
-                f"Length of descending ({len(desc_list)}) does not match "
-                f"number of sort columns ({len(cols)})"
-            )
+    desc_list = _broadcast_sort_flags("descending", descending, len(cols))
+    nulls_list = _broadcast_sort_flags("nulls_last", nulls_last, len(cols))
     return [
-        SortField(column=c, descending=d)
-        for c, d in zip(cols, desc_list)
+        SortField(column=c, descending=d, nulls_last=n)
+        for c, d, n in zip(cols, desc_list, nulls_list)
     ]
+
+
+_UNIQUE_KEEP = ("any", "first", "last", "none")
+
+
+def _effective_keep(
+    keys: list[Any], keep: str, maintain_order: bool, order_by: Optional[list[str]],
+) -> str:
+    """Whole-row ``first``/``last`` pick between identical rows: plain DISTINCT, unless the
+    caller asks for kept-row positions (``maintain_order``) with no ``order_by`` to define them."""
+    if not keys and keep in ("first", "last") and (not maintain_order or order_by):
+        return "any"
+    return keep
+
+
+def _normalize_order_by(order_by: Union[str, Sequence[str], None]) -> Optional[list[str]]:
+    if order_by is None:
+        return None
+    cols = [order_by] if isinstance(order_by, str) else list(order_by)
+    if not cols or not all(isinstance(c, str) and c for c in cols):
+        raise ValueError("order_by must be a column name or a non-empty sequence of column names")
+    return cols
 
 
 def _to_relation_node(other: Any) -> RelationNode:
@@ -128,6 +160,18 @@ def _compiler_identity(visitor: "Any") -> "BackendIdentity":
     from mountainash.core.capabilities.identity import BackendIdentity
 
     return BackendIdentity(visitor.backend.backend_type, visitor.backend.dialect)
+
+
+def _record_fetch(result: Any, compiler_identity: Any, *, ibis_stays_deferred: bool = False) -> None:
+    """Record a terminal's ``result_fetch`` (item 375). With
+    ``ibis_stays_deferred`` an Ibis *result* is handed back unexecuted and
+    records nothing. Structured terminals go through ``_resolve_logical_egress``,
+    whose ``LOGICAL_TERMINAL`` materialization records instead."""
+    from mountainash.core.types import is_ibis_table
+    from mountainash.relations.core.execution.observation import record
+
+    if not (ibis_stays_deferred and is_ibis_table(result)):
+        record("result_fetch", compiler_identity.family, compiler_identity.dialect)
 
 
 def _finish_terminal(visitor: Any, thunk: Callable[[], Any], *, release_owned_on_success: bool = False) -> Any:
@@ -308,7 +352,12 @@ class Relation(RelationBase):
     # --- Filtering ---
 
     def filter(self, *predicates: Any) -> Relation:
-        """Filter rows.  Multiple predicates produce chained FilterRelNodes."""
+        """Filter rows.  Multiple predicates produce chained FilterRelNodes.
+
+        A non-terminal ternary predicate (``t_gt``, ``t_and``, ...) is booleanized
+        with ``t_is_true``: only TRUE rows pass. Write a terminal booleanizer
+        (``t_maybe_true()`` ...) to choose another policy.
+        """
         result = self
         for pred in predicates:
             result = result._make(
@@ -384,9 +433,10 @@ class Relation(RelationBase):
         self,
         *by: Any,
         descending: Union[bool, list[bool]] = False,
+        nulls_last: Union[bool, Sequence[bool]] = False,
     ) -> Relation:
-        """Sort rows."""
-        sort_fields = _normalize_sort_fields(by, descending)
+        """Sort rows. Nulls come first unless ``nulls_last`` (Polars semantics)."""
+        sort_fields = _normalize_sort_fields(by, descending, nulls_last)
         return self._make(
             SortRelNode(input=self._node, sort_fields=sort_fields)
         )
@@ -497,11 +547,24 @@ class Relation(RelationBase):
         *columns: Any,
         subset: Optional[list[str]] = None,
         keep: str = "any",
+        maintain_order: bool = False,
+        order_by: Union[str, Sequence[str], None] = None,
     ) -> Relation:
-        """Return distinct rows.  Implemented as an aggregate with no measures."""
+        """Return distinct rows (whole rows), as Polars ``unique``.
+
+        ``first``/``last``/``maintain_order`` follow the input row order where the backend
+        has one, or ``order_by`` (ascending, nulls first) when given.
+        """
+        if keep not in _UNIQUE_KEEP:
+            raise ValueError(f"keep must be one of {_UNIQUE_KEEP}, got {keep!r}")
+        order_cols = _normalize_order_by(order_by)
         keys = list(columns) if columns else (subset or [])
         return self._make(
-            AggregateRelNode(input=self._node, keys=keys, measures=[])
+            AggregateRelNode(
+                input=self._node, keys=keys, measures=[],
+                keep=_effective_keep(keys, keep, maintain_order, order_cols),
+                order_by=order_cols, maintain_order=bool(maintain_order),
+            )
         )
 
     # --- Extension operations ---
@@ -724,9 +787,13 @@ class Relation(RelationBase):
         return self.tail(1)
 
     def remove(self, predicate: Any) -> Relation:
-        """Remove rows matching predicate. Polars-compatible inverse of filter()."""
-        inverted = predicate.not_()
-        return self.filter(inverted)
+        """Remove rows matching predicate. Polars-compatible complement of filter().
+
+        Rows whose predicate is NULL are kept: ``filter`` keeps only TRUE rows and
+        ``remove`` drops only TRUE rows, so together they partition the relation.
+        A ternary predicate drops only its TRUE rows.
+        """
+        return self.filter(predicate.not_().or_(predicate.is_null()))
 
     # --- Pipe ---
 
@@ -825,6 +892,7 @@ class Relation(RelationBase):
 
         def _materialize_thunk() -> Any:
             _guard_native_terminal(visitor.structured_field_plans)
+            _record_fetch(result, compiler_identity, ibis_stays_deferred=True)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.NATIVE_COLLECT,
                 execution_context=visitor.execution_context,
@@ -871,6 +939,7 @@ class Relation(RelationBase):
 
         def _materialize_thunk() -> Any:
             _guard_native_terminal(visitor.structured_field_plans)
+            _record_fetch(result, compiler_identity, ibis_stays_deferred=True)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.NATIVE_COLLECT,
                 execution_context=visitor.execution_context,
@@ -1039,8 +1108,8 @@ class Relation(RelationBase):
 
     @staticmethod
     def _egress_strategy():
-        from mountainash.pydata.egress.egress_pydata_from_polars import EgressFromPolars
-        return EgressFromPolars
+        from mountainash.pydata.egress.egress_pydata import EgressPydata
+        return EgressPydata
 
     def fingerprint(self, *, keys: Sequence[str], columns: Sequence[str], batch_size: int = 5_000) -> pl.DataFrame:
         """Calculate version-tagged, per-column fingerprints of this relation.
@@ -1100,6 +1169,7 @@ class Relation(RelationBase):
                     execution_context=visitor.execution_context,
                     to_native=resolved_snapshot_to_polars,
                 )
+            _record_fetch(result, compiler_identity)
             # Collect at the result's own location; an eager carrier is a pass-through.
             if compiler_identity.family in _OWN_LOCATION_COLLECT_FAMILIES or (
                 compiler_identity.family is CONST_BACKEND.NARWHALS
@@ -1156,6 +1226,7 @@ class Relation(RelationBase):
                     execution_context=visitor.execution_context,
                     to_native=resolved_snapshot_to_pandas,
                 )
+            _record_fetch(result, compiler_identity)
             native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.EXPLICIT_EGRESS,
                 execution_context=visitor.execution_context,
@@ -1177,18 +1248,15 @@ class Relation(RelationBase):
 
     def to_dict(self) -> dict[str, list[Any]]:
         """Execute and return a dict of column name -> list of values."""
-        df = self.to_polars()
-        return self._egress_strategy().to_dictionary_of_lists(df)
+        return self._egress_strategy()._to_dictionary_of_lists(self._python_source())
 
     def to_dicts(self) -> list[dict[str, Any]]:
         """Execute and return a list of row dicts."""
-        df = self.to_polars()
-        return self._egress_strategy().to_list_of_dictionaries(df)
+        return self._egress_strategy()._to_list_of_dictionaries(self._python_source())
 
     def to_tuples(self) -> list[tuple]:
         """Execute the plan and return rows as a list of tuples."""
-        df = self.to_polars()
-        return self._egress_strategy()._to_list_of_tuples(df)
+        return self._egress_strategy()._to_list_of_tuples(self._python_source())
 
     def to_dataclasses(
         self,
@@ -1210,9 +1278,8 @@ class Relation(RelationBase):
         Returns:
             List of dataclass instances.
         """
-        df = self.to_polars()
         return self._egress_strategy()._to_list_of_dataclasses(
-            df,
+            self._python_source(),
             cls,
             spec=spec,
             auto_derive_schema=auto_derive_schema,
@@ -1237,9 +1304,8 @@ class Relation(RelationBase):
         Returns:
             List of Pydantic model instances.
         """
-        df = self.to_polars()
         return self._egress_strategy()._to_list_of_pydantic(
-            df,
+            self._python_source(),
             cls,
             spec=spec,
             auto_derive_schema=auto_derive_schema,
@@ -1249,25 +1315,42 @@ class Relation(RelationBase):
 
     def to_named_tuples(self) -> Sequence[tuple]:
         """Execute and return rows as a list of named tuples."""
-        df = self.to_polars()
-        return self._egress_strategy().to_list_of_named_tuples(df)
+        return self._egress_strategy()._to_list_of_named_tuples(self._python_source())
 
-    def to_typed_named_tuples(self, *, preserve_dates: bool = False) -> Sequence[tuple]:
-        """Execute and return rows as typed named tuples with __annotations__."""
-        df = self.to_polars()
-        return self._egress_strategy()._to_list_of_typed_named_tuples(
-            df, preserve_dates=preserve_dates,
-        )
+    def to_typed_named_tuples(self) -> Sequence[tuple]:
+        """Execute and return rows as typed named tuples.
+
+        ``__annotations__`` names, for every column, the Python type of its values from the
+        canonical dtype mapping (``date`` is ``datetime.date``, a list column ``list[int]``,
+        a struct ``dict``); a column with no scalar type is ``Any``.
+        """
+        return self._egress_strategy()._to_list_of_typed_named_tuples(self._python_source())
 
     def to_pyarrow(self) -> Any:
         """Execute and return a PyArrow Table.
 
         A result with structured fields awaiting logical resolution goes
         through the logical terminal snapshot; every other result is its
-        own family's Arrow ``export``.
+        own family's Arrow ``export``. A Polars ``Object`` column has no Arrow
+        form and raises ``BackendConversionError``.
         """
+        return self._export_terminal(polars_native=False)
+
+    def _python_source(self) -> Any:
+        """Execute and return what the Python collection terminals read.
+
+        A Polars-native result (or a logical snapshot, whose transported columns are Polars
+        ``Object`` columns) is returned as a Polars frame so Object columns keep their original
+        values; every other result is its own family's Arrow export, with no Polars hop.
+        """
+        return self._export_terminal(polars_native=True)
+
+    def _export_terminal(self, *, polars_native: bool) -> Any:
         from mountainash.core.limitations import enrich_materialization
-        from mountainash.relations.core.logical_snapshot import logical_to_arrow
+        from mountainash.relations.core.logical_snapshot import (
+            logical_to_arrow,
+            resolved_snapshot_to_polars,
+        )
         from mountainash.relations.core.materialization import (
             MaterializationPurpose,
             materialize_native,
@@ -1275,18 +1358,27 @@ class Relation(RelationBase):
 
         result, visitor = self._compile_and_execute_with_visitor(retain_execution_scope=True)
         compiler_identity = _compiler_identity(visitor)
+        keep_polars = polars_native and (
+            compiler_identity.family is CONST_BACKEND.POLARS
+            or (compiler_identity.family is CONST_BACKEND.NARWHALS
+                and compiler_identity.dialect in ("narwhals-polars", "narwhals-lazy"))
+        )
 
         def _egress_thunk() -> Any:
             if _blocking_structured_plans(visitor.structured_field_plans):
                 return _resolve_logical_egress(
                     result, visitor, compiler_identity,
                     execution_context=visitor.execution_context,
-                    to_native=logical_to_arrow,
+                    to_native=resolved_snapshot_to_polars if polars_native else logical_to_arrow,
                 )
-            return _family_export(materialize_native(
+            _record_fetch(result, compiler_identity)
+            native = materialize_native(
                 result, compiler_identity, MaterializationPurpose.EXPLICIT_EGRESS,
                 execution_context=visitor.execution_context,
-            ))
+            )
+            if keep_polars:
+                return _unwrap_native(native.value, unwrap=True)
+            return _family_export(native)
 
         return _finish_terminal(visitor, lambda: enrich_materialization(
             visitor.backend, _egress_thunk,
@@ -1296,9 +1388,64 @@ class Relation(RelationBase):
         ), release_owned_on_success=True)
 
     def to_narwhals(self, *, as_lazy: Optional[bool] = None) -> Any:
-        """Execute and return a narwhals DataFrame or LazyFrame."""
-        df = self.to_polars()
-        return self._egress_strategy().to_narwhals(df, as_lazy=as_lazy)
+        """Execute and return a narwhals DataFrame (``as_lazy=True``: LazyFrame).
+
+        A Narwhals-, Polars-, pandas- or Arrow-native result is wrapped in place, keeping its
+        implementation (a pandas result stays pandas-backed). Any other result is carried through
+        its family ``export`` into a Polars-backed Narwhals frame, with no Polars hop at the source.
+        """
+        import narwhals as nw
+
+        from mountainash.core.limitations import enrich_materialization
+        from mountainash.core.types import (
+            is_narwhals_dataframe,
+            is_pandas_dataframe,
+            is_polars_dataframe,
+            is_pyarrow_table,
+        )
+        from mountainash.relations.core.execution.location import ExecutionLocation
+        from mountainash.relations.core.logical_snapshot import resolved_snapshot_to_polars
+        from mountainash.relations.core.materialization import (
+            ExecutionForm,
+            MaterializationPurpose,
+            materialize_native,
+        )
+
+        result, visitor = self._compile_and_execute_with_visitor(retain_execution_scope=True)
+        compiler_identity = _compiler_identity(visitor)
+        form = ExecutionForm.LAZY if as_lazy else ExecutionForm.EAGER
+        destination = ExecutionLocation(CONST_BACKEND.NARWHALS, "narwhals-polars", form, "bound")
+        structured = bool(_blocking_structured_plans(visitor.structured_field_plans))
+        via_transport = compiler_identity.family is CONST_BACKEND.IBIS and not structured
+
+        def _egress_thunk() -> Any:
+            if structured:
+                frame = nw.from_native(_resolve_logical_egress(
+                    result, visitor, compiler_identity,
+                    execution_context=visitor.execution_context,
+                    to_native=resolved_snapshot_to_polars,
+                ))
+            else:
+                _record_fetch(result, compiler_identity)
+                value = materialize_native(
+                    result, compiler_identity, MaterializationPurpose.EXPLICIT_EGRESS,
+                    execution_context=visitor.execution_context,
+                ).value
+                if is_narwhals_dataframe(value):
+                    frame = value
+                elif is_polars_dataframe(value) or is_pandas_dataframe(value) or is_pyarrow_table(value):
+                    frame = nw.from_native(value)
+                else:
+                    return visitor._egress_session.egress(destination)
+            return frame.lazy() if as_lazy else frame
+
+        # Envelope egress discharges the root's residue checks at its source.
+        return _finish_terminal(visitor, lambda: enrich_materialization(
+            visitor.backend, _egress_thunk,
+            diagnostic_trace=visitor._active_diagnostic_trace(),
+            residue_checks=() if via_transport else visitor.terminal_residue_checks(),
+            execution_context=visitor.execution_context,
+        ), release_owned_on_success=True)
 
     def to_ibis(self) -> Any:
         """Return an Ibis table.
@@ -1331,6 +1478,7 @@ class Relation(RelationBase):
                 return visitor._egress_session.egress(memory, arrow=arrow)
             if native:
                 return result
+            _record_fetch(result, compiler_identity)
             return visitor._egress_session.egress(memory)
 
         # Envelope egress discharges the root's residue checks at its source.
@@ -1344,47 +1492,39 @@ class Relation(RelationBase):
 
     def to_dict_of_series_polars(self) -> dict[str, Any]:
         """Execute and return a dict of column name -> Polars Series."""
-        df = self.to_polars()
-        return self._egress_strategy().to_dictionary_of_series_polars(df)
+        return self.to_polars().to_dict(as_series=True)  # native endpoint
 
     def to_dict_of_series_pandas(self) -> dict[str, Any]:
         """Execute and return a dict of column name -> Pandas Series."""
-        df = self.to_polars()
-        return self._egress_strategy().to_dictionary_of_series_pandas(df)
+        return self.to_pandas().to_dict(orient="series")  # native endpoint: keeps the index
 
     # --- Egress: indexed terminals ---
 
     def to_index_of_dicts(self, index_fields: Union[str, list[str]]) -> dict[Any, list]:
         """Execute and return rows grouped by index_fields as dicts."""
-        df = self.to_polars()
-        return self._egress_strategy().to_index_of_dictionaries(
-            df, index_fields=index_fields,
+        return self._egress_strategy()._to_index_of_dictionaries(
+            self._python_source(), index_fields=index_fields,
         )
 
     def to_index_of_tuples(self, index_fields: Union[str, list[str]]) -> dict[Any, list]:
         """Execute and return rows grouped by index_fields as tuples."""
-        df = self.to_polars()
-        return self._egress_strategy().to_index_of_tuples(
-            df, index_fields=index_fields,
+        return self._egress_strategy()._to_index_of_tuples(
+            self._python_source(), index_fields=index_fields,
         )
 
     def to_index_of_named_tuples(self, index_fields: Union[str, list[str]]) -> dict[Any, list]:
         """Execute and return rows grouped by index_fields as named tuples."""
-        df = self.to_polars()
-        return self._egress_strategy().to_index_of_named_tuples(
-            df, index_fields=index_fields,
+        return self._egress_strategy()._to_index_of_named_tuples(
+            self._python_source(), index_fields=index_fields,
         )
 
     def to_index_of_typed_named_tuples(
         self,
         index_fields: Union[str, list[str]],
-        *,
-        preserve_dates: bool = False,
     ) -> dict[Any, list]:
         """Execute and return rows grouped by index_fields as typed named tuples."""
-        df = self.to_polars()
-        return self._egress_strategy().to_index_of_typed_named_tuples(
-            df, index_fields=index_fields, preserve_dates=preserve_dates,
+        return self._egress_strategy()._to_index_of_typed_named_tuples(
+            self._python_source(), index_fields=index_fields,
         )
 
     # --- Introspection ---

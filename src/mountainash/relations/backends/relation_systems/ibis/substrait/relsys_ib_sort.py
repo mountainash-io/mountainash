@@ -17,6 +17,6 @@ class SubstraitIbisSortRelationSystem(SubstraitSortRelationSystemProtocol[ir.Tab
     def sort(self, relation: ir.Table, sort_fields: list[SortField], /) -> ir.Table:
         keys = []
         for sf in sort_fields:
-            key = ibis.desc(sf.column) if sf.descending else sf.column
-            keys.append(key)
+            order = ibis.desc if sf.descending else ibis.asc
+            keys.append(order(sf.column, nulls_first=not sf.nulls_last))
         return relation.order_by(keys)

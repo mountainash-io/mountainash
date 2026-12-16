@@ -354,6 +354,11 @@ class BaseExpressionAPI(ABC):
         upper_bound: WindowBound | None = None
         if rows_between is not None:
             lower, upper = rows_between
+            if lower is not None and upper is not None and lower > upper:
+                raise ValueError(
+                    f"rows_between lower bound ({lower}) must not exceed the upper bound ({upper}); "
+                    "bounds are signed row offsets: negative is preceding, 0 the current row, positive following"
+                )
             if lower is None:
                 lower_bound = WindowBound(bound_type=WindowBoundType.UNBOUNDED_PRECEDING)
             elif lower == 0:

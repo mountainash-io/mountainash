@@ -5,10 +5,17 @@ from __future__ import annotations
 def test_facade_reexports_are_same_objects():
     from mountainash import exceptions as exc
 
-    from mountainash.core.errors import BackendConversionError, MountainashError
+    from mountainash.core.errors import (
+        BackendConversionError,
+        BareStringArgumentError,
+        MountainashError,
+        PydataConstructionError,
+        TernaryOperandTypeError,
+    )
     from mountainash.conform.errors import ConformError, MissingFieldsError
     from mountainash.relations.dag.errors import (
         DAGError, RelationDAGRequired, MissingResourceSchema, UnsupportedResourceFormat,
+        OverrideTargetNotTabular, UnknownOverrideTarget,
     )
     from mountainash.core.dtypes.errors import DtypeError, UnknownDtypeError, DtypeMappingError
     from mountainash.core.types import BackendCapabilityError
@@ -16,13 +23,18 @@ def test_facade_reexports_are_same_objects():
 
     expected = {
         "MountainashError": MountainashError,
+        "BareStringArgumentError": BareStringArgumentError,
         "BackendConversionError": BackendConversionError,
+        "PydataConstructionError": PydataConstructionError,
+        "TernaryOperandTypeError": TernaryOperandTypeError,
         "ConformError": ConformError,
         "MissingFieldsError": MissingFieldsError,
         "DAGError": DAGError,
         "RelationDAGRequired": RelationDAGRequired,
         "MissingResourceSchema": MissingResourceSchema,
         "UnsupportedResourceFormat": UnsupportedResourceFormat,
+        "OverrideTargetNotTabular": OverrideTargetNotTabular,
+        "UnknownOverrideTarget": UnknownOverrideTarget,
         "DtypeError": DtypeError,
         "UnknownDtypeError": UnknownDtypeError,
         "DtypeMappingError": DtypeMappingError,

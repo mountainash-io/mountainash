@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_SUBSTRAIT_SCALAR_LOGARITHMIC
 from mountainash.expressions.core.expression_nodes import ScalarFunctionNode
@@ -89,6 +89,7 @@ class SubstraitScalarLogarithmicAPIBuilder(BaseExpressionAPIBuilder, SubstraitSc
         )
         return self._build(node)
 
+    @refuse_bare_str("base")
     def log(
         self,
         base: Union[BaseExpressionAPI, "ExpressionNode", Any, float],

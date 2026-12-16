@@ -252,12 +252,12 @@ A registered codec is reached through `get_schema_codec(name)`; `TableSchema`'s 
 [Python data ingress](../07-relations/index.md#relations-from-python-data) chooses one handler per input shape. `PydataIngressFactory` (in `mountainash.pydata.ingress`) detects the shape, maps it to a `CONST_PYTHON_DATAFORMAT` member and lazily imports the handler class for it; anything unrecognised falls through to `DataframeFromDefault`. The mapping is closed, so a new shape is a package change:
 
 1. Add a `CONST_PYTHON_DATAFORMAT` member in `src/mountainash/pydata/constants.py`.
-2. Add a handler subclassing `BasePydataIngressHandler` in `pydata/ingress/ingress_from_<shape>.py`, with `can_handle(data)` and `convert(data, table_schema=None, *, source_table_schema=None, inline_conform=True)` returning a Polars frame, and export it from `pydata/ingress/__init__.py`.
+2. Add a handler subclassing `BasePydataIngressHandler` in `pydata/ingress/ingress_from_<shape>.py`, with `can_handle(data)` and `convert(data, table_schema=None, *, source_table_schema=None, inline_conform=True)` returning an Arrow table (or a native frame for native input), and export it from `pydata/ingress/__init__.py`.
 3. Add the module and class name in `PydataIngressFactory._configure_strategy_mapping`, and a detection branch in `_get_strategy_key`, ordered before any shape it could be mistaken for.
 4. If `ma.relation()` should accept the shape directly, extend `_is_python_data` in `relations/core/relation_api/relation.py`. It routes only lists, dicts, dataclass instances and Pydantic models to ingress; other shapes the factory knows (tuples, sets) reach it only through `ma.PydataIngress.convert`.
 5. Add cases to `tests/pydata/test_ingress_factory.py` and `tests/pydata/test_ingress_handlers.py`.
 
-Before registration, the same class works when called directly, and `ma.relation` accepts its Polars frame:
+Before registration, the same class works when called directly, and `ma.relation` accepts its Arrow table:
 
 ```python
 from mountainash.pydata.ingress import BasePydataIngressHandler, PydataIngressFactory

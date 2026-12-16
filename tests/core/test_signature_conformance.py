@@ -306,6 +306,7 @@ def _init_a2_local_builders() -> dict:
     FKEY_MOUNTAINASH_SCALAR_LIST.TO_ARRAY, it would also exercise backend
     behavior unrelated to this signature-conformance contract. Keeping the
     overlay A2-local prevents either cross-suite change. Since 2026-08-11."""
+    from mountainash.conform.expressions import _rescale_round
     from mountainash.expressions.core.expression_system.function_keys.enums import (
         FKEY_MOUNTAINASH_SCALAR_BOOLEAN,
         FKEY_MOUNTAINASH_SCALAR_CATEGORICAL,
@@ -333,6 +334,10 @@ def _init_a2_local_builders() -> dict:
         FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST: lambda: c.cast(
             ma.DecimalDtype(precision=10, scale=3), rounding="half_to_even"
         ),
+        # Internal conform key (item 441): no public builder, built by conform's _rescale_round.
+        FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_RESCALE_ROUND: lambda: _rescale_round(c, 2, "half_to_even"),
+        # Emitted by every ternary logic operator for a bare column operand.
+        FKEY_MOUNTAINASH_SCALAR_TERNARY.TERNARY_OPERAND: lambda: c.t_and(),
         FKEY_MOUNTAINASH_SCALAR_TERNARY.ALWAYS_UNKNOWN: lambda: ma.always_unknown(),
         FKEY_MOUNTAINASH_SCALAR_TERNARY.ALWAYS_TRUE: lambda: ma.always_true(),
         FKEY_MOUNTAINASH_SCALAR_TERNARY.ALWAYS_FALSE: lambda: ma.always_false(),
@@ -490,6 +495,15 @@ _KNOWN_CALL_PATTERN_MISMATCHES: dict[str, str] = {
     "FKEY_MOUNTAINASH_WINDOW.RANK_AVERAGE":
         "Protocol rank(*, order_by_col=None) declares an optional ExpressionT kwarg, "
         "unreachable via the public builder — AST always has 0 arguments. Since 2026-08-11.",
+    "SUBSTRAIT_ARITHMETIC_WINDOW.PERCENT_RANK":
+        "Protocol percent_rank(*, order_by, partition_by) declares visitor-supplied keyword arguments that "
+        "the public builder never exposes — AST always has 0 arguments. Since 2026-12-10.",
+    "SUBSTRAIT_ARITHMETIC_WINDOW.CUME_DIST":
+        "Protocol cume_dist(*, order_by, partition_by) declares visitor-supplied keyword arguments that "
+        "the public builder never exposes — AST always has 0 arguments. Since 2026-12-10.",
+    "SUBSTRAIT_ARITHMETIC_WINDOW.NTILE":
+        "Protocol ntile(x, *, order_by, partition_by) declares visitor-supplied keyword arguments that "
+        "the public builder never exposes — AST has only the bucket count. Since 2026-12-10.",
 }
 
 # (fkey_str) → "reason. Since YYYY-MM-DD."

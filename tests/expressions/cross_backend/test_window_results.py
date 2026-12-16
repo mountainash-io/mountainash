@@ -23,7 +23,6 @@ from ibis.common.annotations import SignatureValidationError
 from ibis.common.exceptions import IbisTypeError, OperationNotDefinedError
 from mountainash.core.types import BackendCapabilityError
 from narwhals.exceptions import InvalidOperationError
-from polars.exceptions import ShapeError
 from fixtures.call_expectations import expect_call_failure
 
 
@@ -323,7 +322,7 @@ class TestWindowNtile:
         with expect_call_failure(
             when=backend_name in ('ibis-duckdb', 'ibis-sqlite') or backend_name in ('narwhals-polars', 'narwhals-pandas', 'narwhals-lazy', 'narwhals-pyarrow', 'pandas'),
             reason=(('ntile() is unsupported off Polars' if backend_name in ('ibis-duckdb', 'ibis-sqlite') else 'ntile() is unsupported off Polars')),
-            errors=(((SignatureValidationError,) if backend_name in ('ibis-duckdb', 'ibis-sqlite') else (NotImplementedError,))),
+            errors=(((SignatureValidationError,) if backend_name in ('ibis-duckdb', 'ibis-sqlite') else (BackendCapabilityError,))),
         ):
             result = (
                 ma.relation(df)
@@ -340,7 +339,7 @@ class TestWindowNtile:
         with expect_call_failure(
             when=backend_name in ('pandas', 'narwhals-pandas', 'narwhals-polars', 'narwhals-lazy', 'narwhals-pyarrow') or backend_name in ('ibis-duckdb', 'ibis-sqlite'),
             reason=('ntile() is unsupported off Polars' if backend_name in ('pandas', 'narwhals-pandas', 'narwhals-polars', 'narwhals-lazy', 'narwhals-pyarrow') else ('ntile() is unsupported off Polars' if backend_name in ('ibis-duckdb', 'ibis-sqlite') else 'ntile() is unsupported off Polars')),
-            errors=((NotImplementedError,) if backend_name in ('pandas', 'narwhals-pandas', 'narwhals-polars', 'narwhals-lazy', 'narwhals-pyarrow') else ((SignatureValidationError,) if backend_name in ('ibis-duckdb', 'ibis-sqlite') else (OperationNotDefinedError,))),
+            errors=((BackendCapabilityError,) if backend_name in ('pandas', 'narwhals-pandas', 'narwhals-polars', 'narwhals-lazy', 'narwhals-pyarrow') else ((SignatureValidationError,) if backend_name in ('ibis-duckdb', 'ibis-sqlite') else (OperationNotDefinedError,))),
         ):
             result = (
                 ma.relation(df)
@@ -626,8 +625,8 @@ class TestWindowPercentRank:
         expr = ma.col("score").percent_rank().over("group", order_by="score")
         with expect_call_failure(
             when=backend_name in ('pandas', 'narwhals-polars', 'narwhals-pandas', 'narwhals-lazy', 'narwhals-pyarrow'),
-            reason=('percent_rank/cume_dist/nth_value and diff(n>1) raise on pandas/narwhals'),
-            errors=((NotImplementedError,)),
+            reason=('percent_rank/cume_dist are refused on Narwhals by a declared gate'),
+            errors=((BackendCapabilityError,)),
         ):
             result = (
                 ma.relation(df)
@@ -650,8 +649,8 @@ class TestWindowCumeDist:
         expr = ma.col("score").cume_dist().over("group", order_by="score")
         with expect_call_failure(
             when=backend_name in ('pandas', 'narwhals-polars', 'narwhals-pandas', 'narwhals-lazy', 'narwhals-pyarrow'),
-            reason=('percent_rank/cume_dist/nth_value and diff(n>1) raise on pandas/narwhals'),
-            errors=((NotImplementedError,)),
+            reason=('percent_rank/cume_dist are refused on Narwhals by a declared gate'),
+            errors=((BackendCapabilityError,)),
         ):
             result = (
                 ma.relation(df)
@@ -666,6 +665,9 @@ class TestWindowCumeDist:
 # ─── Nth Value ────────────────────────────────────────────────────────────────
 
 
+NARWHALS_NTH = ("pandas", "narwhals-polars", "narwhals-pandas", "narwhals-lazy", "narwhals-pyarrow")
+
+
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 class TestWindowNthValue:
@@ -676,14 +678,28 @@ class TestWindowNthValue:
         df = backend_factory.create(data, backend_name)
         expr = ma.col("score").nth_value(2).over("group")
         with expect_call_failure(
-            when=backend_name in ('pandas', 'narwhals-polars', 'narwhals-pandas', 'narwhals-lazy', 'narwhals-pyarrow') or backend_name in ('polars', 'polars-lazy'),
-            reason=(('percent_rank/cume_dist/nth_value and diff(n>1) raise on pandas/narwhals' if backend_name in ('pandas', 'narwhals-polars', 'narwhals-pandas', 'narwhals-lazy', 'narwhals-pyarrow') else 'nth_value().over() raises on eager and lazy Polars')),
-            errors=(((NotImplementedError,) if backend_name in ('pandas', 'narwhals-polars', 'narwhals-pandas', 'narwhals-lazy', 'narwhals-pyarrow') else (ShapeError,))),
+            when=backend_name in NARWHALS_NTH,
+            reason="percent_rank/cume_dist/nth_value and diff(n>1) raise on pandas/narwhals",
+            errors=(NotImplementedError,),
         ):
             result = (
                 ma.relation(df).select(ma.col("group"), ma.col("score"), expr.alias("nth")).sort("group", "score").to_dict()
             )
             assert all(v == 20 for v in result["nth"])
+
+    def test_nth_value_beyond_the_partition_is_null(self, backend_name, backend_factory):
+        data = {"group": ["A", "A", "B"], "score": [10, 20, 30]}
+        df = backend_factory.create(data, backend_name)
+        expr = ma.col("score").nth_value(2).over("group")
+        with expect_call_failure(
+            when=backend_name in NARWHALS_NTH,
+            reason="percent_rank/cume_dist/nth_value and diff(n>1) raise on pandas/narwhals",
+            errors=(NotImplementedError,),
+        ):
+            result = (
+                ma.relation(df).select(ma.col("group"), ma.col("score"), expr.alias("nth")).sort("group", "score").to_dict()
+            )
+            assert result["nth"] == [20, 20, None]
 
 
 # ─── Over Modifier Variants ──────────────────────────────────────────────────

@@ -35,7 +35,7 @@ def declare_builtin_expression_system(system_type, backend_type):
             )
         else:
             declare_lowering(implementation)
-    for method_name in ("lit", "col", "if_then_else", "is_in", "apply_window"):
+    for method_name in ("lit", "col", "if_then_else", "is_in", "apply_window", "apply_row_frame"):
         implementation = getattr(system_type, method_name, None)
         if implementation is not None:
             declare_lowering(implementation, REPEATABLE)

@@ -1,5 +1,5 @@
 """
-Ingress module: Python data -> Polars DataFrame conversion.
+Ingress module: Python data -> Arrow conversion.
 
 Supports conversion from:
 - dataclass instances and lists

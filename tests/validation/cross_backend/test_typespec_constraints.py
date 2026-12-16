@@ -55,9 +55,7 @@ def test_empty_type_format_passes(backend_name, type_name, backend_factory):
     # These conformance routes are unavailable before value validation runs.
     # Keep the cases visible without accepting a different execution error.
     unsupported = None
-    if type_name == UniversalType.GEOJSON and backend_name not in ("polars", "polars-lazy"):
-        unsupported = ("ConformTransformError", "GeoJSON parsing is unavailable outside Polars")
-    elif type_name == UniversalType.LIST and backend_name in ("pandas", "narwhals-pandas", "ibis-sqlite"):
+    if type_name == UniversalType.LIST and backend_name in ("pandas", "narwhals-pandas", "ibis-sqlite"):
         unsupported = ("BackendCapabilityError", "this source does not support lexical list parsing")
     elif backend_name == "ibis-sqlite":
         if type_name in {

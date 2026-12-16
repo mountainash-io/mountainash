@@ -105,6 +105,30 @@ def _raise(field_name: str, plan: StructuredFieldPlan, node: Any, consumer: str)
     )
 
 
+def _unresolved(plan: StructuredFieldPlan) -> bool:
+    """Whether logical decoding can still change the field's values or rows.
+
+    True for a JSON-text or opaque carrier, and for a native source whose
+    declared output is text. A native list or struct already is its logical
+    value, so ordinary operations may read it."""
+    return not plan.holds_native_value
+
+
+def _same_declared_semantics(left: StructuredFieldPlan, right: StructuredFieldPlan) -> bool:
+    """Compare decoding facts only, type-sensitively (``[True]`` is not ``[1]``).
+
+    Which conform node and schema produced a plan is provenance and does not
+    decide whether values can be combined."""
+    from mountainash.typespec._fingerprint import declaration_fingerprint, freeze_declaration
+
+    def facts(plan: StructuredFieldPlan) -> str:
+        return declaration_fingerprint(
+            freeze_declaration(replace(plan, origin_node_id="", declaration_fingerprint=""))
+        )
+
+    return left is right or facts(left) == facts(right)
+
+
 def _expression_node(value: Any) -> Any:
     from mountainash.expressions.core.expression_api.api_base import BaseExpressionAPI
 
@@ -205,7 +229,7 @@ def _reject_consumed_fields(
 ) -> None:
     for name in _referenced_fields(values) | _named_values(values):
         plan = plans.get(name)
-        if plan is not None:
+        if plan is not None and _unresolved(plan):
             _raise(name, plan, node, consumer)
 
 
@@ -384,31 +408,28 @@ def propagate_owned_residue(
     return tuple(carried)
 
 
-def _merged_inputs(
-    node: Any, child_maps: Sequence[StructuredFieldPlanMap], *, require_equal: bool
-) -> StructuredFieldPlanMap:
-    if not child_maps:
-        return _empty()
-    first = child_maps[0]
-    if require_equal and any(dict(item) != dict(first) for item in child_maps[1:]):
-        differing = next(
-            (
-                name
-                for item in child_maps[1:]
-                for name in set(first) | set(item)
-                if first.get(name) != item.get(name)
-            ),
-            "<alignment>",
-        )
-        plan = first.get(differing) or next(iter(first.values()), None)
-        if plan is not None:
-            _raise(differing, plan, node, getattr(node.operation_key, "name", "union"))
-        raise UnsupportedStructuredTransportUse(
-            field_name=differing,
-            root="structured",
-            node_type=type(node).__name__,
-            consumer=getattr(node.operation_key, "name", "union"),
-        )
+def _union_inputs(node: Any, child_maps: Sequence[StructuredFieldPlanMap]) -> StructuredFieldPlanMap:
+    """Carry a field's plan through a union when every input declares it alike.
+
+    A disagreement over an unresolved field is rejected: one decoding must
+    govern the whole output column. A disagreement over resolved native
+    values just leaves a plain native column."""
+    merged: dict[str, StructuredFieldPlan] = {}
+    for name in dict.fromkeys(name for plans in child_maps for name in plans):
+        declared = [plans.get(name) for plans in child_maps]
+        first = declared[0]
+        if first is not None and all(
+            plan is not None and _same_declared_semantics(first, plan) for plan in declared[1:]
+        ):
+            merged[name] = first
+            continue
+        unresolved = next((plan for plan in declared if plan is not None and _unresolved(plan)), None)
+        if unresolved is not None:
+            _raise(name, unresolved, node, getattr(node.operation_key, "name", "union"))
+    return freeze_structured_field_plans(merged)
+
+
+def _joined_inputs(node: Any, child_maps: Sequence[StructuredFieldPlanMap]) -> StructuredFieldPlanMap:
     merged: dict[str, StructuredFieldPlan] = {}
     for plans in child_maps:
         for name, plan in plans.items():
@@ -430,9 +451,9 @@ def propagate_structured_plans(
     policy = TRANSPORT_LINEAGE_POLICIES.get(node.operation_key)
     incoming = child_maps[0] if child_maps else _empty()
     if policy is None:
-        if incoming:
-            name, plan = next(iter(incoming.items()))
-            _raise(name, plan, node, "an unclassified relation operation")
+        for name, plan in incoming.items():
+            if _unresolved(plan):
+                _raise(name, plan, node, "an unclassified relation operation")
         return _empty()
     if policy is _START:
         if node.operation_key is RS.READ:
@@ -483,10 +504,10 @@ def propagate_structured_plans(
                 continue
             _reject_consumed_fields(node, incoming, expression, "a projection expression")
             if output.kind == "expansion" or output.names is None or any(name is None for name in output.names):
-                if incoming:
-                    _reject_consumed_fields(
-                        node, incoming, set(incoming), "a projection expression"
-                    )
+                # Which columns are replaced is unknown, so no plan can be
+                # carried safely, resolved or not.
+                for name, plan in incoming.items():
+                    _raise(name, plan, node, "a projection expression")
                 continue
             for name in output.names:
                 carried.pop(name, None)
@@ -516,6 +537,13 @@ def propagate_structured_plans(
                 )
                 return freeze_structured_field_plans(incoming)
         _reject_consumed_fields(node, incoming, vars(node), getattr(node.operation_key, "name", "operation"))
+        if node.operation_key in {RM.EXPLODE, RM.UNNEST}:
+            # The list or struct is replaced, so its declaration no longer
+            # describes the output column.
+            reshaped = _named_values((getattr(node, "options", {}) or {}).get("columns", ()))
+            return freeze_structured_field_plans(
+                {name: plan for name, plan in incoming.items() if name not in reshaped}
+            )
         return freeze_structured_field_plans(incoming)
     if policy is _JOIN:
         left = child_maps[0] if child_maps else _empty()
@@ -532,7 +560,7 @@ def propagate_structured_plans(
             [getattr(node, "on", ()), getattr(node, "right_on", ()), getattr(node, "by", ())],
             getattr(node.operation_key, "name", "join"),
         )
-        return _merged_inputs(
+        return _joined_inputs(
             node,
             _join_child_maps(
                 node,
@@ -540,7 +568,6 @@ def propagate_structured_plans(
                 right,
                 output_names_resolver=output_names_resolver,
             ),
-            require_equal=False,
         )
     if policy is _UNPIVOT:
         options = getattr(node, "options", {}) or {}
@@ -557,13 +584,13 @@ def propagate_structured_plans(
         _reject_consumed_fields(node, incoming, vars(node), getattr(node.operation_key, "name", "aggregate"))
         return _empty()
     if policy is _UNION_ALL:
-        return _merged_inputs(node, child_maps, require_equal=True)
+        return _union_inputs(node, child_maps)
     if policy is _REJECT_REMAINING:
         for plans in child_maps:
-            if plans:
-                name, plan = next(iter(plans.items()))
-                _raise(name, plan, node, getattr(node.operation_key, "name", "set operation"))
-        return _empty()
+            for name, plan in plans.items():
+                if _unresolved(plan):
+                    _raise(name, plan, node, getattr(node.operation_key, "name", "set operation"))
+        return _union_inputs(node, child_maps)
     raise AssertionError(f"unhandled transport policy {policy.name}")
 
 

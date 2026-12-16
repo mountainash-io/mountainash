@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from .....core.expression_system.function_keys.enums import FKEY_SUBSTRAIT_SCALAR_BOOLEAN, FKEY_MOUNTAINASH_SCALAR_TERNARY
 from .....core.expression_nodes import ScalarFunctionNode, ExpressionNode
@@ -90,6 +90,7 @@ class SubstraitScalarBooleanAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalar
     # Logical Operators
     # ========================================
 
+    @refuse_bare_str("others")
     def and_(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -123,6 +124,7 @@ class SubstraitScalarBooleanAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalar
             )
         return self._build(result)
 
+    @refuse_bare_str("others")
     def or_(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -153,6 +155,7 @@ class SubstraitScalarBooleanAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalar
             )
         return self._build(result)
 
+    @refuse_bare_str("other")
     def and_not(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -181,6 +184,7 @@ class SubstraitScalarBooleanAPIBuilder(BaseExpressionAPIBuilder, SubstraitScalar
         )
         return self._build(node)
 
+    @refuse_bare_str("other")
     def xor(
         self,
         other: Union[BaseExpressionAPI, "ExpressionNode", Any],

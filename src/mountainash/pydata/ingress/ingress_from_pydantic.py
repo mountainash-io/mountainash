@@ -4,10 +4,11 @@ from typing import TYPE_CHECKING, Any, Optional
 import logging
 
 # Runtime imports for actual functionality
-from mountainash.core.lazy_imports import import_polars, import_pydantic
+from mountainash.core.lazy_imports import import_pydantic
 
 if TYPE_CHECKING:
     from mountainash.typespec.spec import TableSchema
+    import pyarrow as pa
     from mountainash.core.types import PolarsFrame
 
 from .base_pydata_ingress_handler import BasePydataIngressHandler
@@ -42,15 +43,12 @@ class DataframeFromPydantic(BasePydataIngressHandler):
                 *,
                 source_table_schema: Optional['TableSchema'] = None,
                 inline_conform: bool = True,
-    ) -> PolarsFrame:
+    ) -> "pa.Table | PolarsFrame":
         """
-        Convert Pydantic model(s) to Polars DataFrame.
+        Convert Pydantic model(s) to an Arrow table.
 
-        Uses HYBRID STRATEGY for optimal performance:
-        - Custom converters: Apply at EDGES (Python layer, before DataFrame)
-        - Native conversions: Apply in CENTER (DataFrame layer, vectorized)
-
-        This is ~10x faster than applying custom conversions in DataFrame!
+        Python-only custom converters run on the raw values; everything else is the
+        shared ``Relation.conform``.
 
         Args:
             data: Single Pydantic model or list of Pydantic models
@@ -59,15 +57,11 @@ class DataframeFromPydantic(BasePydataIngressHandler):
             inline_conform: Apply table_schema conversions after source extraction.
 
         Returns:
-            Polars DataFrame with hybrid conversions applied
+            Arrow table; a Polars frame only when a column holds Arrow-unrepresentable objects
         """
         pydantic = import_pydantic()
         if pydantic is None:
             raise ImportError("pydantic is required for this operation")
-
-        pl = import_polars()
-        if pl is None:
-            raise ImportError("polars is required for this operation")
 
         # Convert to list of dicts
         if isinstance(data, list):
@@ -90,15 +84,14 @@ class DataframeFromPydantic(BasePydataIngressHandler):
                 raise ValueError(f"Unknown Pydantic model type: {type(data)}")
 
         from mountainash.typespec.extraction import extract_from_pydantic
-        from .custom_type_helpers import _source_schema_overrides, apply_hybrid_conversion
+        from .arrow_construction import rows_to_columns
+        from .custom_type_helpers import _declared_arrow_types, ingest_columns
 
         model_type = type(data[0]) if isinstance(data, list) and data else type(data)
         model_schema = extract_from_pydantic(model_type) if data_dicts else None
-        overrides = _source_schema_overrides(source_table_schema, model_table_schema=model_schema)
-        df = apply_hybrid_conversion(
-            data_dicts, table_schema, schema_overrides=overrides,
-            inline_conform=inline_conform,
+        declared, fallback = _declared_arrow_types(source_table_schema, model_table_schema=model_schema)
+        columns, count = rows_to_columns(data_dicts)
+        return ingest_columns(
+            columns, count, table_schema, declared=declared, fallback=fallback, inline_conform=inline_conform,
         )
-
-        return df
 declare_lowering(DataframeFromPydantic.convert.__func__, OCCURRENCE)

@@ -433,7 +433,7 @@ def test_complete_metadata_gate_distinguishes_operand_type_and_option(isolated):
         ("__operand_types__.x.native_dtype", "float"),
         ("__operand_types__.overflow.logical_kind", "float"),
         ("__operand_types__.missing.logical_kind", "float"),
-        ("__operand_types__.x.logical_kind", "decimal"),
+        ("__operand_types__.x.logical_kind", "binary"),
         ("__operand_types__.x.storage_kind", "arbitrary"),
         ("__operand_types__.x.nullable", 1),
     ],
@@ -628,6 +628,21 @@ def test_shared_window_success_does_not_bypass_later_refusal(isolated):
 def test_window_shape_policy_rejected_on_non_window_operation(isolated):
     with pytest.raises(ValueError):
         CapabilityRegistry.register_segment(_window_segment(_window_shape_policy(_OP, "multi_key")))
+
+
+def test_window_shape_policy_accepted_on_aggregate_operation(isolated):
+    """Window-shape facts are bound for window functions and aggregates (framed aggregates)."""
+    from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_SUBSTRAIT_SCALAR_AGGREGATE
+
+    segment = BoundSegment(
+        "mountainash.expressions.backends.capabilities.polars.dialects.polars.substrait.aggregate.shape",
+        _SCOPE,
+        CapabilitySegment(
+            Domain.AGGREGATE,
+            policies=(_window_shape_policy(FKEY_SUBSTRAIT_SCALAR_AGGREGATE.SUM, "framed"),),
+        ),
+    )
+    CapabilityRegistry.register_segment(segment)
 
 
 def test_window_root_is_reserved_as_call_binding():

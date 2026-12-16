@@ -9,11 +9,11 @@ dedicated ``VALIDATION_SOURCE`` purpose instead, which forces an Ibis table
 eager via a single owned copy, held by the caller's
 ``MaterializationScope``.
 
-One shared logical-terminal snapshot (Tasks 3/4) is then resolved once with
-``StructuredActionConsumer.VALIDATION`` -- every value check, the transported
-``required`` interception, identity, and uniqueness read the same decoded
-logical values and share the same row ordinals, instead of each re-decoding
-structured cells independently.
+The shared logical-terminal snapshot (Tasks 3/4) is resolved with
+``StructuredActionConsumer.VALIDATION`` on first demand only (249 F1):
+every value check, the transported ``required`` interception, identity and
+uniqueness read the same decoded logical values and row ordinals, and a run
+with no such consumer never moves the source into Python.
 """
 from __future__ import annotations
 
@@ -46,14 +46,38 @@ __all__ = [
 
 @dataclass(frozen=True)
 class PreparedValidationInput:
-    """One compiled-once, materialized-once validation source (spec section 6)."""
+    """One compiled-once, materialized-once validation source (spec section 6).
+
+    ``snapshot`` and ``logical_snapshot`` are built on first access and
+    memoised, including a failure: one attempt per prepared source. Access
+    them only while the owning scope is open.
+    """
 
     relation: "Relation"
     native: "NativeExecutionValue"
     structured_field_plans: "StructuredFieldPlanMap"
-    snapshot: "LogicalTerminalSnapshot"
-    logical_snapshot: "ResolvedLogicalSnapshot"
     execution_context: "_ExecutionContext"
+
+    def _view(self) -> "tuple[LogicalTerminalSnapshot, ResolvedLogicalSnapshot]":
+        outcome = self.__dict__.get("_outcome")
+        if outcome is None:
+            try:
+                outcome = (True, _build_snapshot(self.native, self.structured_field_plans))
+            except Exception as exc:  # noqa: BLE001 — memoised, re-raised to each consumer
+                outcome = (False, exc)
+            object.__setattr__(self, "_outcome", outcome)
+        built, value = outcome
+        if not built:
+            raise value
+        return value
+
+    @property
+    def snapshot(self) -> "LogicalTerminalSnapshot":
+        return self._view()[0]
+
+    @property
+    def logical_snapshot(self) -> "ResolvedLogicalSnapshot":
+        return self._view()[1]
 
 
 def assert_prepared_identity(native: "NativeExecutionValue", value: Any) -> None:
@@ -114,23 +138,27 @@ def _normalize_invalid_structured_values(
     return dataclasses.replace(logical_snapshot, logical_columns=MappingProxyType(normalized))
 
 
-def _resolve_prepared_snapshot(
+def _build_snapshot(
     native: "NativeExecutionValue",
     structured_field_plans: "StructuredFieldPlanMap",
 ) -> "tuple[LogicalTerminalSnapshot, ResolvedLogicalSnapshot]":
-    """One physical snapshot, resolved once for validation consumers.
+    """The shared physical snapshot, resolved for validation consumers.
 
-    Shared by both producer functions below so a caller never re-derives
-    the diagnostic frame via ``diagnostic_polars_view()`` after the
-    snapshot exists (spec Task 6 step 4) -- the snapshot IS the one eager
-    read; every downstream consumer reads through it.
+    Built by the first consumer that needs local values; every later
+    consumer reads through it. The read is recorded as a ``result_fetch``
+    when it executes (an Ibis or lazy value), not when it reads an
+    already-eager frame.
     """
     from mountainash.conform.structured_transport import StructuredActionConsumer
+    from mountainash.relations.core.execution.observation import is_unexecuted, record
     from mountainash.relations.core.logical_snapshot import (
         logical_terminal_snapshot,
         resolve_logical_snapshot,
     )
 
+    if is_unexecuted(native.value):
+        identity = native.value_identity
+        record("result_fetch", identity.family, identity.dialect)
     snapshot = logical_terminal_snapshot(native)
     logical_snapshot = resolve_logical_snapshot(
         snapshot, structured_field_plans, consumer=StructuredActionConsumer.VALIDATION
@@ -154,21 +182,24 @@ def prepare_validation_input(
     An Ibis source is forced eager via exactly one owned copy, held
     by *scope*, so every downstream check executor reuses the same
     materialized result instead of re-executing the whole query plan once
-    per check. The resulting logical-terminal snapshot adds exactly one
-    ``.to_pyarrow()``/``.to_arrow()`` extraction on top of that same cache
-    (Task 6 step 1) -- never a second native execution.
+    per check. Local values (the logical-terminal snapshot) are read only
+    when a consumer asks for them.
     """
     from mountainash.core.capabilities.identity import BackendIdentity
     from mountainash.relations import Relation
     from mountainash.relations import relation as as_relation
+    from mountainash.core.backend_detection import native_identity
+    from mountainash.core.types import is_ibis_table
     from mountainash.relations.core.materialization import (
+        ExecutionForm,
         MaterializationPurpose,
+        NativeExecutionValue,
         materialize_native,
     )
 
     rel = relation if isinstance(relation, Relation) else as_relation(relation)
     from mountainash.relations.core.execution.preparation import ExecutionPhase, prepare_execution
-    from mountainash.relations.core.owned_copy import require_copy_idle
+    from mountainash.relations.core.owned_copy import require_copy_idle, reusable_snapshot_leaf
 
     dag = getattr(rel, "_dag", None)
     prepared = prepare_execution(
@@ -181,18 +212,50 @@ def prepare_validation_input(
         target=backend, execution_context=execution_context,
     )
     compiler_identity = BackendIdentity(visitor.backend.backend_type, visitor.backend.dialect)
-    native = materialize_native(
-        result, compiler_identity, MaterializationPurpose.VALIDATION_SOURCE,
-        execution_context=visitor.execution_context, scope=scope,
-    )
+    leaf = None if prepared.root_key in prepared.transfers else reusable_snapshot_leaf(rel._node)
+    if leaf is not None:
+        # An untouched snapshot at its own location is already prepared.
+        native = NativeExecutionValue(
+            leaf, compiler_identity, native_identity(leaf),
+            ExecutionForm.DEFERRED if is_ibis_table(leaf) else ExecutionForm.EAGER,
+            target=visitor.execution_context.target,
+        )
+    else:
+        residue_checks = visitor.terminal_residue_checks()
+        if residue_checks:
+            # A conform's typed value checks (text, float and integer range) are markers on the result: discharge them
+            # while the source is prepared, so a failing value is never validated as its in-range stand-in.
+            from dataclasses import replace
+
+            from mountainash.core.limitations import enrich_materialization
+
+            materialized: list[Any] = []
+
+            def _materialize() -> Any:
+                native_value = materialize_native(
+                    result, compiler_identity, MaterializationPurpose.VALIDATION_SOURCE,
+                    execution_context=visitor.execution_context, scope=scope,
+                )
+                materialized.append(native_value)
+                return native_value.value
+
+            frame = enrich_materialization(
+                visitor.backend, _materialize,
+                diagnostic_trace=visitor._active_diagnostic_trace(),
+                residue_checks=residue_checks,
+                execution_context=visitor.execution_context,
+            )
+            native = replace(materialized[0], value=frame)
+        else:
+            native = materialize_native(
+                result, compiler_identity, MaterializationPurpose.VALIDATION_SOURCE,
+                execution_context=visitor.execution_context, scope=scope,
+            )
     assert_prepared_identity(native, native.value)
-    snapshot, logical_snapshot = _resolve_prepared_snapshot(native, visitor.structured_field_plans)
     return PreparedValidationInput(
         relation=as_relation(native.value),
         native=native,
         structured_field_plans=visitor.structured_field_plans,
-        snapshot=snapshot,
-        logical_snapshot=logical_snapshot,
         execution_context=visitor.execution_context,
     )
 
@@ -227,12 +290,9 @@ def prepare_validation_input_from_session(
 
     native, visitor = session.validation_native(name)
     assert_prepared_identity(native, native.value)
-    snapshot, logical_snapshot = _resolve_prepared_snapshot(native, visitor.structured_field_plans)
     return PreparedValidationInput(
         relation=as_relation(native.value),
         native=native,
         structured_field_plans=visitor.structured_field_plans,
-        snapshot=snapshot,
-        logical_snapshot=logical_snapshot,
         execution_context=visitor.execution_context,
     )

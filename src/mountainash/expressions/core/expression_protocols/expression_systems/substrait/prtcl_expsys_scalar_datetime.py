@@ -193,6 +193,7 @@ Timezone strings must be as defined by IANA timezone database (https://www.iana.
         x: ExpressionT,
         /,
         failure_behavior: str = "throw",
+        time_unit: str = "us",
     ) -> ExpressionT:
         """Parse a Frictionless default datetime value."""
         ...
@@ -201,6 +202,7 @@ Timezone strings must be as defined by IANA timezone database (https://www.iana.
         x: ExpressionT,
         /,
         failure_behavior: str = "throw",
+        time_unit: str = "us",
     ) -> ExpressionT:
         """Parse a Frictionless default datetime value."""
         ...

@@ -119,3 +119,54 @@ def test_topojson_rejects_out_of_range_object_arc_reference() -> None:
     assert [(item.instance_path, item.validator) for item in diagnostics] == [
         ("/objects/bad/arcs/0", "topojson.arc_index")
     ]
+
+
+def test_geojson_non_finite_property_is_invalid() -> None:
+    """GeoJSON is JSON, which has no NaN or infinity, anywhere in the value."""
+    diagnostics = validate_geojson(
+        {
+            "type": "Feature",
+            "geometry": None,
+            "properties": {"height": float("inf"), "tags": [1.0, float("nan")], "ok": 2.5},
+        }
+    )
+
+    assert [(item.instance_path, item.validator, item.message) for item in diagnostics] == [
+        ("/properties/height", "geojson.number", "GeoJSON numbers must be finite"),
+        ("/properties/tags/1", "geojson.number", "GeoJSON numbers must be finite"),
+    ]
+
+
+def test_geojson_non_finite_coordinate_is_reported_once() -> None:
+    """A position already has its own finite-number diagnostic."""
+    diagnostics = validate_geojson({"type": "Point", "coordinates": [float("inf"), 2.0]})
+
+    assert [(item.instance_path, item.validator) for item in diagnostics] == [
+        ("/coordinates", "geojson.position")
+    ]
+
+
+def test_geojson_finite_properties_stay_valid() -> None:
+    assert validate_geojson(
+        {"type": "Feature", "geometry": None, "properties": {"height": 2.5, "n": 1}}
+    ) == ()
+
+
+def test_geojson_value_rule_fails_a_non_finite_property() -> None:
+    """Polars only: a native struct is the one source where a GeoJSON value
+    reaches the rule without passing through JSON text, which cannot hold infinity."""
+    import polars as pl
+
+    import mountainash as ma
+    from mountainash.validation import ValidationRunner, ValueRule, ValueValidatorKey
+
+    frame = pl.DataFrame({
+        "area": [
+            {"type": "Feature", "geometry": None, "properties": {"height": float("inf")}},
+            {"type": "Feature", "geometry": None, "properties": {"height": 1.0}},
+        ]
+    })
+    rule = ValueRule(id="geo", fields=["area"], validator=ValueValidatorKey.GEOJSON, options={})
+    summary = ValidationRunner().validate_relation(ma.relation(frame), [rule]).check_summaries.to_dicts()[0]
+
+    assert (summary["status"], summary["pass_count"], summary["fail_count"]) == ("failed", 1, 1)

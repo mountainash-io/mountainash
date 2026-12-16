@@ -411,6 +411,7 @@ class SubstraitPolarsScalarDatetimeExpressionSystem(PolarsBaseExpressionSystem, 
         x: PolarsExpr,
         /,
         failure_behavior: str = "throw",
+        time_unit: str = "us",
     ) -> PolarsExpr:
         strict = failure_behavior != "null"
         has_timezone = x.str.contains(r"(?:Z|[+-](?:0[0-9]|1[0-4]):[0-5][0-9])$")
@@ -418,12 +419,14 @@ class SubstraitPolarsScalarDatetimeExpressionSystem(PolarsBaseExpressionSystem, 
         timezone_input = pl.when(has_timezone).then(normalized).otherwise(None)
         with_timezone = timezone_input.str.to_datetime(
             "%Y-%m-%dT%H:%M:%S%.f%z",
+            time_unit=time_unit,
             strict=strict,
         )
         with_timezone = with_timezone.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
         naive_input = pl.when(has_timezone).then(None).otherwise(x)
         without_timezone = naive_input.str.to_datetime(
             "%Y-%m-%dT%H:%M:%S%.f",
+            time_unit=time_unit,
             strict=strict,
         )
         return pl.when(has_timezone).then(with_timezone).otherwise(without_timezone)
@@ -433,8 +436,9 @@ class SubstraitPolarsScalarDatetimeExpressionSystem(PolarsBaseExpressionSystem, 
         x: PolarsExpr,
         /,
         failure_behavior: str = "throw",
+        time_unit: str = "us",
     ) -> PolarsExpr:
-        return self.parse_default(x, failure_behavior=failure_behavior)
+        return self.parse_default(x, failure_behavior=failure_behavior, time_unit=time_unit)
 
     def parse_xsd_duration(
         self,

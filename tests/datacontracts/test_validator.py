@@ -95,9 +95,14 @@ def test_validator_conforms_all_fields_match_modes(fields_match, coerce):
     )
 
     assert result.passes is coerce
-    assert result._materialized_source["value"].to_list() == (
-        [1] if coerce else ["1"]
-    )
+    if coerce:
+        # Only a coerced integer column passes the plan's integer type-format check.
+        assert result.check_summaries.filter(
+            pl.col("check_id") == "value_type_format"
+        )["status"].item() == "passed"
+    else:
+        # A failed run keeps its source for the processor.
+        assert result._materialized_source["value"].to_list() == ["1"]
 
 
 
@@ -514,3 +519,25 @@ def test_duplicate_check_id_surfaces_before_prepare_runs():
     with pytest.raises(CheckDeclarationError):
         validator.validate(pl.DataFrame({"value": [1]}))
     assert calls == []
+
+
+@pytest.mark.parametrize("method", ["validate", "validate_quick"])
+def test_shared_conform_failure_returns_error_summaries(
+    method, backend_name, backend_factory, person_contract,
+):
+    """An undeclared column under exact field matching fails the shared
+    conform. The validator reports it as per-check error summaries instead
+    of raising while building the diagnostic processor (backlog 249)."""
+    data = backend_factory.create(
+        {"name": ["alice"], "age": [30], "email": ["a@b.com"], "undeclared": [1]},
+        backend_name,
+    )
+    result = getattr(Validator(name="person", contract=person_contract), method)(data)
+
+    assert result.passes is False
+    summaries = result.check_summaries.to_dicts()
+    assert summaries
+    assert {summary["status"] for summary in summaries} == {"error"}
+    assert all("ExactFieldsMismatchError" in summary["error"] for summary in summaries)
+    assert result.processor is not None
+    assert result.processor.failure_count() == 0

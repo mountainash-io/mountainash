@@ -110,6 +110,7 @@ shape: (3, 2)
     - Every Ibis dialect refuses `str.title()`, `str.initcap()` and `str.swapcase()`; every Narwhals backend refuses `str.capitalize()` and `str.swapcase()`.
     - `str.to_time()`, `dt.parse_default()` and `dt.parse_temporal_any()` run on Polars only.
     - mountainash refuses case-insensitive and flag-bearing regex options, and some `dt.truncate`/`dt.round` units (sub-day units on SQLite, week units through Narwhals), on engines that cannot honour them.
+    - `dt.parse_xsd_duration()` and `dt.parse_xsd_partial_date()` in throw mode raise on invalid lexicals in `conform`, `select` and `with_columns`: a typed `BackendCapabilityError` on the lenient backends, the engine's own error on Polars. `failure_behavior=NULL` returns NULL.
 
     The capability declarations under `src/mountainash/expressions/backends/capabilities/` (for example `ibis/family/substrait/string.py`, `narwhals/family/substrait/string.py` and the `extensions_mountainash/datetime.py` files) define these limits. See [Backend support and known limits](../16-backend-support-and-limits/index.md).
 
@@ -281,7 +282,7 @@ Horizontal functions combine several expressions within each row. They are free 
 | `ma.min_horizontal(...)` | Smallest value; alias of `ma.least` | Ignored |
 | `ma.all_horizontal(...)` | Boolean AND of all inputs | Kleene logic: `true` and null is null |
 | `ma.any_horizontal(...)` | Boolean OR of all inputs | Kleene logic: `true` or null is `true` |
-| `ma.sum_horizontal(...)` | Sum of the inputs | A null input gives null |
+| `ma.sum_horizontal(...)` | Sum of the inputs | Skipped by default (`ignore_nulls=True`); a row of only nulls sums to `0`; `ignore_nulls=False` makes any null input give null |
 
 `greatest`, `least` and `coalesce` are described in [Combining columns](../04-building-expressions/index.md#combining-columns).
 
@@ -309,7 +310,27 @@ shape: (3, 4)
 └─────┴─────┴──────────────┴──────────┘
 ```
 
-`ma.sum_horizontal(a, b, c)` builds the same expression as `a + b + c`, so a null input makes that row's sum null, where Polars' own `sum_horizontal` skips nulls. Its result keeps the first input's column name. In this release it has no `.alias()`; write `(ma.col("a") + ma.col("b") + ma.col("c")).alias("total")` when the sum needs a new name.
+```python
+print(ma.relation(readings).select(
+    ma.sum_horizontal(ma.col("a"), ma.col("b"), ma.col("c")).alias("total"),
+    ma.sum_horizontal(ma.col("a"), ma.col("b"), ignore_nulls=False).alias("strict_total"),
+).to_polars())
+```
+
+```text
+shape: (3, 2)
+┌───────┬──────────────┐
+│ total ┆ strict_total │
+│ ---   ┆ ---          │
+│ i64   ┆ i64          │
+╞═══════╪══════════════╡
+│ 16    ┆ 11           │
+│ 25    ┆ null         │
+│ 8     ┆ null         │
+└───────┴──────────────┘
+```
+
+`ma.sum_horizontal` matches `pl.sum_horizontal`: it returns the same builder as the other horizontal functions (so it takes `.alias()`), keeps the first input's name by default, and sums Booleans as integers. On Ibis, operand dtypes (including the all-null `0`) come from the input table's schema in both modes, so the expression must be compiled against its table (`ma.relation(...)` does this); text operands are refused.
 
 ## Aggregates
 
@@ -434,3 +455,46 @@ except ma.MountainashError as exc:
 ```text
 BackendCapabilityError [narwhals] Narwhals .over(order_by=...) has no sort direction; descending window order is unsupported.
 ```
+
+### Null keys rank as null
+
+Every ranking function (`row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist`, `ntile`) follows one rule on every backend: with one sort key a null key gives a null rank; with several sort keys a row gets a null rank only when all its sort keys are null. A row with some null keys is ranked and its null keys sort first. Ranks, ties, the row count `N` and the `ntile` buckets are computed over the ranked rows only, so nulls leave no gaps. For `v = [5, null, 7, 3, null]` in one partition:
+
+| call | result |
+|---|---|
+| `col("v").dense_rank().over(order_by="v")` | `[2, null, 3, 1, null]` |
+| `col("v").dense_rank(descending=True).over(order_by="-v")` | `[2, null, 1, 3, null]` |
+| `col("v").row_number().over(order_by="v")` | `[2, null, 3, 1, null]` |
+| `col("v").percent_rank().over(order_by="v")` | `[0.5, null, 1.0, 0.0, null]` |
+| `col("v").ntile(2).over(order_by="v")` | `[1, null, 2, 1, null]` |
+
+`percent_rank` is `0.0` when only one row is ranked. `ntile` follows SQL: the first `N mod n` buckets get one extra row. With no sort key, `percent_rank`, `cume_dist` and `ntile` stay positional on Polars, and keyless `ntile` is unsupported on Ibis. Narwhals has no `percent_rank`, `cume_dist` or `ntile`: they raise `BackendCapabilityError`.
+
+### Row frames
+
+`.over(..., order_by=..., rows_between=(lower, upper))` restricts an aggregate, `first_value`, `last_value` or `nth_value` to a frame of rows around the current row. Bounds are signed offsets: `None` is unbounded, `0` is the current row, a negative number counts rows preceding and a positive number counts rows following, so `(-1, 0)` is the previous and the current row. A frame that is empty for a row gives null (`count`, `len` and `n_unique` give 0), and a lower bound above the upper bound raises `ValueError`. Every aggregate in the expression is framed separately, so `col("units") - col("units").mean()` is the deviation from the frame's mean. Rows are ordered by `order_by` with null keys **last**, in both directions, on Polars and Ibis (the window sort field's default); Narwhals windows have no null placement and sort nulls where their engine does.
+
+```python
+framed = ma.relation(monthly).with_columns(
+    ma.col("units").sum().over("region", order_by="month", rows_between=(-1, 0)).alias("last_two"),
+    ma.col("units").sum().over("region", order_by="month", rows_between=(1, 2)).alias("next_two"),
+).sort("region", "month")
+print(framed.to_polars())
+```
+
+```text
+shape: (5, 5)
+┌────────┬───────┬───────┬──────────┬──────────┐
+│ region ┆ month ┆ units ┆ last_two ┆ next_two │
+│ ---    ┆ ---   ┆ ---   ┆ ---      ┆ ---      │
+│ str    ┆ i64   ┆ i64   ┆ i64      ┆ i64      │
+╞════════╪═══════╪═══════╪══════════╪══════════╡
+│ north  ┆ 1     ┆ 10    ┆ 10       ┆ 4        │
+│ north  ┆ 2     ┆ 4     ┆ 14       ┆ null     │
+│ south  ┆ 1     ┆ 7     ┆ 7        ┆ 15       │
+│ south  ┆ 2     ┆ 3     ┆ 10       ┆ 12       │
+│ south  ┆ 3     ┆ 12    ┆ 15       ┆ null     │
+└────────┴───────┴───────┴──────────┴──────────┘
+```
+
+Polars and Ibis (DuckDB, SQLite) apply the frame and give the same values. Polars evaluates it with a native rolling window over each partition's row positions, so the cost grows with the frame's length: a frame with an unbounded side on a very large partition is slow, and `cum_sum`, `cum_max` and the other cumulative functions are the better tool for running totals. Every Narwhals dialect refuses a frame with `BackendCapabilityError` naming `rows_between`, because Narwhals has no row-frame window. Polars refuses a frame on a correlation, median or quantile, and an aggregate or window function (`lag`, `lead`, a rank, `cum_sum`, `first_value`, ...) inside the arguments of a frame-sensitive call (`(col("v") - col("v").mean()).sum().over(..., rows_between=...)`, `col("v").lag(1).sum().over(..., rows_between=...)`), which SQL rejects as a nested window call; compute the inner call in its own expression. A window function beside a framed aggregate (`lag(v) + sum(v)`) is fine. On Polars an aggregate over a frame whose rows are all null follows Polars' own rule, as it does without a frame (`sum` is `0`, `all` is true, `n_unique` counts the null). A frame on a ranking function is ignored on every backend, as SQL does, and the cumulative functions (`cum_sum`, `cum_max` and others) keep their own frame. Ibis refuses one `.over(rows_between=...)` expression that mixes a ranking function with an aggregate, because its ranking function would drop the aggregate's frame; Polars applies both, and on Ibis you compute them in two expressions.

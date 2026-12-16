@@ -55,6 +55,7 @@ TESTED_PARAMS: list[tuple] = [
     (FK_TERN.T_XOR_PARITY, "left"),
     (FK_TERN.T_XOR_PARITY, "right"),
     (FK_TERN.TO_TERNARY, "operand"),
+    (FK_TERN.TERNARY_OPERAND, "x"),
     (FK_BOOL.XOR, "a"),
     (FK_BOOL.XOR, "b"),
     (FK_MA_BOOL.XOR_PARITY, "a"),

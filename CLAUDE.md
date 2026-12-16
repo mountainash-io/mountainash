@@ -76,9 +76,9 @@ Each category has `core/` (cross-cutting) and module-specific subdirectories. Se
 | expression-type-generics.md | expressions | ENFORCED | Protocols are generic over ExpressionT; backends bind concrete types |
 | node-type-design.md | expressions | ADOPTED | Pydantic-based nodes carry metadata but no logic beyond accept() |
 | three-valued-semantics.md | expressions | ENFORCED | TRUE=1, UNKNOWN=0, FALSE=-1; sentinel integer values, not NULL propagation |
-| booleanization.md | expressions | ENFORCED | Ternary expressions auto-booleanize at compile time; six built-in booleanizers |
-| sentinel-values.md | expressions | ADOPTED | t_col(name, unknown={...}) treats custom values as UNKNOWN |
-| bidirectional-coercion.md | expressions | ADOPTED | Boolean↔ternary coercion happens automatically at the API builder level |
+| booleanization.md | expressions | ENFORCED | Ternary expressions auto-booleanize at compile time and at relation `filter`/`remove` predicates; six built-in booleanizers; projections keep raw -1/0/1 |
+| sentinel-values.md | expressions | ADOPTED | `t_col(name, unknown={...})` adds values that are UNKNOWN; null is always UNKNOWN |
+| bidirectional-coercion.md | expressions | ADOPTED | Boolean↔ternary coercion is automatic: builder-level for results and literals, compile-time metadata-resolved for bare columns |
 | typespec-metadata-standard.md | typespec | ADOPTED | TypeSpec is the serializable Frictionless-aligned type specification |
 | lossless-frictionless-storage.md | typespec | ADOPTED | `DataResource.table_schema` stores raw Frictionless schema dicts; conversion to TypeSpec is lazy |
 | frictionless-structural-fidelity.md | typespec | ENFORCED | TypeSpec mirrors Frictionless Table Schema structurally; flat fields, no custom submodels |

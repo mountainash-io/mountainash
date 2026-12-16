@@ -163,7 +163,9 @@ class MountainashIbisExtensionRelationSystem(MountainashExtensionRelationSystemP
     def top_k(
         self, relation: ir.Table, /, *, k: int, by: list[str], descending: bool = True
     ) -> ir.Table:
-        order_keys = [ibis.desc(col) if descending else col for col in by]
+        # Null placement is nulls-last by contract; it must not follow sort's nulls-first default.
+        order = ibis.desc if descending else ibis.asc
+        order_keys = [order(col, nulls_first=False) for col in by]
         return relation.order_by(order_keys).limit(k)
 
     def unnest(
@@ -244,9 +246,8 @@ class MountainashIbisExtensionRelationSystem(MountainashExtensionRelationSystemP
                 MountainashPolarsExtensionRelationSystem,
             )
             reader = MountainashPolarsExtensionRelationSystem()
-            lf = reader._read_inline(resource)
+            arrow = reader._read_inline_arrow(resource)
             self._resource_lowering = reader._resource_lowering
-            arrow = lf.collect().to_arrow()
             if location is None:
                 ensure_sqlite_nat_adapter()
                 return ibis.memtable(arrow)

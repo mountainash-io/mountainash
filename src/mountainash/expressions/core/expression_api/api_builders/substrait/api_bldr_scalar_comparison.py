@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Union
 
-from ..api_builder_base import BaseExpressionAPIBuilder
+from ..api_builder_base import BaseExpressionAPIBuilder, refuse_bare_str
 
 from mountainash.expressions.core.expression_system.function_keys.enums import FKEY_SUBSTRAIT_SCALAR_COMPARISON
 from mountainash.expressions.core.expression_nodes import ScalarFunctionNode
@@ -181,6 +181,7 @@ class SubstraitScalarComparisonAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("low", "high")
     def between(
         self,
         low: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -190,6 +191,8 @@ class SubstraitScalarComparisonAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
     ) -> BaseExpressionAPI:
         """
         Check if value is between low and high (inclusive).
+
+        A bare string is refused (Polars reads it as a column name); use ma.col("x") or ma.lit("x").
 
         Substrait: between
 
@@ -385,6 +388,7 @@ class SubstraitScalarComparisonAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("others")
     def coalesce(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -411,6 +415,7 @@ class SubstraitScalarComparisonAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
     # Min/Max Operations
     # ========================================
 
+    @refuse_bare_str("others")
     def least(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -433,6 +438,7 @@ class SubstraitScalarComparisonAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("others")
     def least_skip_null(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -457,6 +463,7 @@ class SubstraitScalarComparisonAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("others")
     def greatest(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],
@@ -479,6 +486,7 @@ class SubstraitScalarComparisonAPIBuilder(BaseExpressionAPIBuilder, SubstraitSca
         )
         return self._build(node)
 
+    @refuse_bare_str("others")
     def greatest_skip_null(
         self,
         *others: Union[BaseExpressionAPI, "ExpressionNode", Any],

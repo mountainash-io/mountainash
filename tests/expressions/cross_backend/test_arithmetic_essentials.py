@@ -92,7 +92,7 @@ def test_declared_decimal_unary(
     from decimal import Decimal as D
     import mountainash as ma
     import polars as pl
-    from fixtures.call_expectations import expect_call_failure
+    from fixtures.call_expectations import ARROW_GATE_ACTIVE, expect_call_failure
     from mountainash.core.types import BackendCapabilityError
 
     if backend_name == "ibis-sqlite":
@@ -107,6 +107,11 @@ def test_declared_decimal_unary(
     )
     expression = ma.col("a").round(2) if operation == "round" else getattr(ma.col("a"), operation)()
     query = ma.relation(frame).select(expression.alias("r"))
+    if ARROW_GATE_ACTIVE and operation == "round" and backend_name in {"pandas", "narwhals-pandas", "narwhals-pyarrow"}:
+        # Decimal round is refused on the Arrow routes (item 441); the Narwhals-PyArrow tie below is retired.
+        with pytest.raises(BackendCapabilityError, match="441"):
+            query.to_polars()
+        return
     out = query.to_polars()
     dtype = out.schema["r"]
     if backend_name in {"pandas", "narwhals-pandas", "narwhals-polars", "narwhals-lazy", "narwhals-pyarrow"} and operation == "sign":
@@ -116,11 +121,8 @@ def test_declared_decimal_unary(
         assert dtype.scale == (2 if backend_name.startswith("ibis") and operation == "round" else 3)
         assert dtype.precision is None or dtype.precision >= dtype.scale + 1
     with expect_call_failure(
-        when=(backend_name == "ibis-duckdb" and operation == "round")
-        or (backend_name == "narwhals-pyarrow" and operation == "round"),
-        reason="244: DuckDB native round uses half-away-from-zero rather than half-even"
-        if backend_name == "ibis-duckdb"
-        else "NW-MATH-11: Narwhals-on-PyArrow Decimal round rounds half away from zero (no rounding mode)",
+        when=backend_name == "narwhals-pyarrow" and operation == "round",
+        reason="NW-MATH-11: Narwhals-on-PyArrow Decimal round rounds half away from zero (no rounding mode)",
         errors=(AssertionError,),
     ):
         assert out["r"].to_list() == [D(x) if x is not None else None for x in expected]
@@ -131,7 +133,7 @@ def test_declared_decimal_unary(
 def test_decimal_rounding_integer_capacity_boundary(backend_name, declared_decimal_frame, backend_factory):
     """Native rounding retains the signed carry or reports fixed-width overflow."""
     from decimal import Decimal as D
-    from fixtures.call_expectations import expect_call_failure
+    from fixtures.call_expectations import ARROW_GATE_ACTIVE, expect_call_failure
     import mountainash as ma
     from mountainash.core.types import BackendCapabilityError
     from pyarrow import ArrowInvalid
@@ -150,6 +152,11 @@ def test_decimal_rounding_integer_capacity_boundary(backend_name, declared_decim
     )
     query = ma.relation(frame).select(ma.col("a").round(2).alias("r"))
     if backend_name in {"pandas", "narwhals-pandas", "narwhals-pyarrow"}:
+        if ARROW_GATE_ACTIVE:
+            # Refused before the kernel runs (item 441).
+            with pytest.raises(BackendCapabilityError, match="441"):
+                query.to_polars()
+            return
         # Arrow preserves the input Decimal(4, 3), so the carry cannot fit.
         with pytest.raises(ArrowInvalid):
             query.to_polars()
