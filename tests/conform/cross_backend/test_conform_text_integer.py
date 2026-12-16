@@ -60,6 +60,17 @@ def test_out_of_range_text_raises_overflow(backend_name, bad):
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_leading_zeros_do_not_count_toward_the_range(backend_name):
+    long = ["0" * 20 + "9", "-" + "0" * 30 + "9223372036854775808", "+" + "0" * 40 + "12", None]
+    assert conformed(backend_name, long, INTEGER, typed=pa.string()) == [9, -(2**63), 12, None]
+    over = ["0" * 30 + "9223372036854775808", "1" + "0" * 20, "9" * 30, "0 " + "0" * 19 + "9", "0" * 101 + "9", "7"]
+    assert conformed(backend_name, over, INTEGER, contract=DISCARD_VALUE, typed=pa.string()) == [None] * 5 + [7]
+    with pytest.raises(IntegerOverflowConversionError):
+        conformed(backend_name, ["1" + "0" * 20], INTEGER, typed=pa.string())
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 def test_declared_widths(backend_name):
     i8, i16, u8 = _integer(MountainashDtype.I8), _integer(MountainashDtype.I16), _integer(MountainashDtype.U8)
     assert conformed(backend_name, ["127", "-128"], i8, typed=pa.string()) == [127, -128]
