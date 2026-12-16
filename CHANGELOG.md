@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — 2026-12-14 (Decimal round refusal, backlog 441)
+
+### Breaking
+- `round` of a DIRECT Decimal operand on `pandas`, `narwhals-pandas` and `narwhals-pyarrow` with `pyarrow>=26.0.0` now raises `BackendCapabilityError` at compile time, naming Polars and Ibis as the alternatives. A direct operand is a column (also through `.alias`), a typed Decimal literal or an explicit cast to Decimal. Arrow's decimal round kernel loses the overflow status, so `Decimal(2,1)` `[9.5, 1.0].round(0)` silently returned `[0.0, 1.0]`. A valid Decimal round is refused too, since the check is by type, not by value.
+- Migration: round a Decimal on a Polars or Ibis route, or `cast("fp64")` then `round`. `CapabilityPolicy.trusted()` switches the gate off (the native kernel then runs and can return the wrong value).
+
+### Known limits recorded
+- **Computed Decimal expressions are not refused** (owner decision): `(a + b).round(0)`, `abs(d).round(0)` and the like are never inferred, so a computed Decimal that keeps the column's precision can still hit the Arrow carry bug on the three routes. Float and integer `round`, direct or computed, are unchanged.
+
 ## Unreleased — 2026-12-12 (bare strings in column positions, backlog 402)
 
 ### Breaking

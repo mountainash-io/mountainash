@@ -397,6 +397,16 @@ class MountainAshNarwhalsScalarValueExpressionSystem(
         null_text = nw.lit(None, dtype=nw.String)
         return nw.when(x.is_null()).then(null_text).otherwise(null_text)
 
+    def decimal_rescale_round(
+        self,
+        x: nw.Expr,
+        /,
+        s: int = 0,
+        rounding: Any = None,
+    ) -> nw.Expr:
+        """Round a Decimal to ``s`` places through the dialect's native ``round`` (no Decimal-kind gate)."""
+        return self.round(x, s, rounding)
+
     def decimal_cast(
         self,
         x: nw.Expr,

@@ -581,6 +581,7 @@ class UnifiedExpressionVisitor:
     ) -> dict[str, Any]:
         """Resolve function-declared and capability metadata operands."""
         required = func_def.type_arguments
+        direct_only: frozenset = frozenset()
         if gate_enabled:
             from mountainash.core.capabilities import CapabilityRegistry
 
@@ -591,20 +592,28 @@ class UnifiedExpressionVisitor:
                 execution_context=self.execution_context,
             )
             if capability_names:
+                # A capability predicate reads only a DIRECT operand (a column, a typed literal or a cast);
+                # a computed operand is never inferred for it (item 441: computed expressions are not gated).
+                direct_only = capability_names.difference(func_def.type_arguments)
                 required = capability_names if not required else capability_names.union(required)
         if not required:
             return {}
+
+        def resolve(name: str, argument: ExpressionNode) -> Any:
+            if name in direct_only:
+                return self._direct_operand_type(argument)
+            return self.type_context.resolve(argument)
 
         resolved: dict[str, Any] = {}
         for index, argument in enumerate(arguments):
             name = _param_name_for(_protocol_sig_params(protocol_method), index)
             if name is not None and name in required and isinstance(argument, ExpressionNode):
-                resolved[name] = self.type_context.resolve(argument)
+                resolved[name] = resolve(name, argument)
         if options:
             for name in required:
                 argument = options.get(name)
                 if name not in resolved and isinstance(argument, ExpressionNode):
-                    resolved[name] = self.type_context.resolve(argument)
+                    resolved[name] = resolve(name, argument)
         missing = set(required).difference(resolved)
         if missing:
             raise self.type_context._unresolved(
@@ -612,6 +621,37 @@ class UnifiedExpressionVisitor:
                 f"required operands are not bound: {', '.join(sorted(missing))}",
             )
         return resolved
+
+    def _direct_operand_type(self, argument: ExpressionNode) -> Any:
+        """Declared metadata of a direct operand; a computed or unresolvable operand is a neutral ``other``.
+
+        Direct: a field reference (through an alias), a literal, or a cast (classified by its declared target). Nothing is inferred for any other
+        node, so a capability predicate on metadata never gates (or refuses) a computed expression.
+        """
+        from mountainash.core.dtypes.metadata import OperandType
+        from mountainash.core.types import BackendCapabilityError
+        from ..expression_system.function_keys.enums import FKEY_MOUNTAINASH_NAME
+        from ..expression_nodes import CastNode, FieldReferenceNode, LiteralNode
+
+        node = argument
+        while (
+            isinstance(node, ScalarFunctionNode)
+            and isinstance(node.function_key, FKEY_MOUNTAINASH_NAME)
+            and node.arguments
+        ):
+            node = node.arguments[0]
+        if isinstance(node, CastNode):
+            # Declared target only: the cast's input is never resolved or inferred.
+            from mountainash.core.dtypes import DecimalDtype
+
+            kind = "decimal" if isinstance(node.target_type, DecimalDtype) else "other"
+            return OperandType(kind, "native", None)
+        if isinstance(node, (FieldReferenceNode, LiteralNode)):
+            try:
+                return self.type_context.resolve(node)
+            except BackendCapabilityError:
+                pass
+        return OperandType("other", "native", None)
 
     def visit_scalar_function(self, node: ScalarFunctionNode) -> SupportedExpressions:
         """Compile a scalar function call to backend expression.

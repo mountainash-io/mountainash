@@ -227,6 +227,7 @@ def _init_shared_fkey_builders() -> dict[Enum, Callable[[], Any]]:
     `_smoke_helpers._init_smoke_expr_builders()`. Each consumer merges this
     base with its own argument-construction or composite-call patterns.
     """
+    from mountainash.conform.expressions import _rescale_round
     from mountainash.expressions.core.expression_system.function_keys.enums import (
         FKEY_MOUNTAINASH_SCALAR_TERNARY,
         FKEY_MOUNTAINASH_SCALAR_VALUE,
@@ -246,6 +247,8 @@ def _init_shared_fkey_builders() -> dict[Enum, Callable[[], Any]]:
         FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_CAST: lambda: s.cast(
             ma.DecimalDtype(precision=10, scale=3), rounding="half_to_even"
         ),
+        # Internal conform key (item 441): no public builder, built by conform's _rescale_round.
+        FKEY_MOUNTAINASH_SCALAR_VALUE.DECIMAL_RESCALE_ROUND: lambda: _rescale_round(c, 2, "half_to_even"),
         # Internal marker emitted by every ternary logic operator on a bare column.
         FKEY_MOUNTAINASH_SCALAR_TERNARY.TERNARY_OPERAND: lambda: c.t_and(),
         FKEY_MOUNTAINASH_SCALAR_TERNARY.ALWAYS_TRUE: lambda: ma.always_true(),

@@ -1,7 +1,7 @@
 """SQL-native Ibis lowering for value-domain classification and projection."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import ibis
 
@@ -61,6 +61,16 @@ class MountainAshIbisScalarValueExpressionSystem(
         if logical_kind == "text":
             return ibis.ifelse(x.isnull(), self._null_like(x, "string"), x)
         return self._null_like(x, "string")
+
+    def decimal_rescale_round(
+        self,
+        x: IbisValueExpr,
+        /,
+        s: int = 0,
+        rounding: Any = None,
+    ) -> IbisValueExpr:
+        """Round a Decimal to ``s`` places through the dialect's native ``round`` (no Decimal-kind gate)."""
+        return self.round(x, s, rounding)
 
     def decimal_cast(
         self,

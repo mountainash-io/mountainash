@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+import pyarrow as pa
 import pytest
+from packaging.version import Version
+
+# The environment point the Decimal round refusal (item 441) is applicable at: pyarrow>=26.0.0, open-ended.
+# Below it the gate is not selected and the earlier expectations hold.
+ARROW_GATE_ACTIVE = Version(pa.__version__) >= Version("26.0.0")
 
 
 @contextmanager
