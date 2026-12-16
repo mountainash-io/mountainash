@@ -15,6 +15,8 @@ from mountainash.conform.errors import (
     ExactFieldsMismatchError,
     ExtraFieldsError,
     FractionalIntegerConversionError,
+    IntegerOverflowConversionError,
+    InvalidTextConversionError,
     IncompatibleSourceTypeError,
     MissingFieldsError,
     NoMatchingFieldsError,
@@ -1033,25 +1035,185 @@ def _lower_float_to_integer(
     fractional = None
     if error_policy:
         fractional = ma.when(((expr - expr) == 0) & (expr != expr.round(0))).then(ma.lit(True)).otherwise(ma.lit(False))
+    from mountainash.conform.integer_checks import integer_range_violation
+
+    out_of_range = integer_range_violation(base, integer_type)
     if type_action in {"discard_value", "discard_row"}:
         # Narwhals has no null-on-failure cast: null every failing value first,
         # so the strict cast below cannot fail.
+        # Not ``~out_of_range``: NaN is neither above nor below the bounds, so it must fail ``valid`` here.
         lo, hi = INTEGER_BOUNDS[integer_type]
         valid = base.ge(ma.lit(lo)) & base.lt(ma.lit(hi))
         if fractional is not None:
             valid = valid & ~fractional
         return ma.when(valid).then(base).otherwise(ma.lit(None)).cast(effective_type)
-    if fractional is not None and type_action == "coerce":
-        # The marker reports the fractional value; the nearest whole number as stand-in keeps a strict
-        # engine cast (Arrow-backed pandas raises on truncation) from failing first, and keeps the row
-        # visible to a later filter so the terminal marker still sees it.
-        converted = ma.when(fractional).then(expr.round(0)).otherwise(base).cast(effective_type, failure_behavior=failure)
+    if type_action != "coerce":
+        return base.cast(effective_type, failure_behavior=failure)
+    # The marker reports the failing value; an in-range stand-in keeps a strict engine cast (Arrow-backed pandas
+    # raises on truncation, saturating engines would hide the overflow) from failing first, and keeps the row
+    # visible to a later filter so the terminal marker still sees it.
+    standin = base
+    if fractional is not None:
+        standin = ma.when(fractional).then(expr.round(0)).otherwise(base)
+    converted = ma.when(out_of_range).then(ma.lit(0.0)).otherwise(standin).cast(effective_type, failure_behavior=failure)
+    key = converted.node.function_key
+    if fractional is not None:
         residue.append(MaterializationResidueCheck(
-            converted.node.function_key, output_name, fractional,
+            key, output_name, fractional,
             error=lambda: FractionalIntegerConversionError(output_name, integer_type.value),
         ))
-        return converted
-    return base.cast(effective_type, failure_behavior=failure)
+    residue.append(MaterializationResidueCheck(
+        key, output_name, out_of_range,
+        error=lambda: IntegerOverflowConversionError(output_name, integer_type.value),
+    ))
+    return converted
+
+
+def _lower_integer_to_integer(
+    expr: Any,
+    *,
+    output_name: str,
+    effective_type: Any,
+    integer_type: "MountainashDtype",
+    source_type: "MountainashDtype",
+    type_action: str,
+    failure: Any,
+    residue: list[MaterializationResidueCheck],
+) -> Any:
+    """Integer to a narrower (or sign-changing) integer width: out-of-range values fail typed, never wrap."""
+    import mountainash as ma
+
+    from mountainash.conform.integer_checks import integer_range_violation
+
+    out_of_range = integer_range_violation(expr, integer_type, source_type=source_type)
+    if out_of_range is None:
+        return expr.cast(effective_type, failure_behavior=failure)
+    if type_action in {"discard_value", "discard_row"}:
+        return ma.when(~out_of_range).then(expr).otherwise(ma.lit(None)).cast(effective_type)
+    if type_action != "coerce":
+        return expr.cast(effective_type, failure_behavior=failure)
+    # The stand-in is typed as the source for the same reason as the bounds in ``integer_range_violation``.
+    standin = ma.lit(0).cast(source_type)
+    converted = ma.when(out_of_range).then(standin).otherwise(expr).cast(effective_type, failure_behavior=failure)
+    residue.append(MaterializationResidueCheck(
+        converted.node.function_key, output_name, out_of_range,
+        error=lambda: IntegerOverflowConversionError(output_name, integer_type.value),
+    ))
+    return converted
+
+
+def _lower_text_to_integer(
+    expr: Any,
+    *,
+    source: Any,
+    output_name: str,
+    effective_type: Any,
+    integer_type: "MountainashDtype",
+    type_action: str,
+    failure: Any,
+    residue: list[MaterializationResidueCheck],
+) -> Any:
+    """Text to integer is a lexical integer within the target range, checked before the cast (guard-first).
+
+    ``source`` is the text the guards read: ``expr`` without the missing-value wrapper, which is much smaller and is
+    repeated dozens of times by the guards. For every row that is not a sentinel the two are equal, and the sentinel
+    rows are nulls in ``expr``, so ``expr.is_not_null()`` is the only place the wrapper is read.
+
+    ``rounding`` does not apply to text. Under ``coerce`` a failing value gets an in-range stand-in plus typed
+    residue checks; under the discard policies it is nulled before the cast, so routes without a null-on-failure
+    cast behave like those with one.
+    """
+    import mountainash as ma
+
+    from mountainash.conform.integer_checks import text_integer_checks, text_integer_numeral
+
+    lexical, in_range = text_integer_checks(source, integer_type)
+    present = expr.is_not_null()
+    valid = present & lexical & in_range
+    numeral = text_integer_numeral(source, integer_type)
+    if type_action in {"discard_value", "discard_row"}:
+        return ma.when(valid).then(numeral).otherwise(ma.lit(None)).cast(effective_type)
+    if type_action != "coerce":
+        return expr.cast(effective_type, failure_behavior=failure)
+    standin = ma.when(valid).then(numeral).otherwise(ma.when(present).then(ma.lit("0")).otherwise(ma.lit(None)))
+    converted = standin.cast(effective_type, failure_behavior=failure)
+    key = converted.node.function_key
+    residue.append(MaterializationResidueCheck(
+        key, output_name, present & ~lexical,
+        error=lambda: InvalidTextConversionError(output_name, integer_type.value),
+    ))
+    residue.append(MaterializationResidueCheck(
+        key, output_name, present & ~in_range,  # the invalid-text check above fires first for non-lexical text
+        error=lambda: IntegerOverflowConversionError(output_name, integer_type.value),
+    ))
+    return converted
+
+
+def _lower_text_to_number(
+    expr: Any,
+    *,
+    output_name: str,
+    effective_type: Any,
+    type_action: str,
+    failure: Any,
+    residue: list[MaterializationResidueCheck],
+) -> Any:
+    """Text to a float rejects text with surrounding ASCII whitespace before the cast.
+
+    The cast keeps ``failure_behavior=failure`` exactly as before, so engine handling of other invalid numerals
+    (and which routes support null-on-failure) is unchanged.
+    """
+    import mountainash as ma
+
+    from mountainash.conform.integer_checks import has_whitespace
+
+    bad = expr.is_not_null() & has_whitespace(expr)
+    if type_action in {"discard_value", "discard_row"}:
+        return ma.when(bad).then(ma.lit(None)).otherwise(expr).cast(effective_type, failure_behavior=failure)
+    if type_action != "coerce":
+        return expr.cast(effective_type, failure_behavior=failure)
+    converted = ma.when(bad).then(ma.lit("0")).otherwise(expr).cast(effective_type, failure_behavior=failure)
+    residue.append(MaterializationResidueCheck(
+        converted.node.function_key, output_name, bad,
+        error=lambda: InvalidTextConversionError(output_name, "number"),
+    ))
+    return converted
+
+
+def _lower_text_to_date(
+    expr: Any,
+    *,
+    source: Any,
+    output_name: str,
+    effective_type: Any,
+    type_action: str,
+    failure: Any,
+    residue: list[MaterializationResidueCheck],
+) -> Any:
+    """Default-format text to date: strict ``YYYY-MM-DD``, calendar-valid, checked before the cast.
+
+    ``source`` is ``expr`` without the missing-value wrapper (see ``_lower_text_to_integer``).
+    """
+    import mountainash as ma
+
+    from mountainash.conform.integer_checks import iso_date_valid
+
+    present = expr.is_not_null()
+    format_valid = iso_date_valid(source)
+    valid = present & format_valid
+    if type_action in {"discard_value", "discard_row"}:
+        return ma.when(valid).then(source).otherwise(ma.lit(None)).cast(effective_type)
+    if type_action != "coerce":
+        return expr.cast(effective_type, failure_behavior=failure)
+    standin = ma.when(valid).then(source).otherwise(
+        ma.when(present).then(ma.lit("1970-01-01")).otherwise(ma.lit(None))
+    )
+    converted = standin.cast(effective_type, failure_behavior=failure)
+    residue.append(MaterializationResidueCheck(
+        converted.node.function_key, output_name, present & ~format_valid,
+        error=lambda: InvalidTextConversionError(output_name, "date"),
+    ))
+    return converted
 
 
 def _rescale_round(value: Any, scale: int, mode: str) -> Any:
@@ -1395,6 +1557,7 @@ def _lower_field_value(
     sentinels = fld.missing_values if fld.missing_values is not None else schema_missing_values
     from mountainash.typespec._categorical import categorical_values
     sentinel_values = categorical_values(list(sentinels))
+    unmarked = expr
     if sentinel_values and (fld.type in scalar_types or canonical is MountainashDtype.STRING) and lexical:
         if fld.type == UniversalType.BOOLEAN:
             true_values = fld.true_values or ["true", "True", "TRUE", "1"]
@@ -1402,8 +1565,14 @@ def _lower_field_value(
             overlap = set(sentinel_values) & (set(true_values) | set(false_values))
             if overlap:
                 warnings.warn(f"Field {output_name!r}: missingValues overlap boolean values", UserWarning, stacklevel=3)
-        expr = ma.when(expr.is_in(*sentinel_values)).then(ma.lit(None)).otherwise(expr)
+        # An OR of equalities, not ``is_in``: ``is_in`` compiles to a null-guarding CASE that repeats its operand, and
+        # the text guards below repeat this expression dozens of times.
+        is_sentinel = expr == ma.lit(sentinel_values[0])
+        for sentinel in sentinel_values[1:]:
+            is_sentinel = is_sentinel | (expr == ma.lit(sentinel))
+        expr = ma.when(is_sentinel).then(ma.lit(None)).otherwise(expr)
 
+    post_sentinel = expr
     if lexical and fld.type in (UniversalType.NUMBER, UniversalType.INTEGER):
         if fld.bare_number is False:
             expr = expr.str.regexp_replace(r"^[^\d\-+.]+", "").str.regexp_replace(r"[^\d.]+$", "")
@@ -1413,6 +1582,8 @@ def _lower_field_value(
             expr = expr.str.replace(fld.decimal_char, ".")
     post_missing = expr
     transform_input = expr
+    # The text the guards read: the field's own column unless a text transform rewrote it.
+    text_source = unmarked if expr is post_sentinel else expr
     failure = CaseFailureBehaviour.THROW if type_action == "coerce" else CaseFailureBehaviour.NULL
     if incompatible_source:
         if type_action == "coerce":
@@ -1550,6 +1721,27 @@ def _lower_field_value(
             expr, fld, output_name=output_name, effective_type=effective_type,
             integer_type=_integer_target(effective_type),
             rounding=fld.rounding or default_rounding,
+            type_action=type_action, failure=failure, residue=residue,
+        )
+        target_applied = True
+    elif (
+        canonical in INTEGER_DTYPES
+        and _integer_target(effective_type) is not None
+    ):
+        expr = _lower_integer_to_integer(
+            expr, output_name=output_name, effective_type=effective_type,
+            integer_type=_integer_target(effective_type), source_type=canonical,
+            type_action=type_action, failure=failure, residue=residue,
+        )
+        target_applied = True
+    elif (
+        canonical is MountainashDtype.STRING
+        and lexical
+        and _integer_target(effective_type) is not None
+    ):
+        expr = _lower_text_to_integer(
+            expr, source=text_source, output_name=output_name, effective_type=effective_type,
+            integer_type=_integer_target(effective_type),
             type_action=type_action, failure=failure, residue=residue,
         )
         target_applied = True
@@ -1733,6 +1925,28 @@ def _lower_field_value(
         expr = expr.dt.parse_default(
             field_name=output_name, failure_behavior=failure, time_unit="ns" if nanoseconds else "us",
         )
+    elif (
+        canonical is MountainashDtype.STRING
+        and lexical
+        and effective_type in {MountainashDtype.FP32, MountainashDtype.FP64}
+    ):
+        expr = _lower_text_to_number(
+            expr, output_name=output_name, effective_type=effective_type,
+            type_action=type_action, failure=failure, residue=residue,
+        )
+        target_applied = True
+    elif (
+        fld.type is UniversalType.DATE
+        and fld.format in ("default", None)
+        and canonical is MountainashDtype.STRING
+        and lexical
+        and effective_type is MountainashDtype.DATE
+    ):
+        expr = _lower_text_to_date(
+            expr, source=text_source, output_name=output_name, effective_type=effective_type,
+            type_action=type_action, failure=failure, residue=residue,
+        )
+        target_applied = True
     elif fld.type and fld.type is not UniversalType.ANY and fld.dtype is None and not isinstance(effective_type, NativeDtype):
         target = to_canonical(fld.type)
         if target is not None:

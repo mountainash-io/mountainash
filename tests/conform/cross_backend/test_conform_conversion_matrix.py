@@ -7,28 +7,13 @@ import pytest
 import mountainash as ma
 from fixtures.backend_registry import ALL_BACKENDS, REGISTRY
 from fixtures.call_expectations import expect_call_failure
-from mountainash.conform import FractionalIntegerConversionError, InvalidBooleanValueError
+from fixtures.conform_helpers import DISCARD_ROW, DISCARD_VALUE, INF, NAN, conform_column, conformed
+from mountainash.conform import FractionalIntegerConversionError, InvalidBooleanValueError, InvalidTextConversionError
 from mountainash.core.dtypes import ListDtype, MountainashDtype, StructDtype, TimestampDtype
 from mountainash.core.types import BackendCapabilityError
 from mountainash.typespec import FieldDefinition, TableSchema, UniversalType
 
 PANDAS_ROUTES = {"pandas", "narwhals-pandas"}
-
-
-def conform_column(
-    backend_name, values, field, *, contract=None, typed: pa.DataType | None = None, schema_rounding=None,
-):
-    """Build one column ``x`` on the route and return the conform relation."""
-    if typed is None:
-        source = REGISTRY[backend_name].build({"x": values}, "t")
-    else:
-        source = REGISTRY[backend_name].build_typed(pa.table({"x": pa.array(values, typed)}), "t")
-    kwargs = {"contract": contract} if contract else {}
-    return ma.relation(source).conform(TableSchema(fields={"x": field}, rounding=schema_rounding), **kwargs)
-
-
-def conformed(backend_name, values, field, **kw):
-    return conform_column(backend_name, values, field, **kw).to_polars()["x"].to_list()
 
 
 # ---------------------------------------------------------------------------
@@ -87,9 +72,6 @@ def test_null_float_without_rounding_stays_null(backend_name):
 
 INTEGER = FieldDefinition(type=UniversalType.INTEGER)
 STRICT = FieldDefinition(type=UniversalType.INTEGER, rounding="error")  # policy "error": fractional values fail
-DISCARD_VALUE = {"data_type": "discard_value"}
-DISCARD_ROW = {"data_type": "discard_row"}
-NAN, INF = float("nan"), float("inf")
 INT_CAST_NAN_QUIRK = "numpy-backed pandas cannot hold nulls in an integer cast input (pre-existing IntCastingNaNError)"
 
 
@@ -133,23 +115,6 @@ def test_overflow_under_discard_value_with_rounding_is_null(backend_name):
     field = FieldDefinition(type=UniversalType.INTEGER, rounding="half_to_even")
     out = conformed(backend_name, [1.5, 2.0, 1e20], field, contract=DISCARD_VALUE, typed=pa.float64())
     assert out == [2, 2, None]
-
-
-# Non-finite and overflow under coerce keep today's engine behaviour (not "fractional").
-# Probed: Polars/Narwhals-Polars/Narwhals-lazy/PyArrow/DuckDB raise their engine error;
-# numpy-backed pandas and SQLite saturate 1e20 to int64 max (pre-existing, out of scope).
-SATURATING = {"pandas", "narwhals-pandas", "ibis-sqlite"}
-
-
-@pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_overflow_under_coerce_keeps_engine_behaviour(backend_name):
-    if backend_name in SATURATING:
-        assert conformed(backend_name, [1e20, 2.0], INTEGER) == [9223372036854775807, 2]
-        return
-    with pytest.raises(Exception) as raised:
-        conformed(backend_name, [1e20, 2.0], INTEGER)
-    assert not isinstance(raised.value, FractionalIntegerConversionError)
 
 
 @pytest.mark.cross_backend
@@ -536,46 +501,12 @@ def test_text_to_datetime_default_microsecond_dtype_truncates_fraction(backend_n
 
 INTEGER_FIELD = FieldDefinition(type=UniversalType.INTEGER)
 DATE_FIELD = FieldDefinition(type=UniversalType.DATE)
-WHITESPACE_REJECTED = {"polars", "polars-lazy", "narwhals-polars", "narwhals-lazy", "narwhals-pyarrow"}
 
 
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 def test_text_to_integer_plain_values(backend_name):
     assert conformed(backend_name, ["1", "-3"], INTEGER_FIELD) == [1, -3]
-
-
-@pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_text_to_integer_surrounding_whitespace_is_accepted(backend_name):
-    """DIVERGENCE (pre-existing): Polars-family and PyArrow engines reject ' 2 '; pandas, DuckDB, SQLite trim."""
-    import narwhals as nw
-    from polars.exceptions import InvalidOperationError
-
-    errors = {
-        "polars": InvalidOperationError, "polars-lazy": InvalidOperationError,
-        "narwhals-polars": nw.exceptions.InvalidOperationError,
-        "narwhals-lazy": nw.exceptions.InvalidOperationError,
-        "narwhals-pyarrow": pa.ArrowInvalid,
-    }
-    with expect_call_failure(
-        when=backend_name in WHITESPACE_REJECTED,
-        reason="engine integer parse rejects surrounding whitespace; pandas/DuckDB/SQLite trim it",
-        errors=(errors.get(backend_name, AssertionError),),
-    ):
-        assert conformed(backend_name, [" 2 "], INTEGER_FIELD) == [2]
-
-
-@pytest.mark.cross_backend
-@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
-def test_fractional_text_to_integer_fails(backend_name):
-    with expect_call_failure(
-        when=backend_name in {"ibis-duckdb", "ibis-sqlite"},
-        reason="DIVERGENCE (pre-existing): DuckDB rounds '1.5' to 2 and SQLite truncates it to 1 instead of failing",
-        errors=(pytest.fail.Exception,),
-    ):
-        with pytest.raises(Exception):
-            conformed(backend_name, ["1.5"], INTEGER_FIELD)
 
 
 @pytest.mark.cross_backend
@@ -587,13 +518,8 @@ def test_text_to_iso_date(backend_name):
 @pytest.mark.cross_backend
 @pytest.mark.parametrize("backend_name", ALL_BACKENDS)
 def test_text_impossible_date_fails(backend_name):
-    with expect_call_failure(
-        when=backend_name == "ibis-sqlite",
-        reason="DIVERGENCE (pre-existing): SQLite rolls 2026-02-30 over to 2026-03-02 instead of failing",
-        errors=(pytest.fail.Exception,),
-    ):
-        with pytest.raises(Exception):
-            conformed(backend_name, ["2026-02-30"], DATE_FIELD)
+    with pytest.raises(InvalidTextConversionError):
+        conformed(backend_name, ["2026-02-30"], DATE_FIELD)
 
 
 @pytest.mark.cross_backend

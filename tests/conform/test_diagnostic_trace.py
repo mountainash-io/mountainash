@@ -7,7 +7,7 @@ import pytest
 
 from mountainash import relation
 from mountainash.conform.diagnostics import OperationDiagnosticTrace
-from mountainash.conform.errors import ConformTransformError
+from mountainash.conform.errors import ConformTransformError, IntegerOverflowConversionError
 from mountainash.conform.expressions import MaterializationResidueCheck
 from mountainash.core.capabilities import (
     Boundary,
@@ -423,7 +423,15 @@ def test_native_failures_are_attributed_only_to_their_own_operation(
         assert result.schema["other"] == pl.Int64
         assert result.schema["flag"] == (pl.String if route.startswith("direct") else pl.Boolean)
         return
-    with pytest.raises(pl.exceptions.PolarsError) as raised:
+    # The conform's own Int8 overflow is now a typed ``IntegerOverflowConversionError`` (443); every other failure
+    # (a direct cast, the unrelated replacement) stays a raw native error, never wrapped in ConformTransformError.
+    conform_overflow = (
+        not route.startswith("direct")
+        and case in {"cast-only", "both-failing"}
+        and not (case == "both-failing" and route == "conform-last")  # the replacement runs first and fails natively
+    )
+    expected = IntegerOverflowConversionError if conform_overflow else pl.exceptions.PolarsError
+    with pytest.raises(expected) as raised:
         query.to_polars()
     assert not isinstance(raised.value, ConformTransformError)
 

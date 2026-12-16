@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 import mountainash as ma
-from mountainash.conform import FractionalIntegerConversionError, InvalidBooleanValueError
+from mountainash.conform import FractionalIntegerConversionError, IntegerOverflowConversionError, InvalidBooleanValueError
 from mountainash.typespec import FieldDefinition, UniversalType
 from mountainash.typespec.errors import InvalidDtypeDeclaration
 from mountainash.typespec.frictionless import table_schema_from_frictionless, table_schema_to_frictionless
@@ -40,3 +40,10 @@ def test_integer_rounding_round_trips_frictionless():
 def test_error_messages_are_value_safe():
     assert "__invalid_boolean_token__" not in str(InvalidBooleanValueError("flag"))
     assert "'n'" in str(FractionalIntegerConversionError("n", "integer"))
+
+
+def test_integer_overflow_error_names_field_and_target_not_values():
+    message = str(IntegerOverflowConversionError("n", "i8"))
+    assert "'n'" in message
+    assert "i8" in message
+    assert not any(ch.isdigit() for ch in message.replace("i8", ""))

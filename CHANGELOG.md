@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — 2026-12-14 (text to integer casts, backlog 443, 444)
+
+### Breaking
+- `conform` of text to INTEGER is a lexical integer (`[+-]?[0-9]+`) within the declared width on all nine routes. `" 2 "` (accepted on pandas, DuckDB and SQLite), `"1.5"` (became `2` on DuckDB and `1` on SQLite), `"1e3"`, `"0x10"`, `"1_000"`, `"2.0"` and junk now raise the new `InvalidTextConversionError`; a numeral outside the width raises `IntegerOverflowConversionError`. Under `discard_value` / `discard_row` the value is null / the row is dropped, now also on pandas, the four Narwhals routes and Ibis-SQLite (which have no null-on-failure cast and used to refuse the policy for text to integer). A declared `rounding` does not apply to text.
+- Float to integer overflow and non-finite values (including ±inf and `2**63`), narrow declared widths (`i8`, `i16`, `i32`, unsigned) and integer to integer narrowing raise `IntegerOverflowConversionError` on every route. pandas, Narwhals-pandas and Ibis-SQLite no longer saturate (`1e20` became `9223372036854775807`) or wrap; the other routes raised an engine error. Under `discard_value` / `discard_row` the value is null / the row dropped.
+- Text to NUMBER with surrounding ASCII whitespace is rejected with `InvalidTextConversionError` (DuckDB and SQLite accepted `" 2.5"`). Under `discard_*` the value is null / the row dropped on the routes that already support text to NUMBER discard (Polars, Polars-lazy, DuckDB); the others keep their existing refusal.
+- Default-format text to DATE is strict `YYYY-MM-DD` and calendar-valid on all nine routes: `"2026-02-30"` (SQLite rolled it over to `2026-03-02`), `"2026-1-2"` (accepted by several routes), `"2026/01/02"`, `"2026-01-02T00:00:00"` and padded dates raise `InvalidTextConversionError` (null / dropped under `discard_*`, now on every route).
+- A validation run over a conformed relation now evaluates the conform's value checks when it prepares the source, so a failing value is never validated as its in-range stand-in.
+
+### Added
+- `IntegerOverflowConversionError` and `InvalidTextConversionError` in `mountainash.conform` (messages name the field and target, never the value).
+
+### Known limits
+- Leading zeros do not count toward the range (`"000000000000000000009"` is `9`), up to 100 characters after the optional sign; a longer numeral is classified out of range (`IntegerOverflowConversionError`). Text longer than 20 characters after the optional sign whose characters before the last 20 are not all zeros is also classified out of range, even if those characters are junk.
+- An unsigned source column above the signed range (UInt64 `2**63` to INTEGER) raises `IntegerOverflowConversionError` like any other narrowing; Ibis-SQLite cannot read an unsigned 64-bit or 8-bit source column at all.
+- Text to NUMBER discard stays on Polars, Polars-lazy and DuckDB; the other six routes keep their refusal (backlog 454). Embedded NUL and Unicode whitespace are not handled; nested list/struct members and DECIMAL targets are unchanged.
+- Numpy-backed pandas routes still raise on a null reaching an integer cast (backlog 445).
 ## Unreleased — 2026-12-14 (Decimal round refusal, backlog 441)
 
 ### Breaking

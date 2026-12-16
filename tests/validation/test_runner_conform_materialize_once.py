@@ -116,3 +116,21 @@ def test_upfront_materialize_failure_honours_isolation_contract():
     assert set(rows) == {"n_ge_0", "n_lt_100"}
     assert all(rows[cid]["status"] == "error" for cid in rows)
     assert all(rows[cid]["error"] for cid in rows)
+
+
+@pytest.mark.parametrize("backend_name", ["polars", "pandas", "ibis-duckdb", "ibis-sqlite"])
+def test_conform_value_check_failure_is_not_validated_as_its_stand_in(backend_name):
+    """A typed conform value check (text -> integer) must fail the run's checks, not pass as the in-range stand-in."""
+    import pyarrow as pa
+
+    from fixtures.backend_registry import REGISTRY
+
+    source = REGISTRY[backend_name].build_typed(pa.table({"n": pa.array(["not-a-number", "7"], pa.string())}), "t")
+    rel = ma.relation(source).conform(TableSchema(fields={"n": FieldDefinition(type=UniversalType.INTEGER)}))
+
+    result = ValidationRunner().validate_relation(rel, [RowRule(id="n_ge_0", expr=ma.col("n").ge(0))], context={})
+
+    assert result.passes is False
+    row = result.check_summaries.to_dicts()[0]
+    assert row["status"] == "error"
+    assert "InvalidTextConversionError" in row["error"]
