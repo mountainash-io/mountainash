@@ -13,7 +13,8 @@
 - `IntegerOverflowConversionError` and `InvalidTextConversionError` in `mountainash.conform` (messages name the field and target, never the value).
 
 ### Known limits
-- Leading zeros do not count toward the range (`"000000000000000000009"` is `9`), up to 100 characters after the sign; a longer numeral is classified out of range (`IntegerOverflowConversionError`). Text longer than 20 characters whose characters before the last 20 are not all zeros is also classified out of range, even if those characters are junk.
+- Leading zeros do not count toward the range (`"000000000000000000009"` is `9`), up to 100 characters after the optional sign; a longer numeral is classified out of range (`IntegerOverflowConversionError`). Text longer than 20 characters after the optional sign whose characters before the last 20 are not all zeros is also classified out of range, even if those characters are junk.
+- An unsigned source column above the signed range (UInt64 `2**63` to INTEGER) raises `IntegerOverflowConversionError` like any other narrowing; Ibis-SQLite cannot read an unsigned 64-bit or 8-bit source column at all.
 - Text to NUMBER discard stays on Polars, Polars-lazy and DuckDB; the other six routes keep their refusal (backlog 454). Embedded NUL and Unicode whitespace are not handled; nested list/struct members and DECIMAL targets are unchanged.
 - Numpy-backed pandas routes still raise on a null reaching an integer cast (backlog 445).
 

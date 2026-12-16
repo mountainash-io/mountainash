@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import pyarrow as pa
 import pytest
+from ibis.common.exceptions import IbisTypeError
 
 from fixtures.backend_registry import ALL_BACKENDS
+from fixtures.call_expectations import expect_call_failure
 from fixtures.conform_helpers import DISCARD_ROW, DISCARD_VALUE, INF, conformed
 from mountainash.conform import IntegerOverflowConversionError
 from mountainash.core.dtypes import MountainashDtype
 from mountainash.typespec import FieldDefinition, UniversalType
 
 INTEGER = FieldDefinition(type=UniversalType.INTEGER)
+
 I8 = FieldDefinition(type=UniversalType.INTEGER, dtype=MountainashDtype.I8)
 I16 = FieldDefinition(type=UniversalType.INTEGER, dtype=MountainashDtype.I16)
 I32 = FieldDefinition(type=UniversalType.INTEGER, dtype=MountainashDtype.I32)
@@ -57,3 +60,18 @@ def test_rounding_happens_before_the_range_test(backend_name):
     assert conformed(backend_name, [127.4], rounded, typed=pa.float64()) == [127]
     with pytest.raises(IntegerOverflowConversionError):
         conformed(backend_name, [127.5], rounded, typed=pa.float64())  # 127.5 -> 128 under half_to_even
+
+
+@pytest.mark.cross_backend
+@pytest.mark.parametrize("backend_name", ALL_BACKENDS)
+def test_unsigned_source_above_the_signed_range(backend_name):
+    big = [2**63, 5]
+    with expect_call_failure(
+        reason="ibis-sqlite cannot read an unsigned 64-bit source column (backlog 457)",
+        errors=(IbisTypeError,), when=backend_name == "ibis-sqlite",
+    ):
+        assert conformed(backend_name, [2**63 - 1, 5], INTEGER, typed=pa.uint64()) == [2**63 - 1, 5]
+        assert conformed(backend_name, big, INTEGER, contract=DISCARD_VALUE, typed=pa.uint64()) == [None, 5]
+        assert conformed(backend_name, big, INTEGER, contract=DISCARD_ROW, typed=pa.uint64()) == [5]
+        with pytest.raises(IntegerOverflowConversionError):
+            conformed(backend_name, big, INTEGER, typed=pa.uint64())

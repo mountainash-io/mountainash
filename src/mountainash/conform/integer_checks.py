@@ -25,10 +25,11 @@ def integer_range_violation(
         if not below and not above:
             return None
         parts = []
+        # Bounds are typed as the source: an untyped (int64) bound makes Arrow narrow a uint64 column to compare.
         if below:
-            parts.append(expr.lt(ma.lit(int(lo))))
+            parts.append(expr.lt(ma.lit(int(lo)).cast(source_type)))
         if above:
-            parts.append(expr.gt(ma.lit(int(hi) - 1)))
+            parts.append(expr.gt(ma.lit(int(hi) - 1).cast(source_type)))
         return parts[0] if len(parts) == 1 else parts[0] | parts[1]
     return expr.ge(ma.lit(hi)) | expr.lt(ma.lit(lo))
 

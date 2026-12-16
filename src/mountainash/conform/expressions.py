@@ -1092,7 +1092,9 @@ def _lower_integer_to_integer(
         return ma.when(~out_of_range).then(expr).otherwise(ma.lit(None)).cast(effective_type)
     if type_action != "coerce":
         return expr.cast(effective_type, failure_behavior=failure)
-    converted = ma.when(out_of_range).then(ma.lit(0)).otherwise(expr).cast(effective_type, failure_behavior=failure)
+    # The stand-in is typed as the source for the same reason as the bounds in ``integer_range_violation``.
+    standin = ma.lit(0).cast(source_type)
+    converted = ma.when(out_of_range).then(standin).otherwise(expr).cast(effective_type, failure_behavior=failure)
     residue.append(MaterializationResidueCheck(
         converted.node.function_key, output_name, out_of_range,
         error=lambda: IntegerOverflowConversionError(output_name, integer_type.value),
