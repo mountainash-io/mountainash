@@ -597,6 +597,7 @@ class FKEY_MOUNTAINASH_SCALAR_VALUE(Enum):
     BOOLEAN_VALUE = "boolean_value"
     TEXT_VALUE = "text_value"
     DECIMAL_CAST = "decimal_cast"
+    DECIMAL_RESCALE_ROUND = "decimal_rescale_round"
 
 
 class FKEY_MOUNTAINASH_SCALAR_AGGREGATE(Enum):
