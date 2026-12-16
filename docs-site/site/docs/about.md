@@ -10,7 +10,7 @@ description: 'Why mountainash exists, the design ideas behind it, where it fits,
 **Polars, Narwhals and Ibis execute your data logic. mountainash decides how that logic is described, checked and carried between them.**
 
 !!! warning "Experimental"
-    mountainash 0.1.0 is experimental and not yet ready for production use. Its APIs can change between versions, and it is not yet published on PyPI.
+    mountainash is experimental and not yet ready for production use. Its APIs can change between versions.
 
 ## Why it exists
 

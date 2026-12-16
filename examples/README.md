@@ -2,11 +2,11 @@
 
 These recipes are focused, independently runnable scripts built on one small dataset. Read them in order, or jump to the question you have. Each folder holds a script and a README with the expected output.
 
-mountainash 0.1.0 is experimental and not yet ready for production use. Its APIs can change between versions, and it is not yet published on PyPI.
+mountainash is experimental and not yet ready for production use. Its APIs can change between versions.
 
 ## Setup
 
-Use Python 3.12 or later. mountainash and its sibling packages (`mountainash-transport`, `mountainash-data`, `mountainash-files`) are not yet published on public PyPI, so until those releases exist, work from a source checkout and run each recipe in the repository's Hatch test environment. That environment has the Polars, pandas and Ibis DuckDB drivers and resolves the sibling packages from local checkouts. From the repository root:
+Use Python 3.12 or later. mountainash is on PyPI (`python -m pip install mountainash`); recipes that use pandas or Ibis with DuckDB also need those installed. The simplest way to run every recipe is a source checkout and the repository's Hatch test environment. That environment has the Polars, pandas and Ibis DuckDB drivers and resolves the sibling packages from local checkouts. From the repository root:
 
 ```bash
 hatch run test:python examples/<name>/example.py

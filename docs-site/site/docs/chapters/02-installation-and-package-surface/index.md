@@ -61,8 +61,8 @@ uv add "mountainash[files,http]"
 pip install "mountainash[all]"
 ```
 
-!!! note "Release status"
-    mountainash and its sibling packages are not yet published on public PyPI, so the commands above resolve only once those releases exist. Until then, work from a source checkout using the Hatch environments described in [Contributing and testing](../23-contributing-and-testing/index.md), which resolve the sibling packages from local checkouts.
+!!! note "Working on the package"
+    To work on mountainash itself, use a source checkout with the Hatch environments described in [Contributing and testing](../23-contributing-and-testing/index.md), which resolve the sibling packages from local checkouts.
 
 Runnable recipes with their expected output live in the [examples folder](https://github.com/mountainash-io/mountainash/tree/develop/examples).
 
