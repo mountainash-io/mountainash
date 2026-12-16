@@ -1,6 +1,6 @@
 # mountainash
 
-> **Pre-release status:** Work happens on `develop`. `main` is the release line. There is no supported PyPI distribution. APIs can change without notice.
+> **Status:** experimental. Published on PyPI as `mountainash`; APIs can change between versions. Work happens on `develop`; `main` is the release line.
 
 ## Strategic purpose
 
@@ -8,9 +8,17 @@ mountainash provides one semantic layer for tabular work. You build expressions,
 
 The package keeps the semantic model separate from backend code. It uses a small AST and typed contracts at the center, then lowers those structures to the selected backend at a terminal operation. This gives applications one place to define data behavior while native plans remain available.
 
+## Install
+
+```bash
+python -m pip install mountainash
+```
+
+Extras are added in brackets, for example `"mountainash[ibis]"` or `"mountainash[files,http]"`. Available extras: `pandas`, `ibis`, `files`, `http`, `s3`, `gcs`, `azure`, `sftp` and `all`.
+
 ## Source development
 
-Install Python 3.12 or later and Hatch. Start from the `develop` branch:
+To work on mountainash itself, install Python 3.12 or later and Hatch. Start from the `develop` branch:
 
 ```bash
 git clone https://github.com/mountainash-io/mountainash.git
@@ -43,10 +51,6 @@ owned-copy work, and performs physical operations through mountainash-data's
 public API. Base Polars/Narwhals execution does not import mountainash-data.
 Ordinary collection does not automatically enter a transaction.
 
-Public installation of `mountainash[ibis]` requires the Data, Settings and
-Auth-client releases to be published first. Candidate-wheel rehearsal verifies
-the dependency declaration, not public-index availability.
-
 Local file resources need only `mountainash[files]`. Reading URL resources
 (`https://…`) also needs `mountainash[http]` (install `mountainash[files,http]`);
 the cloud extras include it. Without it the read raises transport's
@@ -54,9 +58,7 @@ the cloud extras include it. Without it the read raises transport's
 
 ## Installed-artifact hello world
 
-There is not yet a supported public PyPI release. Build a candidate with [RELEASE.md](RELEASE.md), then install its wheel into a fresh Python 3.12 environment outside the checkout. Dependencies must come from public PyPI, not sibling checkouts. Ibis/files/storage/cloud extras also require their sibling releases to be public; a working base example does not establish those extras.
-
-The candidate verification command runs this transformation and checks the expected rows:
+Install from PyPI into a fresh Python 3.12 environment (`python -m pip install mountainash`; add extras such as `"mountainash[ibis]"` or `"mountainash[files,http]"` as needed), then run this transformation:
 
 ```python
 import mountainash as ma

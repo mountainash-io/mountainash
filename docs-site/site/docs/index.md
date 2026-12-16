@@ -10,7 +10,7 @@ description: 'Write tabular data logic once with a Polars-style API and run it o
 **One Polars-style plan for every place your data lives: local files, dataframes and databases.**
 
 !!! warning "Experimental"
-    mountainash 0.1.0 is experimental and not yet ready for production use. Its APIs can change between versions, and it is not yet published on PyPI.
+    mountainash is experimental and not yet ready for production use. Its APIs can change between versions.
 
 Most data work spans several sources and engines. A model starts in a notebook on a Parquet extract, joins a reference CSV that someone keeps by hand, and ends up running against a database table. Each step usually means rewriting the same filters, joins and aggregates in another API, and the copies drift apart.
 
