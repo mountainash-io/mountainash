@@ -39,8 +39,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for branch rules, pull requests, and codi
 
 ### Ibis physical transaction support
 
-The `ibis` extra declares `mountainash-data>=0.1.0,<0.2` for SQL transaction
-and owned-copy support, alongside Ibis 12 or later and
+From the next release, the `ibis` extra declares `mountainash-data>=0.1.0`
+without an upper cap for SQL transaction and owned-copy support, alongside Ibis 12 or later and
 `sqlglot>=29.0.1,<30.18.0`. Local and CI environments resolve Data from its
 sibling checkout. Drivers remain explicit (for example,
 `ibis-framework[duckdb]`); the adapter supports SQLite, DuckDB and PostgreSQL
