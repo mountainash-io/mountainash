@@ -88,12 +88,7 @@ def test_required_arguments_without_catalogue(
             assert caught.value.limitation is None
             return
         compiled = visitor.visit(expression._node)
-        with expect_call_failure(
-            when=backend_name == "narwhals-polars" and operation in ("ltrim", "rtrim"),
-            errors=(AssertionError,),
-            reason="Narwhals native trim siblings remove both sides; this is independent of required argument conversion",
-        ):
-            assert select_and_extract(df, compiled, "result", backend_name) == expected
+        assert select_and_extract(df, compiled, "result", backend_name) == expected
     finally:
         CapabilityRegistry.restore(snapshot)
 
