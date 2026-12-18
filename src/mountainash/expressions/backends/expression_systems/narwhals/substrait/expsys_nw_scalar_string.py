@@ -412,15 +412,10 @@ class SubstraitNarwhalsScalarStringExpressionSystem(NarwhalsBaseExpressionSystem
 
         Returns:
             Left-trimmed string.
-
-        Note:
-            Narwhals does not have directional strip. Falls back to strip_chars()
-            which trims both sides. When a characters argument is provided it is
-            passed to strip_chars so the correct character set is still used.
         """
         if characters is None:
-            return input.str.strip_chars()
-        return input.str.strip_chars(characters)
+            return input.str.strip_chars_start()
+        return input.str.strip_chars_start(characters)
 
     def rtrim(
         self,
@@ -436,15 +431,10 @@ class SubstraitNarwhalsScalarStringExpressionSystem(NarwhalsBaseExpressionSystem
 
         Returns:
             Right-trimmed string.
-
-        Note:
-            Narwhals does not have directional strip. Falls back to strip_chars()
-            which trims both sides. When a characters argument is provided it is
-            passed to strip_chars so the correct character set is still used.
         """
         if characters is None:
-            return input.str.strip_chars()
-        return input.str.strip_chars(characters)
+            return input.str.strip_chars_end()
+        return input.str.strip_chars_end(characters)
 
     def lpad(
         self,

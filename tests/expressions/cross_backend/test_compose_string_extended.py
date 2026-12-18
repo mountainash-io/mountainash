@@ -21,13 +21,8 @@ class TestComposeStringTrimExtended:
         df = backend_factory.create(data, backend_name)
 
         expr = ma.col("text").str.ltrim()
-        with expect_call_failure(
-            when=backend_name in ('pandas', 'narwhals-pandas', 'narwhals-polars', 'narwhals-lazy', 'narwhals-pyarrow'),
-            reason='Directional trimming over-strips both ends.',
-            errors=(AssertionError,),
-        ):
-            actual = collect_expr(df, expr)
-            assert actual == ["hello  ", "world  "], f"[{backend_name}] ltrim got {actual}"
+        actual = collect_expr(df, expr)
+        assert actual == ["hello  ", "world  "], f"[{backend_name}] ltrim got {actual}"
 
     def test_rtrim(self, backend_name, backend_factory, collect_expr):
         """Test rtrim removes trailing spaces."""
@@ -35,13 +30,8 @@ class TestComposeStringTrimExtended:
         df = backend_factory.create(data, backend_name)
 
         expr = ma.col("text").str.rtrim()
-        with expect_call_failure(
-            when=backend_name in ('pandas', 'narwhals-pandas', 'narwhals-polars', 'narwhals-lazy', 'narwhals-pyarrow'),
-            reason='Directional trimming over-strips both ends.',
-            errors=(AssertionError,),
-        ):
-            actual = collect_expr(df, expr)
-            assert actual == ["  hello", "  world"], f"[{backend_name}] rtrim got {actual}"
+        actual = collect_expr(df, expr)
+        assert actual == ["  hello", "  world"], f"[{backend_name}] rtrim got {actual}"
 
 
 @pytest.mark.cross_backend

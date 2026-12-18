@@ -1918,34 +1918,6 @@
   {
     "backend": "narwhals",
     "dialect": "narwhals-lazy",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.LTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"s\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"s\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"s\": [\"  hello  \", \" world\"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"leading-only alias trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-lazy",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.LTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"text\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"text\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"text\": [\"  hello  \", \"  world  \"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"leading-only trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-lazy",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.RTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"s\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"s\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"s\": [\"  hello  \", \"world \"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"trailing-only alias trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-lazy",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.RTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"text\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"text\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"text\": [\"  hello  \", \"  world  \"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"trailing-only trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-lazy",
     "target": "RKEY_MOUNTAINASH_REL.CONFORM",
     "title": "conform() discard_value/discard_row policies raise on pandas/narwhals and ibis-sqlite; polars and ibis-duckdb/ibis-polars apply them",
     "text": "Input schema: {\"id\": \"integer\", \"n\": \"string\"}\nInput data: {\"fixture\": {\"id\": [1, 2, 3, 4], \"n\": [\"1\", \"bad\", null, \"3\"]}}\nReference result: {\"claim\": \"source_reported_expected\", \"fresh_native_result\": false, \"status\": \"historical_source_claim\", \"value\": [\"id == [1,3,4] and n == [1.0,None,3.0]\"]}\nContrasting result: {\"claim\": \"source_reported_observed\", \"fresh_native_result\": false, \"status\": \"historical_source_claim\", \"value\": \"conform discard-value/discard-row drift policies are unsupported on pandas/narwhals (unenriched BackendCapabilityError) and ibis-sqlite (OperationNotDefinedError)\"}"
@@ -2432,20 +2404,6 @@
   {
     "backend": "narwhals",
     "dialect": "narwhals-pandas",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.LTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"s\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"s\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"s\": [\"  hello  \", \" world\"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"leading-only alias trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-pandas",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.LTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"text\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"text\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"text\": [\"  hello  \", \"  world  \"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"leading-only trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-pandas",
     "target": "FKEY_SUBSTRAIT_SCALAR_STRING.REPEAT",
     "title": "str.repeat() raises on the marked providers.",
     "text": "Arguments: {\"count\": 2, \"input\": {\"column\": \"val\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"val\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"val\": [\"ab\", \"cd\"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-17\", \"statement\": \"repeat count 2 differs from count 3\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-17\", \"statement\": \"no repeat translation is wired\"}"
@@ -2477,20 +2435,6 @@
     "target": "FKEY_SUBSTRAIT_SCALAR_STRING.REPLACE_SLICE",
     "title": "str.replace_slice() returns input unchanged.",
     "text": "Arguments: {\"input\": {\"column\": \"val\", \"expression\": \"field\"}, \"length\": 3, \"replacement\": \"XY\", \"start\": 1}\nInput schema: {\"columns\": {\"val\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"val\": [\"hello\", \"world\"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-18\", \"statement\": \"replacement changes the input\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-18\", \"statement\": \"slice arguments do not reach the backend and input is unchanged\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-pandas",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.RTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"s\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"s\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"s\": [\"  hello  \", \"world \"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"trailing-only alias trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-pandas",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.RTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"text\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"text\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"text\": [\"  hello  \", \"  world  \"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"trailing-only trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
   },
   {
     "backend": "narwhals",
@@ -3243,20 +3187,6 @@
   {
     "backend": "narwhals",
     "dialect": "narwhals-polars",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.LTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"s\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"s\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"s\": [\"  hello  \", \" world\"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"leading-only alias trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-polars",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.LTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"text\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"text\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"text\": [\"  hello  \", \"  world  \"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"leading-only trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-polars",
     "target": "FKEY_SUBSTRAIT_SCALAR_STRING.REPEAT",
     "title": "str.repeat() raises on the marked providers.",
     "text": "Arguments: {\"count\": 2, \"input\": {\"column\": \"val\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"val\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"val\": [\"ab\", \"cd\"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-17\", \"statement\": \"repeat count 2 differs from count 3\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-17\", \"statement\": \"no repeat translation is wired\"}"
@@ -3288,20 +3218,6 @@
     "target": "FKEY_SUBSTRAIT_SCALAR_STRING.REPLACE_SLICE",
     "title": "str.replace_slice() returns input unchanged.",
     "text": "Arguments: {\"input\": {\"column\": \"val\", \"expression\": \"field\"}, \"length\": 3, \"replacement\": \"XY\", \"start\": 1}\nInput schema: {\"columns\": {\"val\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"val\": [\"hello\", \"world\"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-18\", \"statement\": \"replacement changes the input\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-18\", \"statement\": \"slice arguments do not reach the backend and input is unchanged\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-polars",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.RTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"s\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"s\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"s\": [\"  hello  \", \"world \"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"trailing-only alias trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
-  },
-  {
-    "backend": "narwhals",
-    "dialect": "narwhals-polars",
-    "target": "FKEY_SUBSTRAIT_SCALAR_STRING.RTRIM",
-    "title": "Directional trimming over-strips both ends.",
-    "text": "Arguments: {\"input\": {\"column\": \"text\", \"expression\": \"field\"}}\nInput schema: {\"columns\": {\"text\": {\"nullable\": false, \"type\": \"text\"}}}\nInput data: {\"fixture\": {\"text\": [\"  hello  \", \"  world  \"]}}\nReference result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"trailing-only trim is expected\"}\nContrasting result: {\"claim_status\": \"historical_source_claim\", \"declaration\": \"NW-STR-15\", \"statement\": \"directional trim strips both sides\"}"
   },
   {
     "backend": "narwhals",

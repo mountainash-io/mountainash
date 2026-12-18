@@ -149,6 +149,43 @@ class TestTrimOperations:
         expected = ["hello", "world", "foo", "bar", "baz"]
         assert actual == expected, f"[{backend_name}] Expected {expected}, got {actual}"
 
+    @pytest.mark.parametrize(
+        ("operation", "expected"),
+        [
+            ("ltrim", ["-0", "", "7", "-0", "x00", " 0", " 0", None]),
+            ("strip_chars_start", ["-0", "", "7", "-0", "x00", " 0", " 0", None]),
+            ("rtrim", ["-", "", "007", "0-", "x", "0 ", " ", None]),
+            ("strip_chars_end", ["-", "", "007", "0-", "x", "0 ", " ", None]),
+        ],
+    )
+    def test_one_sided_trim_with_characters(
+        self, backend_name, backend_factory, collect_expr, operation, expected,
+    ):
+        """One-sided trims remove only the requested side for an explicit character set."""
+        data = {"s": ["-0", "00", "007", "0-0", "x00", "0 0", " 0", None]}
+        df = backend_factory.create(data, backend_name)
+
+        actual = collect_expr(df, getattr(ma.col("s").str, operation)("0"))
+        assert actual == expected, f"[{backend_name}] {operation} got {actual}"
+
+    @pytest.mark.parametrize(
+        ("operation", "expected"),
+        [
+            ("ltrim", ["a  ", "a b ", "a"]),
+            ("strip_chars_start", ["a  ", "a b ", "a"]),
+            ("rtrim", ["  a", " a b", "a"]),
+            ("strip_chars_end", ["  a", " a b", "a"]),
+        ],
+    )
+    def test_one_sided_trim_whitespace(
+        self, backend_name, backend_factory, collect_expr, operation, expected,
+    ):
+        """Default one-sided trims remove whitespace from the requested side only."""
+        df = backend_factory.create({"s": ["  a  ", " a b ", "a"]}, backend_name)
+
+        actual = collect_expr(df, getattr(ma.col("s").str, operation)())
+        assert actual == expected, f"[{backend_name}] {operation} got {actual}"
+
 
 # =============================================================================
 # Cross-Backend Tests - String Length

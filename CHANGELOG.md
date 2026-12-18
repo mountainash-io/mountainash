@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — 2026-12-18 (one-sided trims, backlog 453)
+
+### Fixed
+- `ltrim`, `rtrim`, `strip_chars_start` and `strip_chars_end` removed characters from both ends on pandas and the four Narwhals routes (`"-0".str.ltrim("0")` gave `"-"`). They now trim only the requested side on all nine routes, with or without a character set.
+
 ## Unreleased — 2026-12-17
 
 ### Changed
