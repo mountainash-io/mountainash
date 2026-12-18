@@ -649,7 +649,7 @@ A known divergence is a recorded case where the same expression or relation fail
 Most catalogued divergences are refusals or errors. A smaller number silently return different values, and these need the most care. Examples from the catalogue include "sub-day temporal arithmetic/comparison on ibis-sqlite silently diverges", "str.replace_slice() returns input unchanged." on Narwhals over pandas and Polars, and "Cyclic calculations and hash bucketing with negative dividends diverge" on Ibis DuckDB and SQLite, where the remainder takes the sign of the dividend.
 
 <!-- BEGIN GENERATED: divergence summary from known-divergences.md -->
-Illustrated divergences: 455
+Illustrated divergences: 443
 
 | Family | Scope | Illustrations | Distinct descriptions |
 | --- | --- | --- | --- |
@@ -657,9 +657,9 @@ Illustrated divergences: 455
 | polars | polars | 1 | 1 |
 | narwhals | family-wide | 23 | 20 |
 | narwhals | narwhals-duckdb | 5 | 5 |
-| narwhals | narwhals-lazy | 46 | 9 |
-| narwhals | narwhals-pandas | 85 | 48 |
-| narwhals | narwhals-polars | 84 | 15 |
+| narwhals | narwhals-lazy | 42 | 8 |
+| narwhals | narwhals-pandas | 81 | 47 |
+| narwhals | narwhals-polars | 80 | 14 |
 | narwhals | narwhals-pyarrow | 5 | 5 |
 | ibis | family-wide | 6 | 5 |
 | ibis | ibis-duckdb | 60 | 16 |
@@ -721,11 +721,10 @@ An illustration names one operation; a description can cover several. The descri
     | rank(method='max') with several sort keys is refused on narwhals-duckdb | 1 |
     | row_number() with several sort keys is refused on narwhals-duckdb | 1 |
 
-??? note "narwhals-lazy (descriptions: 9)"
+??? note "narwhals-lazy (descriptions: 8)"
 
     | Description | Distinct operations illustrated |
     | --- | --- |
-    | Directional trimming over-strips both ends. | 2 |
     | NULL-on-cast-failure cannot materialize on the marked provider. | 1 |
     | Relation.join_asof(tolerance=...) raises BackendCapabilityError on all narwhals-family dialects, including the 'pandas' test backend | 1 |
     | Relation.pivot() raises on all ibis backends and narwhals-lazy; polars and eager narwhals compute it | 1 |
@@ -735,13 +734,12 @@ An illustration names one operation; a description can cover several. The descri
     | ntile() is unsupported off Polars | 1 |
     | order-dependent window operations raise on narwhals-lazy | 11 |
 
-??? note "narwhals-pandas (descriptions: 48)"
+??? note "narwhals-pandas (descriptions: 47)"
 
     | Description | Distinct operations illustrated |
     | --- | --- |
     | A null input row yields False rather than propagating null. | 3 |
     | Columnar literal contains raises on pandas and ibis-polars. | 1 |
-    | Directional trimming over-strips both ends. | 2 |
     | NULL-on-cast-failure cannot materialize on the marked provider. | 1 |
     | Pandas-backed integer casts raise and boolean casts can map None to False. | 1 |
     | Relation greatest()/least() diverge on pandas/narwhals-pandas; polars/narwhals-polars and ibis agree | 2 |
@@ -788,11 +786,10 @@ An illustration names one operation; a description can cover several. The descri
     | trig, angular, and hyperbolic functions raise on pandas/narwhals | 15 |
     | validation outcome-model tests expecting an 'unknown' verdict from a null comparison diverge on pandas/narwhals-pandas | 1 |
 
-??? note "narwhals-polars (descriptions: 15)"
+??? note "narwhals-polars (descriptions: 14)"
 
     | Description | Distinct operations illustrated |
     | --- | --- |
-    | Directional trimming over-strips both ends. | 2 |
     | NULL-on-cast-failure cannot materialize on the marked provider. | 1 |
     | Relation.join_asof(tolerance=...) raises BackendCapabilityError on all narwhals-family dialects, including the 'pandas' test backend | 1 |
     | Relation.unnest() raises on narwhals backends; polars and ibis compute it | 1 |
@@ -901,4 +898,4 @@ An illustration names one operation; a description can cover several. The descri
     | time-unit differences raise on ibis-polars and ibis-sqlite | 3 |
 <!-- END GENERATED -->
 
-The catalogue also lists, for each illustration, its input data, reference and contrasting results, the catalogue descriptions with their workarounds and source modules, and any upstream issue references. At this revision it is 11176 lines.
+The catalogue also lists, for each illustration, its input data, reference and contrasting results, the catalogue descriptions with their workarounds and source modules, and any upstream issue references. At this revision it is 10904 lines.
